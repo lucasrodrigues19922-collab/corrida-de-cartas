@@ -3,223 +3,108 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>Corrida de Cartas — corrida de cartas 1v1</title>
-<meta name="description" content="Corrida de Cartas: vença cruzando 3 fases ou zerando a vida do rival. Carreira solo contra bots e PvP online com salas por código.">
-<link rel="stylesheet" href="styles.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='none' stroke='%23f5b301' stroke-width='5'/%3E%3C/svg%3E">
+<title>Corrida de Cartas — jogo de plataforma com cartas</title>
+<meta name="description" content="Corra, pule e use cartas de poder para chegar à bandeira. 4 fases com a Faísca: Ponte de Blocos, Pista de Anéis, Arena Elemental e Fortaleza Mista.">
+<link rel="stylesheet" href="plataforma.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='19' r='10' fill='%23f57c00'/%3E%3Cpath d='M16 2c2 4 5 5 5 9a5 5 0 1 1-10 0c0-4 3-5 5-9z' fill='%23e2543e'/%3E%3C/svg%3E">
 </head>
 <body>
 <header class="topo">
-  <div class="logo">
-    <svg viewBox="0 0 32 32" class="logo-anel" aria-hidden="true"><circle cx="16" cy="16" r="11" fill="none" stroke="#f5b301" stroke-width="5"/></svg>
-    <div>
-      <h1>Corrida de Cartas</h1>
-      <p class="subtitulo">Cruze 3 fases ou zere a vida do rival</p>
-    </div>
-  </div>
+  <h1>🏁 Corrida de Cartas</h1>
+  <p class="subtitulo">Corra, pule e use cartas para chegar à bandeira!</p>
   <button id="btn-som" class="btn-icone" type="button" aria-label="Alternar som">🔊</button>
 </header>
 
-<main id="app">
+<main>
   <!-- MENU -->
-  <section id="screen-home" class="screen">
-    <div class="cartao boas-vindas">
-      <p>Uma corrida de cartas por turnos: avance com saltos, turbos e criaturas elementais que evoluem. Vença cruzando as <strong>3 fases</strong> (6 de avanço cada) ou reduzindo a vida do rival de <strong>15 a 0</strong>.</p>
-      <p id="home-resumo" class="resumo"></p>
+  <section id="tela-menu" class="tela">
+    <div class="cartao">
+      <p>Você é a <strong>Faísca</strong>, uma criaturinha veloz. Corra pelas fases, pegue anéis, pise nos inimigos e use <strong>cartas de poder</strong> para passar dos obstáculos. Chegue à <strong>bandeira</strong> no fim de cada fase!</p>
+      <p id="menu-estrelas" class="estrelas"></p>
     </div>
     <nav class="menu">
-      <button class="btn btn-primario" data-nav="career" type="button">🏁 Carreira Solo</button>
-      <button class="btn" data-nav="pvp" type="button">⚔️ PvP Online</button>
-      <button class="btn" data-nav="training" type="button">🤖 Treinar PvP</button>
-      <button class="btn" data-nav="local2p" type="button">👥 Dois Jogadores (neste aparelho)</button>
-      <button class="btn" data-nav="deck" type="button">🃏 Meu Baralho</button>
-      <button class="btn" data-nav="help" type="button">📖 Como Jogar</button>
-      <button class="btn" data-nav="backstage" type="button">🎬 Bastidores e Produção</button>
+      <button id="btn-jogar" class="btn btn-grande" type="button">▶ Jogar</button>
+      <button id="btn-fases" class="btn" type="button">🗺 Fases</button>
+      <button id="btn-ajuda" class="btn" type="button">📖 Como Jogar</button>
+    </nav>
+    <p class="classica"><a href="cartas.html">Versão cartas (clássica)</a> — o jogo de cartas 1v1 original</p>
+  </section>
+
+  <!-- FASES -->
+  <section id="tela-fases" class="tela" style="display:none">
+    <h2>Escolha a fase</h2>
+    <div id="lista-fases" class="lista-fases"></div>
+    <button class="btn" type="button" data-voltar>← Voltar</button>
+  </section>
+
+  <!-- AJUDA -->
+  <section id="tela-ajuda" class="tela" style="display:none">
+    <h2>Como Jogar</h2>
+    <div class="cartao ajuda">
+      <p><strong>1.</strong> <strong>← →</strong> ou <strong>A/D</strong> anda · <strong>ESPAÇO</strong> pula (segure para pular mais alto). No celular, use os botões na tela.</p>
+      <p><strong>2.</strong> Chegue à <strong>bandeira vermelha</strong> no fim da fase. <strong>Anéis</strong> são seu escudo: ao levar dano, você perde os anéis em vez de um coração.</p>
+      <p><strong>3.</strong> <strong>Pise nos inimigos</strong> para derrotá-los. Espinhos e buracos tiram coração — bandeirinhas verdes são pontos de retorno.</p>
+      <p><strong>4.</strong> Use as <strong>cartas</strong> (teclas <strong>1, 2, 3</strong> ou toque): pulo gigante, dash, fogo que derrete gelo, água que apaga chamas, planta que cria plataforma e mais. Pacotes na fase repõem suas cartas.</p>
+    </div>
+    <button class="btn" type="button" data-voltar>← Voltar</button>
+  </section>
+
+  <!-- JOGO -->
+  <section id="tela-game" class="tela" style="display:none">
+    <div class="hud">
+      <span id="hud-coracoes" class="hud-coracoes" aria-label="Corações">♥♥♥</span>
+      <span class="hud-aneis">◯ <strong id="hud-aneis">0</strong></span>
+      <span id="hud-escudo" class="hud-escudo" style="display:none">🛡 escudo</span>
+      <span id="hud-fase" class="hud-fase"></span>
+      <span id="hud-tempo" class="hud-tempo">0.0s</span>
+      <button id="btn-pausa" class="btn-icone" type="button" aria-label="Pausar">⏸</button>
+    </div>
+    <div class="palco">
+      <canvas id="jogo" width="960" height="540"></canvas>
+      <div id="pausa" class="overlay" style="display:none">
+        <div class="overlay-caixa">
+          <h2>Pausa</h2>
+          <button id="btn-continuar" class="btn btn-grande" type="button">Continuar</button>
+          <button id="btn-sair" class="btn" type="button">Sair para o menu</button>
+        </div>
+      </div>
+    </div>
+    <div id="mao" class="mao" aria-label="Suas cartas"></div>
+    <div class="toque" aria-label="Controles de toque">
+      <button id="btn-esq" class="btn-toque" type="button" aria-label="Esquerda">◀</button>
+      <button id="btn-dir" class="btn-toque" type="button" aria-label="Direita">▶</button>
+      <button id="btn-pulo" class="btn-toque btn-pulo" type="button" aria-label="Pular">⬆ Pular</button>
+    </div>
+    <p class="dica">Setas ou A/D anda · ESPAÇO pula · 1/2/3 usa a carta · P pausa</p>
+  </section>
+
+  <!-- FIM DE FASE -->
+  <section id="tela-fim" class="tela" style="display:none">
+    <h2 id="fim-titulo">Fase completa!</h2>
+    <p id="fim-estrelas" class="estrelas-grandes">★★★</p>
+    <p id="fim-detalhe"></p>
+    <nav class="menu">
+      <button id="btn-proxima" class="btn btn-grande" type="button">Próxima fase →</button>
+      <button id="btn-repetir" class="btn" type="button">↻ Repetir fase</button>
+      <button class="btn" type="button" data-voltar>Menu</button>
     </nav>
   </section>
 
-  <!-- CARREIRA -->
-  <section id="screen-career" class="screen hidden">
-    <button class="btn btn-voltar" data-nav="home" type="button">← Menu</button>
-    <h2>Carreira Solo</h2>
-    <p class="dica">Vença as bases em ordem para desbloquear cartas novas e trocas de baralho.</p>
-    <div id="career-map" class="mapa"></div>
-    <div id="career-stats" class="cartao"></div>
-    <button id="btn-reset-career" class="btn btn-perigo" type="button">Reiniciar carreira do zero</button>
-  </section>
-
-  <!-- BARALHO -->
-  <section id="screen-deck" class="screen hidden">
-    <button class="btn btn-voltar" data-nav="home" type="button">← Menu</button>
-    <h2 id="deck-title">Meu Baralho</h2>
-    <p id="deck-info" class="dica"></p>
-    <div id="deck-grid" class="grade-cartas"></div>
-    <div class="acoes-fixas">
-      <button id="btn-deck-save" class="btn btn-primario" type="button">Salvar baralho</button>
-      <button id="btn-deck-reset" class="btn" type="button">Voltar ao baralho inicial</button>
-    </div>
-  </section>
-
-  <!-- PVP LOBBY -->
-  <section id="screen-pvp" class="screen hidden">
-    <button class="btn btn-voltar" data-nav="home" type="button">← Menu</button>
-    <h2>PvP Online</h2>
-    <div id="pvp-offline" class="cartao hidden">
-      <h3>PvP online ainda não ativado</h3>
-      <p>Este site está em <strong>modo local</strong>: a carreira solo, o Treinar PvP e o modo de dois jogadores funcionam sem internet. Para jogar online com amigos, o dono do site precisa ativar o backend gratuito do Supabase (5 minutos) — o passo a passo está no <strong>README.md</strong> do pacote e resumido em Bastidores.</p>
-    </div>
-    <div id="pvp-online">
-      <div class="cartao">
-        <label class="campo">Seu nome de jogador
-          <input id="pvp-name" type="text" maxlength="24" placeholder="Ex.: Lucas" autocomplete="nickname">
-        </label>
-        <label class="campo">Regra da arena (ao criar sala)
-          <select id="pvp-base">
-            <option value="4" selected>Fortaleza Mista (alterna 1/2/3)</option>
-            <option value="1">Ponte de Blocos</option>
-            <option value="2">Pista de Anéis</option>
-            <option value="3">Arena Elemental</option>
-          </select>
-        </label>
-        <button id="btn-pvp-create" class="btn btn-primario" type="button">Criar sala</button>
-        <button id="btn-pvp-deck" class="btn" type="button">Editar baralho PvP</button>
-      </div>
-      <div class="cartao">
-        <label class="campo">Código da sala (6 caracteres)
-          <input id="pvp-code" type="text" maxlength="6" placeholder="Ex.: K7QX2M" autocomplete="off" style="text-transform:uppercase">
-        </label>
-        <button id="btn-pvp-join" class="btn btn-primario" type="button">Entrar na sala</button>
-      </div>
-      <div id="pvp-stats" class="cartao"></div>
-    </div>
-    <div id="pvp-waiting" class="cartao hidden">
-      <h3>Sala criada!</h3>
-      <p>Compartilhe este código com o seu rival:</p>
-      <p class="codigo-sala" id="pvp-room-code">------</p>
-      <button id="btn-pvp-copy" class="btn" type="button">Copiar código</button>
-      <button id="btn-pvp-cancel" class="btn btn-perigo" type="button">Cancelar sala</button>
-      <p class="dica">Aguardando o rival entrar…</p>
-    </div>
-  </section>
-
-  <!-- PARTIDA -->
-  <section id="screen-match" class="screen hidden">
-    <div class="partida-topo">
-      <button id="btn-match-quit" class="btn btn-voltar" type="button">← Sair</button>
-      <div class="partida-info">
-        <strong id="match-title">Partida</strong>
-        <span id="match-rule" class="dica"></span>
-      </div>
-      <div id="match-timer" class="relogio hidden">60s</div>
-    </div>
-
-    <div id="panel-rival" class="painel-lado rival"></div>
-
-    <div class="pista" id="track" aria-label="Pista da corrida">
-      <div class="pista-linha" id="track-rival"></div>
-      <div class="pista-linha" id="track-me"></div>
-    </div>
-
-    <div id="panel-me" class="painel-lado eu"></div>
-
-    <p id="bot-intention" class="intencao"></p>
-    <div id="match-status" class="status-partida"></div>
-
-    <div id="hand" class="mao"></div>
-
-    <div class="acoes-partida">
-      <button id="btn-end-turn" class="btn btn-primario" type="button">Encerrar turno</button>
-      <button id="btn-restart-match" class="btn" type="button">Reiniciar partida</button>
-      <button id="btn-forfeit" class="btn btn-perigo hidden" type="button">Desistir</button>
-      <button id="btn-claim" class="btn btn-perigo hidden" type="button">Reivindicar vitória</button>
-    </div>
-
-    <details class="log-box" open>
-      <summary>Registro da partida</summary>
-      <ul id="match-log"></ul>
-    </details>
-  </section>
-
-  <!-- COMO JOGAR -->
-  <section id="screen-help" class="screen hidden">
-    <button class="btn btn-voltar" data-nav="home" type="button">← Menu</button>
-    <h2>Como Jogar</h2>
-    <div class="cartao texto">
-      <h3>Objetivo</h3>
-      <p>Cruze as <strong>3 fases</strong> primeiro (cada fase pede 6 pontos de avanço; o excedente passa para a fase seguinte) ou reduza a vida do rival de <strong>15 a 0</strong>.</p>
-      <h3>Turno</h3>
-      <p>Você começa com 4 cartas e compra 1 por turno (máx. 6 na mão). O recurso começa em 1 e sobe +1 por turno até 5, enchendo no início do turno. Jogue quantas cartas conseguir pagar e encerre o turno. Jogar <strong>2 ou mais cartas</strong> ativa o <strong>impulso</strong>: +1 de avanço no fim do turno.</p>
-      <h3>Anéis, bloqueio e tipos</h3>
-      <p><strong>Anéis</strong> são escudo (até 4): cada um absorve 1 de dano — mas carregar anéis reduz o primeiro avanço do turno em 1. <strong>Bloqueio</strong> reduz o próximo avanço em 2 e é consumido. No triângulo <strong>Fogo &gt; Planta &gt; Água &gt; Fogo</strong>, bater no tipo ativo desfavorável do rival dá <strong>+2 de poder</strong>.</p>
-      <h3>Evolução e bloco surpresa</h3>
-      <p>Uma criatura de <strong>estágio 2</strong> jogada sobre um estágio 1 do mesmo tipo custa 1 a menos e dá +2 de avanço. Quem estiver <strong>1 fase atrás</strong> recebe um bloco surpresa no início do turno: +2 de recurso, remover bloqueio ou 2 de dano ao rival.</p>
-      <h3>Baralho esgotado</h3>
-      <p>O descarte é reciclado: a primeira vez sem penalidade; nas seguintes, quem recicla sofre 2 de dano.</p>
-      <h3>Bases da carreira</h3>
-      <p><strong>Ponte de Blocos:</strong> nasce 1 bloqueio para cada lado a cada rodada. <strong>Pista de Anéis:</strong> impulso vale +2. <strong>Arena Elemental:</strong> vantagem de tipo dobra o avanço da carta. <strong>Fortaleza Mista:</strong> alterna as três regras conforme a fase do líder.</p>
-    </div>
-  </section>
-
-  <!-- BASTIDORES -->
-  <section id="screen-backstage" class="screen hidden">
-    <button class="btn btn-voltar" data-nav="home" type="button">← Menu</button>
-    <h2>Bastidores e Produção</h2>
-    <div class="cartao texto">
-      <h3>A equipe mínima que fez este jogo</h3>
-      <p><strong>Game Designer</strong> (regras, cartas e balanceamento), <strong>Programador</strong> (motor puro e servidor autoritativo), <strong>Artista + Arte Técnica</strong> (tema original em SVG/CSS, animações e som sintetizado), <strong>Produtor</strong> (escopo em fases: solo → expansão → PvP → produção pública) e <strong>QA</strong> (testes automatizados, simulações bot×bot e inspeções independentes).</p>
-      <h3>Balanceamento (simulações bot×bot, 600 partidas/base)</h3>
-      <p id="balance-numbers">Base 1: 69,5% · Base 2: 54,3% · Base 3: 51,3% · Base 4: 38,8% de vitórias do jogador com baralho mediano — a Fortaleza Mista cai em cerca de 3 tentativas.</p>
-      <h3>PvP público — caminho de produção</h3>
-      <p>Este site é estático (GitHub Pages) e o PvP roda num backend gratuito do Supabase: banco Postgres com RLS fechado e uma Edge Function autoritativa que valida cada jogada e nunca envia a mão do rival nem a seed da partida. Para ativar: crie o projeto no Supabase, rode o <code>schema.sql</code>, faça deploy da função <code>pvp</code> e cole a URL + chave anon em <code>config.js</code>. Passo a passo completo no <code>README.md</code> do pacote. Custo para começar: <strong>R$ 0</strong> (escalões gratuitos do GitHub Pages e do Supabase).</p>
-      <p id="pvp-mode-status"></p>
-    </div>
+  <!-- GAME OVER -->
+  <section id="tela-over" class="tela" style="display:none">
+    <h2>Acabaram os corações 💔</h2>
+    <p>Não desista! Pegue mais anéis para se proteger e tente de novo.</p>
+    <nav class="menu">
+      <button id="btn-denovo" class="btn btn-grande" type="button">Tentar de novo</button>
+      <button class="btn" type="button" data-voltar>Menu</button>
+    </nav>
   </section>
 </main>
 
-<!-- MODAIS -->
-<div id="modal-surprise" class="modal hidden" role="dialog" aria-modal="true">
-  <div class="modal-caixa">
-    <h3>🎁 Bloco surpresa!</h3>
-    <p>Você está 1 fase atrás. Escolha um efeito de recuperação:</p>
-    <button class="btn btn-primario" data-surprise="resource" type="button">+2 de recurso neste turno</button>
-    <button class="btn" data-surprise="unblock" type="button">Remover meu bloqueio</button>
-    <button class="btn" data-surprise="damage" type="button">Causar 2 de dano ao rival</button>
-  </div>
-</div>
+<footer>
+  <p>Corrida de Cartas · feito com a equipe indie · <a href="cartas.html">versão cartas (clássica)</a></p>
+</footer>
 
-<div id="modal-result" class="modal hidden" role="dialog" aria-modal="true">
-  <div class="modal-caixa">
-    <h3 id="result-title">Fim da partida</h3>
-    <p id="result-text"></p>
-    <p id="result-reward" class="recompensa"></p>
-    <div id="result-actions" class="acoes-modal"></div>
-  </div>
-</div>
-
-<div id="modal-confirm" class="modal hidden" role="dialog" aria-modal="true">
-  <div class="modal-caixa">
-    <h3 id="confirm-title">Confirmar</h3>
-    <p id="confirm-text"></p>
-    <div class="acoes-modal">
-      <button id="btn-confirm-yes" class="btn btn-perigo" type="button">Sim, apagar tudo</button>
-      <button id="btn-confirm-no" class="btn" type="button">Cancelar</button>
-    </div>
-  </div>
-</div>
-
-<div id="gate" class="modal hidden" role="dialog" aria-modal="true">
-  <div class="modal-caixa">
-    <h3 id="gate-title">Passe o aparelho</h3>
-    <p id="gate-text">A mão do próximo jogador está escondida.</p>
-    <button id="btn-gate-ok" class="btn btn-primario" type="button">Sou eu — mostrar minha mão</button>
-  </div>
-</div>
-
-<div id="phase-banner" class="banner-fase hidden"></div>
-<div id="floaters"></div>
-<div id="toast" class="toast hidden"></div>
-
-<script src="config.js"></script>
-<script type="module" src="app.js"></script>
+<script src="plataforma.js"></script>
 </body>
 </html>
