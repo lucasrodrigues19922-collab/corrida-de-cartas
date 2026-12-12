@@ -6,12 +6,19 @@
 
 // ---------------- Física (constantes puras, testáveis) ----------------
 const PHYS = {
-  GRAV: 1800,          // px/s²
-  SPEED: 270,          // velocidade de corrida px/s
-  JUMP: 730,           // velocidade inicial do pulo px/s
-  MOLA_JUMP: 1080,     // pulo gigante da carta Salto de Mola
-  DASH_SPEED: 780,     // velocidade do Giro Rápido
-  DASH_TIME: 0.2,      // duração do dash (s)
+  GRAV: 2400,          // px/s² (subida)
+  FALL_MULT: 1.4,      // a queda é mais rápida que a subida (pulo «seco»)
+  MAX_FALL: 1150,      // velocidade terminal de queda
+  SPEED: 345,          // velocidade de corrida px/s
+  ACCEL_GROUND: 3000,  // arranque rápido no chão
+  DECEL_GROUND: 3400,  // paragem rápida ao soltar (sem escorregar)
+  ACCEL_AIR: 2000,     // controlo no ar
+  TURN_MULT: 1.9,      // viragem instantânea ao inverter a direção
+  JUMP: 870,           // velocidade inicial do pulo px/s
+  JUMP_CUT: 320,       // teto de vy ao soltar o botão (altura variável)
+  MOLA_JUMP: 1260,     // pulo gigante da carta Salto de Mola
+  DASH_SPEED: 920,     // velocidade do Giro Rápido
+  DASH_TIME: 0.22,     // duração do dash (s)
   COYOTE: 0.09,        // tempo de graça para pular após sair da borda
   BUFFER: 0.12,        // buffer do botão de pulo
   PLAYER_W: 34,
@@ -21,9 +28,10 @@ const PHYS = {
 function maxJumpHeight(v) { v = v || PHYS.JUMP; return (v * v) / (2 * PHYS.GRAV); }
 function airtimeToRise(rise, v) {
   v = v || PHYS.JUMP;
-  const disc = v * v - 2 * PHYS.GRAV * rise;
-  if (disc < 0) return -1;
-  return (v + Math.sqrt(disc)) / PHYS.GRAV;
+  const h = maxJumpHeight(v);
+  if (rise > h) return -1;
+  // sobe com GRAV até ao topo, desce com GRAV*FALL_MULT até à altura pedida
+  return v / PHYS.GRAV + Math.sqrt((2 * (h - rise)) / (PHYS.GRAV * PHYS.FALL_MULT));
 }
 function jumpRange(rise, v) {
   const t = airtimeToRise(rise, v);
@@ -198,7 +206,8 @@ if (typeof document !== "undefined") {
   const canvas = $("#jogo");
   const ctx = canvas.getContext("2d");
   const VW = 960, VH = 540;
-  canvas.width = VW; canvas.height = VH;
+  const DPR = Math.min(2, window.devicePixelRatio || 1); // nitidez sem custo exagerado
+  canvas.width = VW * DPR; canvas.height = VH * DPR;
 
   // ---------- progresso ----------
   const SAVE_KEY = "cc_plataforma_v1";
@@ -286,15 +295,15 @@ if (typeof document !== "undefined") {
   });
   window.addEventListener("keyup", (e) => {
     G.keys[e.code] = false;
-    if ((e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") && G.player && G.player.vy < -260) {
-      G.player.vy = -260; // pulo de altura variável
+    if ((e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") && G.player && G.player.vy < -PHYS.JUMP_CUT) {
+      G.player.vy = -PHYS.JUMP_CUT; // pulo de altura variável
     }
   });
   function bindTouch(id, code) {
     const el = $(id);
     if (!el) return;
     el.addEventListener("pointerdown", (e) => { e.preventDefault(); G.keys[code] = true; if (code === "jump") G.player && (G.player.buffer = PHYS.BUFFER); });
-    el.addEventListener("pointerup", (e) => { e.preventDefault(); G.keys[code] = false; if (code === "jump" && G.player && G.player.vy < -260) G.player.vy = -260; });
+    el.addEventListener("pointerup", (e) => { e.preventDefault(); G.keys[code] = false; if (code === "jump" && G.player && G.player.vy < -PHYS.JUMP_CUT) G.player.vy = -PHYS.JUMP_CUT; });
     el.addEventListener("pointerleave", () => { G.keys[code] = false; });
   }
   bindTouch("#btn-esq", "left"); bindTouch("#btn-dir", "right"); bindTouch("#btn-pulo", "jump");
@@ -336,6 +345,14 @@ if (typeof document !== "undefined") {
       G.particles.push({ x, y, vx: (Math.random() - 0.5) * 220, vy: -Math.random() * 180, ttl: 0.5, cor });
     }
   }
+  function dust(x, y, n) { // poeira rasteira ao aterrar/virar/pular
+    for (let i = 0; i < n; i++) {
+      G.particles.push({ x: x + (Math.random() - 0.5) * 26, y: y - 2, vx: (Math.random() - 0.5) * 130, vy: -20 - Math.random() * 50, ttl: 0.32, cor: "#d9c8a8" });
+    }
+  }
+  function approach(v, target, step) {
+    return v < target ? Math.min(target, v + step) : Math.max(target, v - step);
+  }
 
   function hurt(fromX) {
     const p = G.player;
@@ -345,8 +362,8 @@ if (typeof document !== "undefined") {
     if (p.rings > 0) { burst(p.x + p.w / 2, p.y, "#f5b301", 12); p.rings = 0; }
     else { p.hearts -= 1; }
     p.invuln = 1.4;
-    p.vx = (p.x + p.w / 2 < fromX ? -1 : 1) * 220;
-    p.vy = -320;
+    p.vx = (p.x + p.w / 2 < fromX ? -1 : 1) * 260;
+    p.vy = -380;
     updateHud();
     if (p.hearts <= 0) gameOver();
   }
@@ -390,7 +407,11 @@ if (typeof document !== "undefined") {
 
   // ---------- física / atualização ----------
   function solids() {
-    return G.level.plataformas.concat(G.tempPlats);
+    if (!G.tempPlats.length) return G.level.plataformas;
+    if (G._sc && G._scLevel === G.level && G._scLen === G.tempPlats.length) return G._sc;
+    G._sc = G.level.plataformas.concat(G.tempPlats);
+    G._scLevel = G.level; G._scLen = G.tempPlats.length;
+    return G._sc;
   }
   function overlap(a, b) { return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
 
@@ -419,15 +440,28 @@ if (typeof document !== "undefined") {
       p.dashT -= dt;
       p.vx = p.face * PHYS.DASH_SPEED;
       p.vy = 0;
+      // rasto do dash: fantasmas que desvanecem
+      G.particles.push({ x: p.x + p.w / 2, y: p.y + p.h / 2, vx: 0, vy: 0, ttl: 0.24, cor: "#3e9be2", ghost: true, r: p.w * 0.5 });
     } else {
-      p.vx = dir * speed;
-      if (dir !== 0) { p.face = dir; p.runT += dt; }
-      p.vy += PHYS.GRAV * dt;
-      if (p.vy > 900) p.vy = 900;
+      // aceleração com arranque/paragem rápidos e viragem instantânea
+      const target = dir * speed;
+      const reversing = dir !== 0 && Math.sign(p.vx) === -dir && Math.abs(p.vx) > 30;
+      let rate;
+      if (p.onGround) rate = dir !== 0 ? PHYS.ACCEL_GROUND * (reversing ? PHYS.TURN_MULT : 1) : PHYS.DECEL_GROUND;
+      else rate = PHYS.ACCEL_AIR * (reversing ? 1.6 : 1);
+      if (reversing && p.onGround && Math.abs(p.vx) > 160) dust(p.x + p.w / 2, p.y + p.h, 3);
+      p.vx = approach(p.vx, target, rate * dt);
+      if (dir !== 0) p.face = dir;
+      p.runT += Math.abs(p.vx) * dt * 0.06; // animação sincronizada com a velocidade real
+      p.vy += PHYS.GRAV * (p.vy > 0 ? PHYS.FALL_MULT : 1) * dt;
+      if (p.vy > PHYS.MAX_FALL) p.vy = PHYS.MAX_FALL;
     }
+    if (p.squash) p.squash *= Math.pow(0.0001, dt); // decai depressa para 0
+    if (Math.abs(p.squash || 0) < 0.01) p.squash = 0;
 
     if (p.buffer > 0 && (p.onGround || p.coyote > 0)) {
-      p.vy = -PHYS.JUMP; p.onGround = false; p.coyote = 0; p.buffer = 0; sfx.jump();
+      p.vy = -PHYS.JUMP; p.onGround = false; p.coyote = 0; p.buffer = 0; p.squash = -0.14; sfx.jump();
+      dust(p.x + p.w / 2, p.y + p.h, 4);
     }
 
     // eixo X
@@ -441,6 +475,7 @@ if (typeof document !== "undefined") {
     }
     // eixo Y
     const wasGround = p.onGround;
+    const fallSpeed = p.vy;
     p.y += p.vy * dt;
     p.onGround = false;
     for (const s of solids()) {
@@ -448,6 +483,10 @@ if (typeof document !== "undefined") {
       if (interactBarrier(s)) continue;
       if (p.vy > 0) { p.y = s.y - p.h; p.vy = 0; p.onGround = true; }
       else if (p.vy < 0) { p.y = s.y + s.h; p.vy = 0; }
+    }
+    if (!wasGround && p.onGround) { // aterragem: poeira + squash conforme a queda
+      p.squash = Math.min(0.22, fallSpeed / 4200);
+      if (fallSpeed > 420) dust(p.x + p.w / 2, p.y + p.h, 6);
     }
     if (wasGround && !p.onGround && p.vy >= 0) p.coyote = PHYS.COYOTE;
     if (p.onGround) p.coyote = PHYS.COYOTE;
@@ -487,14 +526,14 @@ if (typeof document !== "undefined") {
     // inimigos
     for (const e of L.inimigos) {
       if (e.dead) continue;
-      e.x += e.dir * 60 * dt;
+      e.x += e.dir * 70 * dt;
       if (e.x > e.x0 + e.alcance) e.dir = -1;
       if (e.x < e.x0 - e.alcance) e.dir = 1;
       if (overlap(p, e)) {
         const stomp = p.vy > 60 && (p.y + p.h) - e.y < 20;
         if (stomp || p.dashT > 0 || p.form === "fogo" || p.form === "grande") {
           e.dead = true; sfx.stomp(); burst(e.x + 15, e.y + 10, "#8e6cc8", 10);
-          if (stomp) p.vy = -520;
+          if (stomp) p.vy = -560;
         } else hurt(e.x + e.w / 2);
       }
     }
@@ -509,14 +548,14 @@ if (typeof document !== "undefined") {
     // caiu
     if (p.y > PHYS.WORLD_H) respawn(true);
 
-    // câmara
-    const targetX = Math.max(0, Math.min(L.largura - VW, p.x + p.w / 2 - VW / 2));
-    G.cam.x += (targetX - G.cam.x) * Math.min(1, dt * 8);
+    // câmara com avanço na direção do movimento (vê-se mais caminho à frente)
+    const look = Math.max(-110, Math.min(110, p.face * 44 + p.vx * 0.14));
+    const targetX = Math.max(0, Math.min(L.largura - VW, p.x + p.w / 2 - VW / 2 + look));
+    G.cam.x += (targetX - G.cam.x) * Math.min(1, dt * 9);
 
     G.particles = G.particles.filter((pt) => {
-      pt.ttl -= dt; pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.vy += 500 * dt; return pt.ttl > 0;
+      pt.ttl -= dt; pt.x += pt.vx * dt; pt.y += pt.vy * dt; if (!pt.ghost) pt.vy += 500 * dt; return pt.ttl > 0;
     });
-    $("#hud-tempo").textContent = G.time.toFixed(1) + "s";
   }
 
   function interactBarrier(s) {
@@ -529,6 +568,7 @@ if (typeof document !== "undefined") {
   function removePlat(s) {
     const i = G.level.plataformas.indexOf(s);
     if (i >= 0) G.level.plataformas.splice(i, 1);
+    G._sc = null; // invalida a cache de sólidos
   }
 
   // ---------- desenho ----------
@@ -539,51 +579,79 @@ if (typeof document !== "undefined") {
     fortaleza: { sky: ["#3a4a6b", "#9db8d9"], far: "#55688c", mid: "#42536f", plat: "#5d6d7e", platTop: "#aebfd1" },
   };
 
+  // caches de desenho (evita recriar gradientes/tiles por frame)
+  const _skyCache = {}, _hillCache = {}, _bodyCache = {};
+  function skyGrad(tema, th) {
+    if (!_skyCache[tema]) {
+      const g = ctx.createLinearGradient(0, 0, 0, VH);
+      g.addColorStop(0, th.sky[0]); g.addColorStop(1, th.sky[1]);
+      _skyCache[tema] = g;
+    }
+    return _skyCache[tema];
+  }
+  function hillTile(cor, r, spacing, baseY) {
+    const key = cor + r + spacing + baseY;
+    if (!_hillCache[key]) {
+      const c = document.createElement("canvas");
+      c.width = spacing; c.height = VH;
+      const g = c.getContext("2d");
+      g.fillStyle = cor;
+      g.beginPath(); g.arc(spacing / 2, baseY, r, Math.PI, 0); g.fill();
+      g.beginPath(); g.arc(spacing / 2 - spacing, baseY, r, Math.PI, 0); g.fill();
+      g.beginPath(); g.arc(spacing / 2 + spacing, baseY, r, Math.PI, 0); g.fill();
+      _hillCache[key] = c;
+    }
+    return _hillCache[key];
+  }
+  function drawHills(tile, factor) {
+    const w = tile.width;
+    let x = -((G.cam.x * factor) % w);
+    if (x > 0) x -= w;
+    for (; x < VW; x += w) ctx.drawImage(tile, x, 0);
+  }
+
   function draw() {
     const L = G.level;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.clearRect(0, 0, VW, VH);
     if (!L) return;
     const th = THEMES[L.tema] || THEMES.ponte;
-    const grad = ctx.createLinearGradient(0, 0, 0, VH);
-    grad.addColorStop(0, th.sky[0]); grad.addColorStop(1, th.sky[1]);
-    ctx.fillStyle = grad; ctx.fillRect(0, 0, VW, VH);
-    // parallax
-    ctx.fillStyle = th.far;
-    for (let i = 0; i < 8; i++) {
-      const x = ((i * 260 - G.cam.x * 0.3) % (VW + 260) + VW + 260) % (VW + 260) - 130;
-      ctx.beginPath(); ctx.arc(x, 470, 120, Math.PI, 0); ctx.fill();
-    }
-    ctx.fillStyle = th.mid;
-    for (let i = 0; i < 10; i++) {
-      const x = ((i * 180 - G.cam.x * 0.55) % (VW + 180) + VW + 180) % (VW + 180) - 90;
-      ctx.beginPath(); ctx.arc(x, 500, 70, Math.PI, 0); ctx.fill();
-    }
+    ctx.fillStyle = skyGrad(L.tema, th); ctx.fillRect(0, 0, VW, VH);
+    // parallax pré-renderizado em tiles
+    drawHills(hillTile(th.far, 120, 260, 470), 0.3);
+    drawHills(hillTile(th.mid, 70, 180, 500), 0.55);
+    const vx0 = G.cam.x - 100, vx1 = G.cam.x + VW + 100; // culling simples por x
+    const vis = (x, w) => x + (w || 0) >= vx0 && x <= vx1;
     ctx.save();
     ctx.translate(-Math.round(G.cam.x), 0);
     const t = performance.now() / 1000;
     // placas
     ctx.font = "bold 15px system-ui, sans-serif"; ctx.textAlign = "center";
     for (const s of L.placas) {
+      if (!vis(s.x - 92, 184)) continue;
       ctx.fillStyle = "#8a5a2b"; ctx.fillRect(s.x - 3, s.y - 44, 6, 44);
       ctx.fillStyle = "#fff3d6"; roundRect(s.x - 92, s.y - 84, 184, 42, 8); ctx.fill();
       ctx.fillStyle = "#5a3a12"; ctx.fillText(s.texto, s.x, s.y - 57);
     }
     // plataformas
-    for (const s of solids()) drawPlat(s, th, t);
+    for (const s of solids()) { if (vis(s.x, s.w)) drawPlat(s, th, t); }
     // pads
     for (const pad of L.pads) {
+      if (!vis(pad.x, pad.w)) continue;
       ctx.fillStyle = "#3e9be2"; roundRect(pad.x, pad.y, pad.w, 10, 5); ctx.fill();
       ctx.fillStyle = "#fff"; ctx.font = "bold 12px system-ui"; ctx.fillText("»»»", pad.x + pad.w / 2, pad.y + 9);
     }
     // espinhos
     ctx.fillStyle = "#cfd8dc";
     for (const s of L.espinhos) {
+      if (!vis(s.x, s.w)) continue;
       for (let x = s.x; x < s.x + s.w; x += 14) {
         ctx.beginPath(); ctx.moveTo(x, s.y + 14); ctx.lineTo(x + 7, s.y); ctx.lineTo(x + 14, s.y + 14); ctx.fill();
       }
     }
     // checkpoints
     for (const c of L.checkpoints) {
+      if (!vis(c.x - 4, 34)) continue;
       ctx.strokeStyle = "#666"; ctx.lineWidth = 3;
       ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(c.x, c.y - 56); ctx.stroke();
       ctx.fillStyle = c.ativo ? "#4caf50" : "#bbb";
@@ -597,19 +665,18 @@ if (typeof document !== "undefined") {
     ctx.beginPath(); ctx.moveTo(b.x, b.y - 110); ctx.lineTo(b.x + 44, b.y - 94 + Math.sin(t * 6) * 3); ctx.lineTo(b.x, b.y - 78); ctx.fill();
     // anéis
     for (const r of L.aneis) {
-      if (r.got) continue;
+      if (r.got || !vis(r.x - 12, 24)) continue;
       const bob = Math.sin(t * 3 + r.x * 0.05) * 3;
       ctx.strokeStyle = "#f5b301"; ctx.lineWidth = 4;
       ctx.beginPath(); ctx.ellipse(r.x, r.y + bob, 9, 12, 0, 0, Math.PI * 2); ctx.stroke();
     }
     // corações
     ctx.font = "22px system-ui";
-    for (const c of L.coracoes) { if (!c.got) ctx.fillText("♥", c.x, c.y + 8); }
     ctx.fillStyle = "#e2543e";
-    for (const c of L.coracoes) { if (!c.got) ctx.fillText("♥", c.x, c.y + 8); }
+    for (const c of L.coracoes) { if (!c.got && vis(c.x - 14, 28)) ctx.fillText("♥", c.x, c.y + 8); }
     // pacotes
     for (const pk of L.pacotes) {
-      if (pk.cd > 0) continue;
+      if (pk.cd > 0 || !vis(pk.x - 18, 36)) continue;
       const cor = pk.give ? CARDS[pk.give].cor : "#ffffff";
       ctx.fillStyle = cor; roundRect(pk.x - 16, pk.y - 20, 32, 40, 5); ctx.fill();
       ctx.strokeStyle = "#333"; ctx.lineWidth = 2; ctx.stroke();
@@ -618,7 +685,7 @@ if (typeof document !== "undefined") {
     }
     // inimigos
     for (const e of L.inimigos) {
-      if (e.dead) continue;
+      if (e.dead || !vis(e.x, e.w)) continue;
       ctx.fillStyle = "#8e6cc8";
       roundRect(e.x, e.y, e.w, e.h, 8); ctx.fill();
       ctx.fillStyle = "#fff";
@@ -626,9 +693,17 @@ if (typeof document !== "undefined") {
       ctx.fillStyle = "#333";
       ctx.beginPath(); ctx.arc(e.x + 10 + e.dir * 1.5, e.y + 10, 1.8, 0, 7); ctx.arc(e.x + 20 + e.dir * 1.5, e.y + 10, 1.8, 0, 7); ctx.fill();
     }
+    // fantasmas do dash (atrás do jogador)
+    for (const pt of G.particles) {
+      if (!pt.ghost) continue;
+      ctx.globalAlpha = Math.max(0, pt.ttl * 1.8);
+      ctx.fillStyle = pt.cor;
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
     drawPlayer(t);
     // partículas
-    for (const pt of G.particles) { ctx.fillStyle = pt.cor; ctx.globalAlpha = Math.max(0, pt.ttl * 2); ctx.fillRect(pt.x - 3, pt.y - 3, 6, 6); }
+    for (const pt of G.particles) { if (pt.ghost) continue; ctx.fillStyle = pt.cor; ctx.globalAlpha = Math.max(0, pt.ttl * 2); ctx.fillRect(pt.x - 3, pt.y - 3, 6, 6); }
     ctx.globalAlpha = 1;
     ctx.restore();
   }
@@ -680,18 +755,33 @@ if (typeof document !== "undefined") {
     const cx = p.x + p.w / 2, cy = p.y + p.h / 2;
     const cores = { fogo: ["#ff8a3d", "#e2543e"], agua: ["#6db3f2", "#3a7de2"], planta: ["#8fd694", "#4caf50"], grande: ["#ffd54d", "#f5a301"] };
     const [c1, c2] = cores[p.form] || ["#ffd54d", "#f57c00"];
-    // pés
+    // inclinação ao correr + squash/stretch (ancorado nos pés)
+    const sq = p.squash || 0;
+    const lean = Math.max(-0.1, Math.min(0.1, p.vx * 0.00022));
+    ctx.save();
+    ctx.translate(cx, p.y + p.h);
+    ctx.rotate(lean);
+    ctx.scale(1 + sq * 0.7, 1 - sq);
+    ctx.translate(-cx, -(p.y + p.h));
+    // pés (ritmo ligado à distância percorrida = velocidade real)
     ctx.fillStyle = "#5a3a12";
-    const step = p.onGround && Math.abs(p.vx) > 10 ? Math.sin(p.runT * 22) * 7 : 0;
+    const step = p.onGround && Math.abs(p.vx) > 10 ? Math.sin(p.runT) * 7 : 0;
     ctx.beginPath(); ctx.ellipse(cx - 8 + step, p.y + p.h - 3, 7, 4, 0, 0, 7); ctx.fill();
     ctx.beginPath(); ctx.ellipse(cx + 8 - step, p.y + p.h - 3, 7, 4, 0, 0, 7); ctx.fill();
-    // corpo redondo
-    const grad = ctx.createRadialGradient(cx - 5, cy - 8, 4, cx, cy, p.w * 0.75);
-    grad.addColorStop(0, c1); grad.addColorStop(1, c2);
-    ctx.fillStyle = grad;
-    ctx.beginPath(); ctx.arc(cx, cy, p.w * 0.52, 0, Math.PI * 2); ctx.fill();
-    // chama no topo (ou folha/gota conforme a forma)
-    const fl = Math.sin(t * 12) * 3;
+    // corpo redondo (gradiente em cache, em coordenadas locais)
+    const bkey = (p.form || "base") + "_" + p.w;
+    if (!_bodyCache[bkey]) {
+      const g = ctx.createRadialGradient(-5, -8, 4, 0, 0, p.w * 0.75);
+      g.addColorStop(0, c1); g.addColorStop(1, c2);
+      _bodyCache[bkey] = g;
+    }
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = _bodyCache[bkey];
+    ctx.beginPath(); ctx.arc(0, 0, p.w * 0.52, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    // chama no topo (ou folha/gota conforme a forma) — agita mais a correr depressa
+    const fl = Math.sin(t * (12 + Math.abs(p.vx) * 0.05)) * 3 - p.vx * 0.012;
     if (p.form === "planta") {
       ctx.fillStyle = "#388e3c";
       ctx.beginPath(); ctx.ellipse(cx, p.y - 6, 10, 5, -0.5, 0, 7); ctx.fill();
@@ -718,6 +808,7 @@ if (typeof document !== "undefined") {
       ctx.strokeStyle = "rgba(245,179,1,.9)"; ctx.lineWidth = 3;
       ctx.beginPath(); ctx.arc(cx, cy, p.w * 0.72, 0, Math.PI * 2); ctx.stroke();
     }
+    ctx.restore(); // fecha inclinação/squash
     ctx.globalAlpha = 1;
   }
 
@@ -804,13 +895,22 @@ if (typeof document !== "undefined") {
   $("#btn-continuar").addEventListener("click", togglePause);
   $("#btn-sair").addEventListener("click", () => { G.paused = false; $("#pausa").style.display = "none"; showScreen("menu"); });
 
-  // laço principal
-  let last = performance.now();
+  // laço principal: física em passos fixos (estável a 60/120Hz e em frames lentos)
+  const STEP = 1 / 120;
+  let last = performance.now(), acc = 0, lastHudTenth = -1;
   function loop(now) {
-    const dt = Math.min(0.033, (now - last) / 1000);
+    let frameDt = (now - last) / 1000;
     last = now;
-    update(dt);
+    if (frameDt > 0.1) frameDt = 0.1; // evita saltos após pausa/aba lenta
+    acc += frameDt;
+    let steps = 0;
+    while (acc >= STEP && steps < 14) { update(STEP); acc -= STEP; steps++; }
+    if (steps === 14) acc = 0;
     draw();
+    if (G.screen === "game") {
+      const tenth = Math.floor(G.time * 10);
+      if (tenth !== lastHudTenth) { lastHudTenth = tenth; $("#hud-tempo").textContent = G.time.toFixed(1) + "s"; }
+    }
     requestAnimationFrame(loop);
   }
   showScreen("menu");
