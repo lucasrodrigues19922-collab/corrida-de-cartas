@@ -1,10 +1,4 @@
-// Configuração do PvP online (Supabase).
-// Para ativar o PvP online: crie o projeto Supabase gratuito, corra o
-// schema.sql, faça deploy da Edge Function e cole aqui a URL do projeto
-// e a chave "anon public" (Settings > API). Veja o README.md.
-// A chave anon é pública por desenho — pode ficar no frontend.
-// NUNCA cole aqui a chave service_role.
 window.GAME_CONFIG = {
-  SUPABASE_URL: "",
-  SUPABASE_ANON_KEY: "",
+  SUPABASE_URL: "https://tzzicfqqaeprboowocfp.supabase.co",
+  SUPABASE_ANON_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR6emljZnFxYWVwcmJvb3dvY2ZwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwODkwNjIsImV4cCI6MjExMjY2NTA2Mn0.s6qpxu65ERb9hSwQw0yQeQ3XQOXiKP9m9N7bsCrATkc"
 };
