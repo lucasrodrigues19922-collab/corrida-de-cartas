@@ -10,7 +10,7 @@
 <meta property="og:description" content="Corra, pule e use cartas de poder para chegar à bandeira. 4 fases com a Faísca — jogue grátis no navegador, sem baixar nada.">
 <meta property="og:url" content="https://lucasrodrigues19922-collab.github.io/corrida-de-cartas/">
 <meta name="twitter:card" content="summary">
-<link rel="stylesheet" href="plataforma.css?v=2">
+<link rel="stylesheet" href="plataforma.css?v=3">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='19' r='10' fill='%23f57c00'/%3E%3Cpath d='M16 2c2 4 5 5 5 9a5 5 0 1 1-10 0c0-4 3-5 5-9z' fill='%23e2543e'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -23,6 +23,48 @@
 <main>
   <!-- MENU -->
   <section id="tela-menu" class="tela">
+    <div class="heroi" aria-hidden="true">
+      <svg viewBox="0 0 300 190" role="img" aria-label="Faísca">
+        <defs>
+          <radialGradient id="heroi-corpo" cx="38%" cy="30%" r="80%">
+            <stop offset="0%" stop-color="#fff7d6"/><stop offset="38%" stop-color="#ffd54d"/><stop offset="100%" stop-color="#f57c00"/>
+          </radialGradient>
+          <linearGradient id="heroi-ceu" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#7ec8f7"/><stop offset="100%" stop-color="#e3f7ff"/>
+          </linearGradient>
+        </defs>
+        <rect x="2" y="2" width="296" height="186" rx="22" fill="url(#heroi-ceu)"/>
+        <circle cx="252" cy="38" r="17" fill="#fff3b0"/>
+        <g fill="#ffffff" opacity=".92">
+          <ellipse cx="52" cy="42" rx="26" ry="12"/><ellipse cx="74" cy="36" rx="18" ry="10"/>
+          <ellipse cx="228" cy="66" rx="22" ry="10"/>
+        </g>
+        <ellipse cx="60" cy="196" rx="110" ry="52" fill="#a5dc9e"/>
+        <ellipse cx="248" cy="200" rx="120" ry="58" fill="#6fb96a"/>
+        <rect x="2" y="158" width="296" height="30" fill="#57b34c"/>
+        <rect x="2" y="170" width="296" height="18" fill="#a06a3b"/>
+        <g class="faisca-anel"><ellipse cx="66" cy="96" rx="9" ry="13" fill="none" stroke="#f5b301" stroke-width="5"/></g>
+        <g class="faisca-anel" style="animation-delay:.7s"><ellipse cx="238" cy="110" rx="9" ry="13" fill="none" stroke="#f5b301" stroke-width="5"/></g>
+        <g class="faisca-corpo">
+          <ellipse cx="136" cy="156" rx="11" ry="5.5" fill="#e2543e"/><ellipse cx="166" cy="156" rx="11" ry="5.5" fill="#e2543e"/>
+          <circle cx="150" cy="116" r="42" fill="url(#heroi-corpo)" stroke="rgba(120,50,10,.35)" stroke-width="2.5"/>
+          <ellipse cx="150" cy="134" rx="21" ry="13" fill="rgba(255,255,255,.38)"/>
+          <ellipse cx="134" cy="96" rx="9" ry="5.5" fill="rgba(255,255,255,.65)" transform="rotate(-24 134 96)"/>
+          <g class="faisca-chama">
+            <path d="M140 80 Q146 58 150 46 Q156 60 160 80 Q150 72 140 80Z" fill="#d63c2a"/>
+            <path d="M144 80 Q148 66 150 58 Q153 67 156 80 Q150 75 144 80Z" fill="#ff8a3d"/>
+            <path d="M147 80 Q149 72 150 68 Q152 73 153 80 Q150 77 147 80Z" fill="#ffd54d"/>
+          </g>
+          <ellipse cx="124" cy="122" rx="6.5" ry="4.2" fill="rgba(255,110,120,.5)"/>
+          <ellipse cx="176" cy="122" rx="6.5" ry="4.2" fill="rgba(255,110,120,.5)"/>
+          <ellipse cx="138" cy="112" rx="7" ry="8" fill="#fff"/><ellipse cx="162" cy="112" rx="7" ry="8" fill="#fff"/>
+          <circle cx="140.5" cy="113" r="3.6" fill="#26221f"/><circle cx="164.5" cy="113" r="3.6" fill="#26221f"/>
+          <circle cx="139.4" cy="111.4" r="1.3" fill="#fff"/><circle cx="163.4" cy="111.4" r="1.3" fill="#fff"/>
+          <path d="M143 126 Q150 132 157 126" stroke="#7a3b12" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+        </g>
+        <g><rect x="258" y="96" width="4" height="62" fill="#37474f"/><path d="M262 97 L288 105 L262 114Z" fill="#e2543e"/><circle cx="260" cy="94" r="3.6" fill="#ffd54d"/></g>
+      </svg>
+    </div>
     <div class="cartao">
       <p>Você é a <strong>Faísca</strong>, uma criaturinha veloz. Corra pelas fases, pegue anéis, pise nos inimigos e use <strong>cartas de poder</strong> para passar dos obstáculos. Chegue à <strong>bandeira</strong> no fim de cada fase!</p>
       <p id="menu-estrelas" class="estrelas"></p>
@@ -46,10 +88,20 @@
   <section id="tela-ajuda" class="tela" style="display:none">
     <h2>Como Jogar</h2>
     <div class="cartao ajuda">
-      <p><strong>1.</strong> <strong>← →</strong> ou <strong>A/D</strong> anda · <strong>ESPAÇO</strong> pula (segure para pular mais alto). No celular, use os botões na tela.</p>
+      <p><strong>1.</strong> <kbd>←</kbd> <kbd>→</kbd> ou <kbd>A</kbd> <kbd>D</kbd> anda · <kbd>ESPAÇO</kbd> pula (segure para pular mais alto). No celular, use os botões na tela.</p>
       <p><strong>2.</strong> Chegue à <strong>bandeira vermelha</strong> no fim da fase. <strong>Anéis</strong> são seu escudo: ao levar dano, você perde os anéis em vez de um coração.</p>
       <p><strong>3.</strong> <strong>Pise nos inimigos</strong> para derrotá-los. Espinhos e buracos tiram coração — bandeirinhas verdes são pontos de retorno.</p>
-      <p><strong>4.</strong> Use as <strong>cartas</strong> (teclas <strong>1, 2, 3</strong> ou toque): pulo gigante, dash, fogo que derrete gelo, água que apaga chamas, planta que cria plataforma e mais. Pacotes na fase repõem suas cartas.</p>
+      <p><strong>4.</strong> Use as <strong>cartas</strong> (teclas <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> ou toque). Pacotes na fase repõem suas cartas:</p>
+      <div class="ajuda-cartas">
+        <div class="ajuda-carta" style="--cor:#e2543e"><svg viewBox="0 0 24 24"><path d="M12 2v3M6 7l12 3-12 3 12 3-12 3v3" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg><b>Salto de Mola</b><small>Pulo gigante na hora</small></div>
+        <div class="ajuda-carta" style="--cor:#3e9be2"><svg viewBox="0 0 24 24"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h8" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg><b>Giro Rápido</b><small>Dash que derrota inimigos</small></div>
+        <div class="ajuda-carta" style="--cor:#f5b301"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" stroke="currentColor" stroke-width="3.4" fill="none"/></svg><b>Arranque de Anel</b><small>Ganha 5 anéis agora</small></div>
+        <div class="ajuda-carta" style="--cor:#e2703a"><svg viewBox="0 0 24 24"><path d="M12 2c2 4 6 6 6 11a6 6 0 1 1-12 0c0-3 2-5 3-7 0 2 1 3 2 3 0-3 0-5 1-7z" fill="currentColor"/></svg><b>Brasa</b><small>Forma de fogo: derrete gelo</small></div>
+        <div class="ajuda-carta" style="--cor:#3a7de2"><svg viewBox="0 0 24 24"><path d="M12 2c3 5 7 8 7 12a7 7 0 1 1-14 0c0-4 4-7 7-12z" fill="currentColor"/></svg><b>Gota</b><small>Forma de água: apaga chamas</small></div>
+        <div class="ajuda-carta" style="--cor:#4caf50"><svg viewBox="0 0 24 24"><path d="M12 22V11M12 11C12 7 9 4 5 4c0 4 3 7 7 7zm0 0c0-4 3-7 7-7 0 4-3 7-7 7z" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round"/></svg><b>Broto</b><small>Cria uma plataforma sob você</small></div>
+        <div class="ajuda-carta" style="--cor:#9b59d0"><svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8z" fill="currentColor"/></svg><b>Evolução</b><small>Cresce e quebra blocos rachados</small></div>
+        <div class="ajuda-carta" style="--cor:#e2c53a"><svg viewBox="0 0 24 24"><path d="M5 22V3m0 1h12l-3 4 3 4H5" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><b>Bandeira Alta</b><small>Escudo: ignora o próximo dano</small></div>
+      </div>
     </div>
     <button class="btn" type="button" data-voltar>← Voltar</button>
   </section>
@@ -85,6 +137,7 @@
 
   <!-- FIM DE FASE -->
   <section id="tela-fim" class="tela" style="display:none">
+    <div id="confete" aria-hidden="true"></div>
     <h2 id="fim-titulo">Fase completa!</h2>
     <p id="fim-estrelas" class="estrelas-grandes">★★★</p>
     <p id="fim-detalhe"></p>
@@ -110,6 +163,6 @@
   <p>Corrida de Cartas · feito com a equipe indie · <a href="cartas.html">versão cartas (clássica)</a></p>
 </footer>
 
-<script src="plataforma.js?v=2"></script>
+<script src="plataforma.js?v=3"></script>
 </body>
 </html>
