@@ -91,7 +91,7 @@ const LEVELS = [
     inimigos: [{ x: 1650, y: 434, alcance: 130 }],
     espinhos: [], checkpoints: [{ x: 1380, y: 460 }], pacotes: [{ x: 1005, y: 300, give: null }],
     placas: [
-      { x: 130, y: 460, texto: "→ ou D anda" }, { x: 330, y: 460, texto: "ESPAÇO pula" },
+      { x: 130, y: 460, texto: "Seta direita ou D anda" }, { x: 330, y: 460, texto: "ESPAÇO pula" },
       { x: 560, y: 460, texto: "Pule nos blocos!" }, { x: 1420, y: 460, texto: "Pise no inimigo!" },
       { x: 2050, y: 428, texto: "Anéis protegem você" },
     ],
@@ -709,12 +709,16 @@ if (typeof document !== "undefined") {
     }));
   }
   function cloudSprite(v) {
-    return cached("cloud" + v, () => makeCanvas(190, 90, (g) => {
-      g.fillStyle = "rgba(255,255,255,.92)";
-      const puffs = v === 0 ? [[60, 55, 30], [95, 44, 36], [130, 56, 28]] : v === 1 ? [[55, 58, 24], [88, 46, 30], [122, 54, 34], [148, 60, 20]] : [[70, 52, 34], [108, 58, 26]];
+    return cached("cloud" + v, () => makeCanvas(200, 96, (g) => {
+      const puffs = v === 0 ? [[62, 58, 30], [98, 46, 37], [134, 58, 29]] : v === 1 ? [[56, 60, 25], [90, 48, 31], [126, 56, 35], [152, 62, 20]] : [[72, 54, 35], [112, 60, 27], [146, 64, 20]];
+      g.fillStyle = "rgba(110,160,205,.30)"; // sombra suave por baixo (contraste contra o céu)
+      for (const [x, y, r] of puffs) { g.beginPath(); g.arc(x, y + 6, r, 0, 7); g.fill(); }
+      g.fillStyle = "rgba(255,255,255,.97)";
       for (const [x, y, r] of puffs) { g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }
-      g.fillStyle = "rgba(200,225,245,.5)";
-      g.beginPath(); g.ellipse(95, 66, 62, 12, 0, 0, 7); g.fill();
+      g.fillStyle = "rgba(210,232,250,.55)";
+      g.beginPath(); g.ellipse(100, 70, 64, 12, 0, 0, 7); g.fill();
+      g.fillStyle = "rgba(255,255,255,.85)"; // clarão no topo
+      g.beginPath(); g.ellipse(96, 34, 30, 9, 0, 0, 7); g.fill();
     }));
   }
   function drawLayer(tile, factor, yOff) {
@@ -744,15 +748,18 @@ if (typeof document !== "undefined") {
       }
     }
     drawLayer(farTile(tema, th), 0.25, 0);
-    // nuvens a derivar (não na fortaleza noturna: nuvens escuras raras)
+    // nuvens a derivar devagar, espaçadas de forma determinística:
+    // várias já visíveis no primeiro ecrã de cada fase (incl. arranque da Fase 1)
     const nClouds = tema === "fortaleza" ? 2 : 6;
+    const span = VW + 360, spacing = span / nClouds;
     for (let i = 0; i < nClouds; i++) {
       const sp = cloudSprite(i % 3);
-      const drift = t * (4 + rnd(i * 7) * 5);
-      const x = mod(rnd(i * 31) * (VW + 300) - G.cam.x * 0.35 - drift, VW + 300) - 200;
-      const y = 18 + rnd(i * 17) * 110;
-      ctx.globalAlpha = tema === "fortaleza" ? 0.22 : tema === "arena" ? 0.5 : 0.95;
-      ctx.drawImage(sp, x, y, sp.width * (0.8 + rnd(i) * 0.5), sp.height * (0.8 + rnd(i) * 0.5));
+      const drift = t * (3 + (i % 3) * 1.6);
+      const x = mod(i * spacing + 60 - G.cam.x * 0.3 - drift, span) - 180;
+      const y = 20 + ((i * 47) % 96);
+      const sc = 0.85 + (i % 3) * 0.16;
+      ctx.globalAlpha = tema === "fortaleza" ? 0.22 : tema === "arena" ? 0.55 : 0.97;
+      ctx.drawImage(sp, x, y, sp.width * sc, sp.height * sc);
     }
     ctx.globalAlpha = 1;
     drawLayer(midTile(tema, th), 0.5, 0);
@@ -882,10 +889,13 @@ if (typeof document !== "undefined") {
       for (const c of L.checkpoints) if (vis(c.x - 60, 40)) drawTorch(c.x - 34, c.y, t);
       if (vis(L.bandeira.x - 70, 40)) drawTorch(L.bandeira.x - 44, L.bandeira.y, t);
     }
-    // placas de madeira com texto
-    ctx.font = "bold 15px system-ui, sans-serif"; ctx.textAlign = "center";
+    // placas de madeira com texto (fonte encolhe para caber, sem depender de glifos)
+    ctx.textAlign = "center";
     for (const s of L.placas) {
       if (!vis(s.x - 96, 192)) continue;
+      let fs = 15;
+      ctx.font = "bold " + fs + "px system-ui, sans-serif";
+      while (fs > 10 && ctx.measureText(s.texto).width > 168) { fs -= 1; ctx.font = "bold " + fs + "px system-ui, sans-serif"; }
       ctx.fillStyle = "rgba(0,0,0,.18)"; roundRect(s.x - 90, s.y - 80, 184, 42, 9); ctx.fill();
       ctx.fillStyle = "#8a5a2b"; ctx.fillRect(s.x - 3, s.y - 42, 6, 42);
       ctx.fillStyle = "#fff3d6"; roundRect(s.x - 92, s.y - 84, 184, 42, 9); ctx.fill();
@@ -946,19 +956,33 @@ if (typeof document !== "undefined") {
     ctx.quadraticCurveTo(b.x + 24, b.y - 86 + Math.sin(t * 6 + 0.7) * 3, b.x, b.y - 79);
     ctx.fill();
     ctx.fillStyle = "#fff"; starGlyph(b.x + 15, b.y - 94, 6.4, Math.sin(t * 6) * 0.12); ctx.fill();
-    // anéis com giro e brilho
+    // anéis com giro, halo dourado, clarão especular a viajar e faísca ocasional
     for (const r of L.aneis) {
-      if (r.got || !vis(r.x - 14, 28)) continue;
+      if (r.got || !vis(r.x - 20, 40)) continue;
       const bob = Math.sin(t * 3 + r.x * 0.05) * 3;
       const spin = Math.abs(Math.cos(t * 3.4 + r.x * 0.09));
       const rx = 3.4 + spin * 6.4;
-      ctx.strokeStyle = "#c98a00"; ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.ellipse(r.x, r.y + bob, rx, 12, 0, 0, Math.PI * 2); ctx.stroke();
-      ctx.strokeStyle = "#ffd54d"; ctx.lineWidth = 3.2;
-      ctx.beginPath(); ctx.ellipse(r.x, r.y + bob, rx, 12, 0, 0, Math.PI * 2); ctx.stroke();
-      if (spin > 0.86) { // clarão quando o anel está de frente
-        ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 1.8;
-        ctx.beginPath(); ctx.ellipse(r.x, r.y + bob, rx, 12, 0, -2.4, -1.2); ctx.stroke();
+      const cy = r.y + bob;
+      drawGlow(r.x, cy, 24 + spin * 9, "rgba(255,205,60,.55)", 0.45 + spin * 0.3); // halo (sprite em cache, sem shadowBlur)
+      ctx.strokeStyle = "#c98a00"; ctx.lineWidth = 5.4;
+      ctx.beginPath(); ctx.ellipse(r.x, cy, rx, 12, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = "#ffd54d"; ctx.lineWidth = 3.4;
+      ctx.beginPath(); ctx.ellipse(r.x, cy, rx, 12, 0, 0, Math.PI * 2); ctx.stroke();
+      // clarão especular: arco branco curto que viaja pelo anel
+      const ha = t * 4.6 + r.x * 0.11;
+      ctx.strokeStyle = "rgba(255,255,255," + (0.35 + spin * 0.6).toFixed(2) + ")"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(r.x, cy, rx, 12, 0, ha, ha + 1.05); ctx.stroke();
+      if (spin > 0.86) { // clarão forte quando o anel está de frente
+        ctx.strokeStyle = "rgba(255,255,255,.95)"; ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.ellipse(r.x, cy, rx, 12, 0, -2.4, -1.2); ctx.stroke();
+      }
+      // faísca ocasional determinística (estrela de 4 pontas no canto do anel)
+      const tw = Math.sin(t * 2.3 + r.x * 0.37);
+      if (tw > 0.92) {
+        const ss = 3 + (tw - 0.92) * 40;
+        ctx.fillStyle = "rgba(255,255,255,.95)";
+        starGlyph(r.x + rx * 0.72, cy - 10, ss, t * 3 + r.x);
+        ctx.fill();
       }
     }
     // corações a pulsar

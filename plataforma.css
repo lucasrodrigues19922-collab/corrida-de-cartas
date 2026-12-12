@@ -27,9 +27,11 @@ body {
 .topo { text-align: center; padding: 20px 12px 4px; position: relative; }
 .topo h1 {
   margin: 0; font-size: clamp(30px, 6vw, 46px); font-weight: 900; letter-spacing: .5px;
+  filter: drop-shadow(0 2px 0 rgba(255,255,255,.85)) drop-shadow(0 4px 6px rgba(90,58,18,.25));
+}
+.titulo-texto {
   background: linear-gradient(180deg, #ff9a3d, #e2543e 70%);
   -webkit-background-clip: text; background-clip: text; color: transparent;
-  filter: drop-shadow(0 2px 0 rgba(255,255,255,.85)) drop-shadow(0 4px 6px rgba(90,58,18,.25));
 }
 .subtitulo { margin: 4px 0 0; color: #5d4a33; font-size: clamp(14px, 2.5vw, 18px); font-weight: 700; text-shadow: 0 1px 0 rgba(255,255,255,.8); }
 .btn-icone {
@@ -71,8 +73,15 @@ main { max-width: 1020px; margin: 0 auto; padding: 10px 12px 24px; }
 .estrelas { color: #f5b301; font-weight: 800; min-height: 1.2em; text-shadow: 0 1px 0 rgba(255,255,255,.8); }
 
 /* herói do menu (Faísca animada em SVG) */
-.heroi { display: flex; justify-content: center; margin: 2px 0 6px; }
-.heroi svg { width: min(340px, 80vw); height: auto; filter: drop-shadow(0 8px 10px rgba(90,58,18,.25)); }
+.titulo-mascote { width: 1.05em; height: 1.05em; vertical-align: -0.14em; filter: drop-shadow(0 2px 3px rgba(90,58,18,.3)); }
+.btn-icone-svg { width: 24px; height: 24px; vertical-align: -5px; margin-right: 9px; }
+.heroi { display: flex; justify-content: center; margin: 6px 0 8px; min-height: 140px; }
+.heroi svg {
+  display: block; width: min(440px, 92vw); height: auto;
+  border-radius: 22px; border: 3px solid rgba(255,255,255,.85);
+  box-shadow: 0 10px 22px rgba(43,60,90,.28);
+  background: linear-gradient(180deg, #7ec8f7, #e3f7ff);
+}
 .heroi .faisca-corpo { animation: faisca-bob 1.6s ease-in-out infinite; transform-origin: 150px 128px; }
 .heroi .faisca-chama { animation: faisca-chama .5s ease-in-out infinite alternate; transform-origin: 150px 62px; }
 .heroi .faisca-anel { animation: faisca-anel 2.6s ease-in-out infinite; transform-origin: center; }
