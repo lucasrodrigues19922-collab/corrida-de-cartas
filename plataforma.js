@@ -39,7 +39,28 @@ function jumpRange(rise, v) {
 }
 const DASH_BONUS = 150; // alcance extra conservador do dash no ar
 
-// a,b: {x,y,w} (y = topo). need: 'broto' | 'dash' | 'mola' | undefined
+// ---------------- Mecânicas do Mundo 2 (constantes puras, testáveis) ----------------
+// A física base (PHYS) não muda: gelo/molas/correntes são superfícies e objetos.
+const MECH = {
+  ICE_ACCEL: 1000,   // arranque sobre gelo (mais mole)
+  ICE_DECEL: 340,    // travagem sobre gelo: desliza antes de parar
+  ICE_TURN: 1.25,    // viragem mais larga no gelo
+  SPRING_V: 1220,    // velocidade vertical da mola (spring)
+  MOVER_MAX_SPEED: 160, // velocidade máxima segura das plataformas móveis
+};
+function iceStopDistance() { return (PHYS.SPEED * PHYS.SPEED) / (2 * MECH.ICE_DECEL); }
+function springHeight() { return (MECH.SPRING_V * MECH.SPRING_V) / (2 * PHYS.GRAV); }
+function pingpong(u) { u = ((u % 1) + 1) % 1; return u < 0.5 ? u * 2 : 2 - u * 2; }
+function moverRectAt(m, s) { return { x: m.x + (m.dx || 0) * s, y: m.y + (m.dy || 0) * s, w: m.w, type: m.type }; }
+function moverSpeed(m) { return Math.hypot(m.dx || 0, m.dy || 0) / ((m.period || 3) / 2); }
+// Resultado puro de tocar num perigo (lava/água): escudo > anéis > coração.
+function hazardOutcome(rings, shield) {
+  if (shield) return { rings, shield: false, heartsDelta: 0 };
+  if (rings > 0) return { rings: 0, shield: false, heartsDelta: 0 };
+  return { rings: 0, shield: false, heartsDelta: -1 };
+}
+
+// a,b: {x,y,w} (y = topo). need: 'broto' | 'dash' | 'mola' | 'spring' | undefined
 function canReach(a, b, need) {
   const rise = a.y - b.y; // positivo se b é mais alto
   const gap = b.x - (a.x + a.w);
@@ -47,11 +68,22 @@ function canReach(a, b, need) {
     const r = jumpRange(rise, PHYS.MOLA_JUMP);
     return r >= 0 && gap <= r - 10;
   }
+  if (need === "spring") { // mola: sobe muito, deriva pouco (conservador)
+    const r = jumpRange(rise, MECH.SPRING_V);
+    return r >= 0 && gap <= r * 0.75;
+  }
   const r = jumpRange(rise);
   if (r < 0) return false;
   if (need === "broto") return gap <= 2 * r - 60; // plataforma no meio + novo pulo
   if (need === "dash") return gap <= r + DASH_BONUS - 10;
   return gap <= r - 10;
+}
+// Transições com plataformas móveis: vale o melhor extremo do vaivém.
+function bestReach(a, b, need) {
+  const as = a.type === "movel" ? [0, 0.5, 1].map((s) => moverRectAt(a, s)) : [a];
+  const bs = b.type === "movel" ? [0, 0.5, 1].map((s) => moverRectAt(b, s)) : [b];
+  for (const ra of as) for (const rb of bs) if (canReach(ra, rb, need)) return true;
+  return false;
 }
 
 // ---------------- Cartas ----------------
@@ -68,7 +100,8 @@ const CARDS = {
 const DECK = Object.keys(CARDS);
 
 // ---------------- Construção das fases ----------------
-function P(x, y, w, h, type) { return { x, y, w, h: h || 22, type: type || "solid" }; }
+function P(x, y, w, h, type, surface) { return { x, y, w, h: h || 22, type: type || "solid", surface: surface || null }; }
+function MV(x, y, w, dx, dy, period) { return { x, y, w, h: 20, type: "movel", surface: null, dx: dx || 0, dy: dy || 0, period: period || 3.4, phase: 0 }; }
 function ringLine(x, y, n, dx) { const r = []; for (let i = 0; i < n; i++) r.push({ x: x + i * (dx || 34), y }); return r; }
 function ringArc(x, y, n, span, height) {
   const r = [];
@@ -163,6 +196,118 @@ const LEVELS = [
     barreiras: [{ x: 700, card: "evolucao" }, { x: 2400, card: "gota" }, { x: 3500, card: "brasa" }],
     coracoes: [{ x: 2935, y: 320 }], bandeira: { x: 3680, y: 460 }, inicio: { x: 60, y: 420 },
   },
+  // ---------------- MUNDO 2 ----------------
+  {
+    nome: "Neve Escorregadia", tema: "neve", par: 110, largura: 3600,
+    plataformas: [
+      P(0, 460, 700, 80), P(760, 460, 560, 80, "solid", "gelo"), P(1380, 460, 260, 80),
+      P(1700, 400, 150), P(1910, 340, 150), P(2120, 400, 260, "solid", "gelo"),
+      P(2440, 460, 700, 80, "solid", "gelo"), P(3230, 460, 370, 80),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 6, 7],
+    aneis: [].concat(ringLine(200, 420, 4), ringArc(700, 430, 4, 120, 40), ringLine(900, 420, 5), ringArc(1640, 430, 5, 200, 60), ringLine(2160, 360, 4), ringLine(2600, 420, 6), ringArc(3140, 430, 5, 180, 50), ringLine(3300, 420, 4)),
+    inimigos: [{ x: 1050, y: 434, alcance: 120 }, { x: 3350, y: 434, alcance: 90 }],
+    espinhos: [{ x: 1520, y: 446, w: 56 }],
+    checkpoints: [{ x: 1420, y: 460 }, { x: 2480, y: 460 }],
+    pacotes: [{ x: 1985, y: 300, give: null }],
+    placas: [
+      { x: 180, y: 460, texto: "Gelo escorrega! Freie cedo" },
+      { x: 1700, y: 460, texto: "Suba pelos blocos" },
+      { x: 2500, y: 460, texto: "Segure o pulo no buraco" },
+    ],
+    pads: [], barreiras: [], coracoes: [{ x: 2250, y: 360 }],
+    perigos: [], molas: [], correntes: [],
+    bandeira: { x: 3520, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Rio Selvagem", tema: "rio", par: 130, largura: 3700,
+    plataformas: [
+      P(0, 460, 600, 80), MV(640, 430, 120, 220, 0, 3.2), P(1020, 460, 320, 80),
+      MV(1400, 440, 110, 0, -160, 3.6), P(1580, 300, 170), P(1820, 380, 150),
+      P(2040, 460, 430, 80), MV(2540, 420, 120, 300, 0, 4.4), P(3020, 460, 680, 80),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    aneis: [].concat(ringLine(200, 420, 4), ringArc(620, 420, 5, 260, 50), ringLine(1060, 420, 4), ringArc(1380, 380, 5, 200, 80), ringLine(2100, 420, 5), ringArc(2480, 420, 6, 320, 50), ringLine(3150, 420, 5)),
+    inimigos: [{ x: 2200, y: 434, alcance: 120 }, { x: 3300, y: 434, alcance: 110 }],
+    espinhos: [],
+    checkpoints: [{ x: 1120, y: 460 }, { x: 1620, y: 300 }, { x: 2080, y: 460 }],
+    pacotes: [{ x: 1050, y: 420, give: "gota" }, { x: 1660, y: 260, give: null }, { x: 3060, y: 420, give: "gota" }],
+    placas: [
+      { x: 140, y: 460, texto: "Suba na plataforma móvel" },
+      { x: 1030, y: 460, texto: "Gota ignora a correnteza" },
+      { x: 2070, y: 460, texto: "Atravesse o rio de novo" },
+    ],
+    pads: [], barreiras: [], coracoes: [{ x: 1895, y: 340 }],
+    perigos: [
+      { x: 600, y: 505, w: 420, h: 115, tipo: "agua" },
+      { x: 1340, y: 505, w: 240, h: 115, tipo: "agua" },
+      { x: 2470, y: 505, w: 550, h: 115, tipo: "agua" },
+    ],
+    molas: [],
+    correntes: [
+      { x: 1090, y: 370, w: 220, h: 90, forca: -110 },
+      { x: 3120, y: 370, w: 260, h: 90, forca: 120 },
+    ],
+    bandeira: { x: 3620, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Vulcão", tema: "vulcao", par: 140, largura: 3800,
+    plataformas: [
+      P(0, 460, 650, 80), P(760, 420, 120), P(950, 380, 120), P(1140, 420, 120),
+      P(1330, 460, 520, 80), P(1920, 300, 160), P(2150, 360, 140),
+      P(2360, 460, 440, 80), { x: 2620, y: 280, w: 36, h: 180, type: "cortina", surface: null },
+      P(2870, 420, 130), P(3070, 460, 730, 80), P(3320, 300, 150),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 6, 7, 9, 10],
+    rotaNecessita: { 4: "spring" }, // da plataforma 4 para a 5: só com a mola
+    aneis: [].concat(ringLine(200, 420, 4), ringArc(700, 420, 6, 360, 70), ringLine(1400, 420, 5), ringArc(1860, 380, 5, 180, 110), ringLine(2430, 420, 4), ringArc(2810, 430, 5, 200, 50), ringLine(3150, 420, 5)),
+    inimigos: [{ x: 1500, y: 434, alcance: 120 }, { x: 3250, y: 434, alcance: 110 }],
+    espinhos: [],
+    checkpoints: [{ x: 1370, y: 460 }, { x: 2400, y: 460 }, { x: 3110, y: 460 }],
+    pacotes: [{ x: 1000, y: 340, give: null }, { x: 2500, y: 420, give: "brasa" }],
+    placas: [
+      { x: 140, y: 460, texto: "Cuidado com a lava!" },
+      { x: 1650, y: 460, texto: "Mola lança você pra cima" },
+      { x: 2420, y: 460, texto: "Brasa atravessa as chamas" },
+    ],
+    pads: [], barreiras: [{ x: 2620, card: "brasa" }], coracoes: [{ x: 3395, y: 262 }],
+    perigos: [
+      { x: 650, y: 505, w: 680, h: 115, tipo: "lava" },
+      { x: 1850, y: 505, w: 70, h: 115, tipo: "lava" },
+      { x: 2080, y: 505, w: 280, h: 115, tipo: "lava" },
+      { x: 2800, y: 505, w: 270, h: 115, tipo: "lava" },
+    ],
+    molas: [{ x: 1800, y: 460 }, { x: 3220, y: 460 }],
+    correntes: [],
+    bandeira: { x: 3720, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Noite Veloz", tema: "noite", par: 160, largura: 4300,
+    plataformas: [
+      P(0, 460, 550, 80), P(810, 460, 300, 80), P(1190, 460, 320, 80, "solid", "gelo"),
+      P(1590, 460, 250, 80), MV(1900, 430, 120, 260, 0, 3.4), P(2320, 460, 360, 80),
+      P(2750, 290, 160), P(2970, 350, 140), P(3180, 460, 500, 80), P(3920, 460, 380, 80),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    rotaNecessita: { 0: "dash", 5: "spring", 8: "dash" },
+    aneis: [].concat(ringLine(160, 420, 4), ringArc(560, 430, 6, 260, 60), ringLine(1240, 420, 5), ringArc(1850, 420, 6, 320, 50), ringArc(2680, 380, 5, 180, 110), ringLine(3260, 420, 6), ringArc(3690, 430, 6, 240, 60), ringLine(3980, 420, 4)),
+    inimigos: [{ x: 950, y: 434, alcance: 90 }, { x: 2450, y: 434, alcance: 100 }, { x: 3350, y: 434, alcance: 100 }],
+    espinhos: [{ x: 1700, y: 446, w: 70 }],
+    checkpoints: [{ x: 1620, y: 460 }, { x: 2360, y: 460 }, { x: 3220, y: 460 }],
+    pacotes: [
+      { x: 460, y: 420, give: "giro" }, { x: 2820, y: 250, give: null }, { x: 3560, y: 420, give: "giro" },
+    ],
+    placas: [
+      { x: 130, y: 460, texto: "Giro Rápido atravessa o vão" },
+      { x: 1210, y: 460, texto: "Gelo rápido, freia cedo" },
+      { x: 2520, y: 460, texto: "Mola pra cima!" },
+      { x: 3240, y: 460, texto: "Último vão: dash!" },
+    ],
+    pads: [{ x: 3300, y: 452, w: 70 }, { x: 3460, y: 452, w: 70 }],
+    barreiras: [], coracoes: [{ x: 3040, y: 312 }],
+    perigos: [], molas: [{ x: 2620, y: 460 }], correntes: [],
+    bandeira: { x: 4220, y: 460 }, inicio: { x: 60, y: 420 },
+  },
 ];
 
 // ---------------- Validação de completabilidade (pura) ----------------
@@ -172,14 +317,56 @@ function validateLevel(level) {
   const route = level.rota.map((i) => plats[i]);
   for (let i = 0; i < route.length - 1; i++) {
     const need = level.rotaNecessita && level.rotaNecessita[i];
-    if (!canReach(route[i], route[i + 1], need)) {
+    if (!bestReach(route[i], route[i + 1], need)) {
       problems.push(`salto impossível entre rota ${i} e ${i + 1} (need=${need || "pulo"})`);
     }
-    if (need) {
+    if (need && need !== "spring") {
       const gapStart = route[i].x + route[i].w;
-      const pack = level.pacotes.find((p) => p.give === need && p.x < gapStart && gapStart - p.x < 700);
-      if (!pack) problems.push(`sem pacote de ${need} antes do salto ${i}`);
+      const cardId = { dash: "giro", mola: "mola", broto: "broto" }[need] || need;
+      const pack = level.pacotes.find((p) => p.give === cardId && p.x < gapStart && gapStart - p.x < 700);
+      if (!pack) problems.push(`sem pacote de ${cardId} antes do salto ${i}`);
     }
+    if (need === "spring") {
+      const mola = (level.molas || []).find((m) => m.x >= route[i].x && m.x <= route[i].x + route[i].w + 40);
+      if (!mola) problems.push(`salto ${i} pede mola mas não há mola na plataforma`);
+    }
+    // gelo: tem de dar para travar antes do vão (margem generosa)
+    if (route[i].surface === "gelo" && route[i].w < iceStopDistance() + 60) {
+      problems.push(`gelo na rota ${i} curto demais para travar (${route[i].w}px < ${(iceStopDistance() + 60).toFixed(0)}px)`);
+    }
+  }
+  // plataformas móveis: velocidade segura
+  for (const p of plats) {
+    if (p.type === "movel" && moverSpeed(p) > MECH.MOVER_MAX_SPEED) {
+      problems.push(`plataforma móvel em x=${p.x} rápida demais (${moverSpeed(p).toFixed(0)}px/s)`);
+    }
+  }
+  // molas: cada uma alcança uma plataforma acima
+  for (const m of level.molas || []) {
+    const ok = plats.some((p) => {
+      const rise = m.y - p.y;
+      if (rise < 40 || rise > springHeight() - 15) return false;
+      const dist = m.x < p.x ? p.x - m.x : m.x > p.x + p.w ? m.x - (p.x + p.w) : 0;
+      return dist <= PHYS.SPEED * airtimeToRise(rise, MECH.SPRING_V) * 0.7;
+    });
+    if (!ok) problems.push(`mola em x=${m.x} não alcança plataforma nenhuma`);
+  }
+  // perigos (lava/água): checkpoint/início antes e rota sem tocar no perigo
+  const spawns = [level.inicio.x].concat((level.checkpoints || []).map((c) => c.x));
+  for (const hz of level.perigos || []) {
+    if (!spawns.some((sx) => sx < hz.x && hz.x - sx < 1100)) {
+      problems.push(`perigo em x=${hz.x} sem checkpoint antes`);
+    }
+    for (const p of route) {
+      const overlapX = p.x < hz.x + hz.w && p.x + p.w > hz.x;
+      if (overlapX && p.y + p.h > hz.y + 4) problems.push(`rota toca no perigo em x=${hz.x}`);
+    }
+  }
+  // correntes: fracas o bastante para vencer a correr + pacote de Gota antes
+  for (const c of level.correntes || []) {
+    if (Math.abs(c.forca) > PHYS.SPEED * 0.45) problems.push(`corrente em x=${c.x} forte demais`);
+    const pack = level.pacotes.find((p) => p.give === "gota" && p.x < c.x && c.x - p.x < 700);
+    if (!pack) problems.push(`corrente em x=${c.x} sem pacote de gota antes`);
   }
   for (const b of level.barreiras || []) {
     const pack = level.pacotes.find((p) => p.give === b.card && p.x < b.x && b.x - p.x < 700);
@@ -195,7 +382,7 @@ function validateLevel(level) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, CARDS, DECK, LEVELS, maxJumpHeight, jumpRange, canReach, validateLevel };
+  module.exports = { PHYS, MECH, CARDS, DECK, LEVELS, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome };
 }
 
 /* ============================================================
@@ -255,6 +442,10 @@ if (typeof document !== "undefined") {
     L.pacotes.forEach((p) => (p.cd = 0));
     L.coracoes.forEach((c) => (c.got = false));
     L.checkpoints.forEach((c) => (c.ativo = false));
+    L.perigos = L.perigos || []; L.molas = L.molas || []; L.correntes = L.correntes || [];
+    L.molas.forEach((m) => (m.cd = 0));
+    L._movers = L.plataformas.filter((p) => p.type === "movel");
+    L._movers.forEach((m) => { m.x0 = m.x; m.y0 = m.y; m.dxStep = 0; m.dyStep = 0; });
     return L;
   }
 
@@ -397,12 +588,12 @@ if (typeof document !== "undefined") {
     persist();
     sfx.flag();
     const last = G.levelIdx === LEVELS.length - 1;
-    $("#fim-titulo").textContent = last ? "Você venceu o jogo! 🏆" : "Fase completa!";
+    $("#fim-titulo").textContent = last ? "Você zerou o jogo! 🏆" : "Fase completa!";
     // estrelas a aparecer uma a uma (animação CSS)
     $("#fim-estrelas").innerHTML = [0, 1, 2].map((i) =>
       i < stars ? `<span class="estrela-pop" style="animation-delay:${(i * 0.22).toFixed(2)}s">★</span>` : '<span class="estrela-vazia">☆</span>'
     ).join("");
-    confetti();
+    confetti(last ? 110 : 42);
     $("#fim-detalhe").textContent = `Tempo: ${G.time.toFixed(1)}s · Anéis: ${G.ringsGot}/${total}` +
       (last ? ` · Estrelas totais: ${Object.values(save.stars).reduce((a, b) => a + b, 0)}/${LEVELS.length * 3}` : "");
     $("#btn-proxima").style.display = last ? "none" : "";
@@ -438,6 +629,14 @@ if (typeof document !== "undefined") {
     }
     G.tempPlats = G.tempPlats.filter((t) => (t.ttl -= dt) > 0);
     L.pacotes.forEach((pk) => { if (pk.cd > 0) pk.cd -= dt; });
+    // plataformas móveis: posição determinística por tempo; transportam quem está em cima
+    for (const m of L._movers) {
+      const s = pingpong((G.time + (m.phase || 0) * m.period) / m.period);
+      const nx = m.x0 + (m.dx || 0) * s, ny = m.y0 + (m.dy || 0) * s;
+      m.dxStep = nx - m.x; m.dyStep = ny - m.y; m.x = nx; m.y = ny;
+    }
+    if (p.standing && p.standing.type === "movel") { p.x += p.standing.dxStep || 0; p.y += p.standing.dyStep || 0; }
+    for (const m of L.molas) { if (m.cd > 0) m.cd -= dt; }
 
     const dir = inputDir();
     const speed = PHYS.SPEED * (p.boostT > 0 ? 1.7 : 1);
@@ -449,10 +648,13 @@ if (typeof document !== "undefined") {
       G.particles.push({ x: p.x + p.w / 2, y: p.y + p.h / 2, vx: 0, vy: 0, ttl: 0.24, cor: "#3e9be2", ghost: true, r: p.w * 0.5 });
     } else {
       // aceleração com arranque/paragem rápidos e viragem instantânea
+      // sobre gelo: arranque mole, travagem longa (desliza) e viragem larga
+      const onIce = p.onGround && p.standing && p.standing.surface === "gelo";
       const target = dir * speed;
       const reversing = dir !== 0 && Math.sign(p.vx) === -dir && Math.abs(p.vx) > 30;
       let rate;
-      if (p.onGround) rate = dir !== 0 ? PHYS.ACCEL_GROUND * (reversing ? PHYS.TURN_MULT : 1) : PHYS.DECEL_GROUND;
+      if (p.onGround && onIce) rate = dir !== 0 ? MECH.ICE_ACCEL * (reversing ? MECH.ICE_TURN : 1) : MECH.ICE_DECEL;
+      else if (p.onGround) rate = dir !== 0 ? PHYS.ACCEL_GROUND * (reversing ? PHYS.TURN_MULT : 1) : PHYS.DECEL_GROUND;
       else rate = PHYS.ACCEL_AIR * (reversing ? 1.6 : 1);
       if (reversing && p.onGround && Math.abs(p.vx) > 160) dust(p.x + p.w / 2, p.y + p.h, 3);
       p.vx = approach(p.vx, target, rate * dt);
@@ -489,11 +691,17 @@ if (typeof document !== "undefined") {
     const fallSpeed = p.vy;
     p.y += p.vy * dt;
     p.onGround = false;
+    p.standing = null;
     for (const s of solids()) {
       if (!overlap(p, s)) continue;
       if (interactBarrier(s)) continue;
-      if (p.vy > 0) { p.y = s.y - p.h; p.vy = 0; p.onGround = true; }
+      if (p.vy > 0) { p.y = s.y - p.h; p.vy = 0; p.onGround = true; p.standing = s; }
       else if (p.vy < 0) { p.y = s.y + s.h; p.vy = 0; }
+    }
+    if (p.onGround && !p.standing) { // pousou exatamente na borda: procura o apoio
+      for (const s of solids()) {
+        if (p.x + p.w > s.x && p.x < s.x + s.w && Math.abs(p.y + p.h - s.y) < 2) { p.standing = s; break; }
+      }
     }
     if (!wasGround && p.onGround) { // aterragem: poeira + squash conforme a queda
       p.squash = Math.min(0.22, fallSpeed / 4200);
@@ -529,9 +737,9 @@ if (typeof document !== "undefined") {
         renderHand();
       }
     }
-    // checkpoints
+    // checkpoints (ativam mesmo a passar a saltar por cima da bandeirinha)
     for (const c of L.checkpoints) {
-      if (!c.ativo && Math.abs(p.x + p.w / 2 - c.x) < 26 && Math.abs(p.y + p.h - c.y) < 60) {
+      if (!c.ativo && Math.abs(p.x + p.w / 2 - c.x) < 34 && p.y + p.h > c.y - 130 && p.y + p.h < c.y + 40) {
         c.ativo = true; p.spawn = { x: c.x - 10, y: c.y - p.h - 4 }; sfx.pack();
         burst(c.x + 10, c.y - 46, "#7be495", 8, "spark"); // bandeirinha acende
       }
@@ -555,6 +763,26 @@ if (typeof document !== "undefined") {
     for (const s of L.espinhos) {
       if (overlap(p, { x: s.x + 4, y: s.y + 6, w: s.w - 8, h: 12 })) hurt(s.x + s.w / 2);
     }
+    // correntes de água: empurram de leve; a forma de água ignora
+    for (const c of L.correntes) {
+      if (p.form !== "agua" && overlap(p, c)) {
+        p.x += c.forca * dt;
+        if (p.x < 0) p.x = 0;
+        if (p.x > L.largura - p.w) p.x = L.largura - p.w;
+      }
+    }
+    // molas (springs): lançam para cima ao tocar
+    for (const m of L.molas) {
+      if (m.cd <= 0 && p.vy >= -80 && overlap(p, { x: m.x - 16, y: m.y - 18, w: 32, h: 22 })) {
+        m.cd = 0.35;
+        p.vy = -MECH.SPRING_V; p.onGround = false; p.standing = null; p.squash = -0.16;
+        sfx.jump(); burst(m.x, m.y - 6, "#e2543e", 8);
+      }
+    }
+    // perigos: lava e água
+    for (const hz of L.perigos) {
+      if (overlap(p, { x: hz.x + 4, y: hz.y + 8, w: hz.w - 8, h: hz.h - 8 })) { hazardHit(hz.tipo); break; }
+    }
     // bandeira final
     if (Math.abs(p.x + p.w / 2 - L.bandeira.x) < 30 && Math.abs(p.y + p.h - L.bandeira.y) < 90) {
       finishLevel(); return;
@@ -572,8 +800,20 @@ if (typeof document !== "undefined") {
     });
   }
 
+  function hazardHit(tipo) { // lava/água: escudo > anéis > coração, e volta ao checkpoint
+    const p = G.player;
+    const o = hazardOutcome(p.rings, p.shield);
+    p.rings = o.rings; p.shield = o.shield; p.hearts += o.heartsDelta;
+    sfx.hurt();
+    burst(p.x + p.w / 2, p.y + p.h / 2, tipo === "lava" ? "#ff8a3d" : "#7cc4ff", 14);
+    updateHud();
+    if (p.hearts <= 0) { gameOver(); return; }
+    respawn(false);
+  }
+
   function interactBarrier(s) {
     const p = G.player;
+    if (s.type === "cortina") return p.form === "fogo"; // forma de fogo atravessa as chamas
     if (s.type === "fogo" && p.form === "agua") { removePlat(s); burst(s.x + 18, s.y + 60, "#3a7de2", 14); sfx.break(); return true; }
     if (s.type === "gelo" && p.form === "fogo") { removePlat(s); burst(s.x + 18, s.y + 60, "#bfe8ff", 14); sfx.break(); return true; }
     if (s.type === "rachado" && p.form === "grande") { removePlat(s); burst(s.x + 20, s.y + 60, "#9a9a9a", 14); sfx.break(); return true; }
@@ -591,6 +831,10 @@ if (typeof document !== "undefined") {
     pista:     { sky: ["#ff8a4d", "#ffd9a0"], far: "#d97a52", mid: "#b85a3e", plat: "#8a5a3b", platDark: "#6b4026", platTop: "#ffb03a", platTopDark: "#e08a1e", sun: "#ffe9b0", glow: "rgba(255,190,110,.6)" },
     arena:     { sky: ["#3d2f6e", "#9a7fe0"], far: "#6a55b8", mid: "#4c3d8f", plat: "#5b4a8a", platDark: "#42336b", platTop: "#b39ddb", platTopDark: "#8f76c4", sun: "#e8ddff", glow: "rgba(190,160,255,.5)" },
     fortaleza: { sky: ["#101d38", "#33507e"], far: "#2c3e5c", mid: "#1f2f49", plat: "#4a5a70", platDark: "#35455a", platTop: "#93a9c4", platTopDark: "#6f87a5", sun: "#f4f7ff", glow: "rgba(190,215,255,.45)" },
+    neve:      { sky: ["#a8d8f0", "#eef9ff"], far: "#cfe6f5", mid: "#9fc6e0", plat: "#7a5a3b", platDark: "#5d4128", platTop: "#ffffff", platTopDark: "#d6ecfa", sun: "#fff7d6", glow: "rgba(255,250,220,.5)" },
+    rio:       { sky: ["#6ec6e8", "#dff6e8"], far: "#7fc98a", mid: "#4c9e5f", plat: "#7a5a3b", platDark: "#5d4128", platTop: "#57b34c", platTopDark: "#3f8f38", sun: "#fff3b0", glow: "rgba(255,240,170,.5)" },
+    vulcao:    { sky: ["#2b1a2e", "#7a2e2e"], far: "#4a2436", mid: "#33182a", plat: "#4a3a3a", platDark: "#332626", platTop: "#9a8a8a", platTopDark: "#6e5f5f", sun: "#ff9a5c", glow: "rgba(255,120,60,.5)" },
+    noite:     { sky: ["#0b1430", "#27407a"], far: "#22355e", mid: "#16264a", plat: "#4a5a70", platDark: "#35455a", platTop: "#a9c4e4", platTopDark: "#7d9cc4", sun: "#f4f7ff", glow: "rgba(190,215,255,.45)" },
   };
 
   // caches de desenho: tudo o que é estático é pré-renderizado uma vez
@@ -652,6 +896,32 @@ if (typeof document !== "undefined") {
           g.beginPath(); g.moveTo(x, VH - h); g.lineTo(x + w, VH); g.lineTo(x + w * 0.3, VH); g.closePath(); g.fill();
           g.fillStyle = th.far;
         }
+      } else if (tema === "neve") { // montanhas nevadas
+        g.beginPath(); g.moveTo(0, VH);
+        for (let x = 0; x <= 512; x += 64) g.lineTo(x, 300 - rnd(x + 9) * 150);
+        g.lineTo(512, VH); g.closePath(); g.fill();
+        g.fillStyle = "#ffffff"; // neve nos picos
+        for (let x = 64; x < 512; x += 128) { const y = 300 - rnd(x + 9) * 150; g.beginPath(); g.moveTo(x - 16, y + 22); g.lineTo(x, y); g.lineTo(x + 16, y + 22); g.lineTo(x + 6, y + 16); g.lineTo(x, y + 22); g.lineTo(x - 7, y + 15); g.closePath(); g.fill(); }
+      } else if (tema === "rio") { // copa de floresta
+        for (let i = 0; i < 6; i++) {
+          const x = 40 + i * 86, r = 52 + rnd(i * 7) * 26;
+          g.beginPath(); g.arc(x, VH - 60 - rnd(i * 3) * 30, r, Math.PI, 0); g.fill();
+          g.fillRect(x - 5, VH - 70, 10, 70);
+        }
+        g.fillRect(0, VH - 40, 512, 40);
+      } else if (tema === "vulcao") { // vulcão com cratera brilhante
+        g.beginPath(); g.moveTo(60, VH); g.lineTo(216, VH - 250); g.lineTo(256, VH - 236); g.lineTo(300, VH - 250); g.lineTo(452, VH); g.closePath(); g.fill();
+        g.fillStyle = "#ff7a3d"; g.beginPath(); g.ellipse(258, VH - 243, 22, 6, 0, 0, 7); g.fill();
+        g.fillStyle = "rgba(255,150,70,.55)";
+        g.beginPath(); g.moveTo(250, VH - 240); g.lineTo(262, VH - 240); g.lineTo(272, VH - 160); g.lineTo(258, VH - 150); g.closePath(); g.fill();
+        g.fillStyle = th.far;
+        for (let i = 0; i < 5; i++) { const x = 20 + i * 110 + rnd(i * 9) * 30; g.beginPath(); g.moveTo(x, VH); g.lineTo(x + 26, VH - 60 - rnd(i * 4) * 50); g.lineTo(x + 52, VH); g.closePath(); g.fill(); }
+      } else if (tema === "noite") { // montanhas sob as estrelas
+        g.beginPath(); g.moveTo(0, VH);
+        for (let x = 0; x <= 512; x += 64) g.lineTo(x, 340 - rnd(x + 21) * 120);
+        g.lineTo(512, VH); g.closePath(); g.fill();
+        g.fillStyle = "rgba(255,255,255,.25)";
+        for (let x = 64; x < 512; x += 128) { const y = 340 - rnd(x + 21) * 120; g.beginPath(); g.moveTo(x - 10, y + 14); g.lineTo(x, y); g.lineTo(x + 10, y + 14); g.fill(); }
       } else if (tema === "fortaleza") { // torres
         for (let i = 0; i < 4; i++) {
           const x = 20 + i * 130, w = 54 + rnd(i * 9) * 26, h = 150 + rnd(i * 4) * 120;
@@ -678,6 +948,35 @@ if (typeof document !== "undefined") {
         for (let x = 0; x < 384; x += 32) g.fillRect(x, VH - 108, 18, 16);
         g.fillStyle = "rgba(0,0,0,.18)";
         for (let x = 16; x < 384; x += 64) g.fillRect(x, VH - 70, 26, 34); // arcos
+      } else if (tema === "neve") { // colinas de neve com pinheiros
+        for (const [cx, r, by] of [[60, 96, 528], [210, 120, 540], [350, 92, 524], [-40, 92, 524], [460, 96, 528]]) {
+          g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
+        }
+        g.fillStyle = "#3f7d5a";
+        for (let i = 0; i < 4; i++) {
+          const x = 46 + i * 96 + rnd(i * 13) * 24, y = VH - 58 - rnd(i * 3) * 20;
+          g.beginPath(); g.moveTo(x, y - 34); g.lineTo(x + 13, y - 8); g.lineTo(x + 7, y - 8); g.lineTo(x + 15, y + 8); g.lineTo(x - 15, y + 8); g.lineTo(x - 7, y - 8); g.lineTo(x - 13, y - 8); g.closePath(); g.fill();
+          g.fillStyle = "rgba(255,255,255,.8)"; g.beginPath(); g.moveTo(x, y - 34); g.lineTo(x + 6, y - 22); g.lineTo(x - 6, y - 22); g.closePath(); g.fill();
+          g.fillStyle = "#3f7d5a";
+        }
+      } else if (tema === "rio") { // arbustos e juncos da margem
+        g.fillRect(0, VH - 30, 384, 30);
+        for (let i = 0; i < 7; i++) {
+          const x = 24 + i * 54 + rnd(i * 7) * 16;
+          g.beginPath(); g.arc(x, VH - 34, 20 + rnd(i * 3) * 10, Math.PI, 0); g.fill();
+          g.strokeStyle = th.mid; g.lineWidth = 3; g.lineCap = "round";
+          for (let k = -1; k <= 1; k++) { g.beginPath(); g.moveTo(x + k * 8, VH - 26); g.quadraticCurveTo(x + k * 12, VH - 52, x + k * 15, VH - 66); g.stroke(); }
+        }
+      } else if (tema === "vulcao") { // rochas pontudas
+        for (let i = 0; i < 6; i++) {
+          const x = 14 + i * 64 + rnd(i * 11) * 14, h = 40 + rnd(i * 5) * 60, w = 16 + rnd(i) * 12;
+          g.beginPath(); g.moveTo(x - w, VH); g.lineTo(x, VH - h); g.lineTo(x + w, VH); g.closePath(); g.fill();
+        }
+        g.fillRect(0, VH - 22, 384, 22);
+      } else if (tema === "noite") { // colinas escuras
+        for (const [cx, r, by] of [[60, 96, 528], [210, 120, 540], [350, 92, 524], [-40, 92, 524], [460, 96, 528]]) {
+          g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
+        }
       } else if (tema === "arena") { // rochas/cristais baixos
         for (let i = 0; i < 6; i++) {
           const x = 16 + i * 64 + rnd(i * 11) * 16, h = 44 + rnd(i * 5) * 56, w = 13 + rnd(i) * 10;
@@ -730,7 +1029,7 @@ if (typeof document !== "undefined") {
   function drawBackground(L, th, t) {
     ctx.fillStyle = skyGrad(L.tema, th); ctx.fillRect(0, 0, VW, VH);
     const tema = L.tema;
-    if (tema === "fortaleza") {
+    if (tema === "fortaleza" || tema === "noite") {
       drawLayer(starTile(), 0.12, 0);
       const mx = 800 - mod(G.cam.x * 0.03, 80), my = 84;
       drawGlow(mx, my, 90, th.glow, 0.8);
@@ -791,6 +1090,48 @@ if (typeof document !== "undefined") {
         const x = mod(rnd(seed) * VW + Math.sin(t * 0.8 + seed) * 26, VW);
         const y = 300 + rnd(seed + 1) * 200 + Math.cos(t * 1.1 + seed) * 12;
         ctx.globalAlpha = 0.35 + 0.4 * Math.abs(Math.sin(t * 1.6 + seed));
+        ctx.fillStyle = "#ffe98a"; ctx.beginPath(); ctx.arc(x, y, 2, 0, 7); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    } else if (tema === "neve") { // neve a cair
+      for (let i = 0; i < 40; i++) {
+        const seed = i * 29.7;
+        const x = mod(rnd(seed) * VW - t * 12 + Math.sin(t * 1.4 + seed) * 18, VW);
+        const y = mod(rnd(seed + 1) * VH + t * (26 + rnd(seed + 2) * 30), VH);
+        ctx.globalAlpha = 0.5 + rnd(seed + 3) * 0.5;
+        ctx.fillStyle = "#fff";
+        ctx.beginPath(); ctx.arc(x, y, 1.6 + rnd(seed + 4) * 2, 0, 7); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    } else if (tema === "rio") { // folhas a flutuar
+      for (let i = 0; i < 12; i++) {
+        const seed = i * 43.1;
+        const x = mod(rnd(seed) * VW - t * 16 + Math.sin(t * 1.8 + seed) * 16, VW);
+        const y = 140 + mod(rnd(seed + 1) * 300 + t * 14, 300);
+        ctx.fillStyle = "rgba(120,220,130,.8)";
+        ctx.beginPath(); ctx.ellipse(x, y, 4.6, 2.4, t + seed, 0, 7); ctx.fill();
+      }
+    } else if (tema === "vulcao") { // brasas a subir e fumo
+      for (let i = 0; i < 26; i++) {
+        const seed = i * 31.3;
+        const x = mod(rnd(seed) * VW + Math.sin(t * 1.2 + seed) * 20, VW);
+        const y = VH - mod(rnd(seed + 1) * VH + t * (30 + rnd(seed + 2) * 34), VH);
+        ctx.fillStyle = "rgba(255,140,60,.9)";
+        ctx.beginPath(); ctx.arc(x, y, 2 + rnd(seed + 3) * 1.6, 0, 7); ctx.fill();
+      }
+      for (let i = 0; i < 5; i++) { // nuvens de fumo escuras
+        const seed = i * 67.7;
+        const x = mod(rnd(seed) * VW - t * 8, VW + 200) - 100;
+        const y = 40 + rnd(seed + 1) * 70;
+        ctx.fillStyle = "rgba(40,26,34,.35)";
+        ctx.beginPath(); ctx.ellipse(x, y, 60 + rnd(seed + 2) * 40, 16, 0, 0, 7); ctx.fill();
+      }
+    } else if (tema === "noite") { // pirilampos rápidos
+      for (let i = 0; i < 12; i++) {
+        const seed = i * 47.9;
+        const x = mod(rnd(seed) * VW + Math.sin(t * 1.1 + seed) * 30, VW);
+        const y = 280 + rnd(seed + 1) * 220 + Math.cos(t * 1.5 + seed) * 14;
+        ctx.globalAlpha = 0.3 + 0.45 * Math.abs(Math.sin(t * 2 + seed));
         ctx.fillStyle = "#ffe98a"; ctx.beginPath(); ctx.arc(x, y, 2, 0, 7); ctx.fill();
       }
       ctx.globalAlpha = 1;
@@ -904,8 +1245,65 @@ if (typeof document !== "undefined") {
       ctx.beginPath(); ctx.arc(s.x - 82, s.y - 63, 2.4, 0, 7); ctx.arc(s.x + 82, s.y - 63, 2.4, 0, 7); ctx.fill();
       ctx.fillStyle = "#5a3a12"; ctx.fillText(s.texto, s.x, s.y - 57);
     }
+    // perigos: lava e água animadas (atrás das plataformas)
+    for (const hz of L.perigos) {
+      if (!vis(hz.x, hz.w)) continue;
+      if (hz.tipo === "lava") {
+        const grd = ctx.createLinearGradient(0, hz.y, 0, hz.y + hz.h);
+        grd.addColorStop(0, "#ffb03d"); grd.addColorStop(0.25, "#f06423"); grd.addColorStop(1, "#a82e12");
+        ctx.fillStyle = grd;
+        ctx.beginPath(); ctx.moveTo(hz.x, hz.y + 8);
+        for (let x = hz.x; x <= hz.x + hz.w; x += 24) ctx.lineTo(x, hz.y + 8 + Math.sin(t * 3 + x * 0.06) * 4);
+        ctx.lineTo(hz.x + hz.w, hz.y + hz.h); ctx.lineTo(hz.x, hz.y + hz.h); ctx.closePath(); ctx.fill();
+        drawGlow(hz.x + hz.w / 2, hz.y + 6, hz.w * 0.55, "rgba(255,120,50,.4)", 0.5);
+        for (let i = 0; i < Math.floor(hz.w / 70); i++) { // bolhas
+          const bx = hz.x + 30 + i * 70 + Math.sin(t * 2 + i * 9) * 8;
+          const by = hz.y + 16 + mod(rnd(i * 7 + hz.x) * 60 + t * 12, 60);
+          ctx.fillStyle = "rgba(255,220,150,.75)";
+          ctx.beginPath(); ctx.arc(bx, by, 3 + Math.sin(t * 4 + i) * 1.2, 0, 7); ctx.fill();
+        }
+      } else { // água
+        const grd = ctx.createLinearGradient(0, hz.y, 0, hz.y + hz.h);
+        grd.addColorStop(0, "rgba(90,180,240,.85)"); grd.addColorStop(1, "rgba(30,110,190,.92)");
+        ctx.fillStyle = grd;
+        ctx.beginPath(); ctx.moveTo(hz.x, hz.y + 8);
+        for (let x = hz.x; x <= hz.x + hz.w; x += 20) ctx.lineTo(x, hz.y + 8 + Math.sin(t * 2.6 + x * 0.07) * 4);
+        ctx.lineTo(hz.x + hz.w, hz.y + hz.h); ctx.lineTo(hz.x, hz.y + hz.h); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,.7)"; ctx.lineWidth = 2.4; ctx.lineCap = "round";
+        ctx.beginPath();
+        for (let x = hz.x; x <= hz.x + hz.w; x += 20) { const y = hz.y + 8 + Math.sin(t * 2.6 + x * 0.07) * 4; x === hz.x ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+        ctx.stroke();
+      }
+    }
+    // correntes: zona translúcida com setas a correr na direção do empurrão
+    for (const c of L.correntes) {
+      if (!vis(c.x, c.w)) continue;
+      ctx.fillStyle = "rgba(90,180,255,.16)";
+      roundRect(c.x, c.y, c.w, c.h, 12); ctx.fill();
+      ctx.strokeStyle = "rgba(140,210,255,.5)"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = "rgba(220,245,255,.85)"; ctx.font = "bold 20px system-ui"; ctx.textAlign = "center";
+      const dirS = c.forca >= 0 ? 1 : -1;
+      const off = mod(t * 60 * dirS, 44);
+      for (let x = c.x + 16 + (dirS > 0 ? off : 44 - off); x < c.x + c.w - 8; x += 44) {
+        ctx.fillText(dirS > 0 ? "»" : "«", x, c.y + c.h / 2 + 7);
+      }
+    }
     // plataformas
     for (const s of solids()) { if (vis(s.x, s.w)) drawPlat(s, th, t, L.tema); }
+    // molas (springs): base com espiral que comprime ao lançar
+    for (const m of L.molas) {
+      if (!vis(m.x - 20, 40)) continue;
+      const comp = m.cd > 0.22 ? 0.45 : 1; // comprimida logo após o lançamento
+      const topY = m.y - 16 * comp;
+      ctx.fillStyle = "#37474f"; roundRect(m.x - 17, m.y - 4, 34, 5, 2); ctx.fill();
+      ctx.strokeStyle = "#90a4ae"; ctx.lineWidth = 3; ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(m.x - 9, m.y - 4);
+      ctx.lineTo(m.x + 9, m.y - 8 * comp); ctx.lineTo(m.x - 9, m.y - 12 * comp); ctx.lineTo(m.x + 9, topY + 3);
+      ctx.stroke();
+      ctx.fillStyle = "#e2543e"; roundRect(m.x - 16, topY - 4, 32, 7, 3); ctx.fill();
+      ctx.fillStyle = "#ffd54d"; roundRect(m.x - 16, topY - 4, 32, 3, 2); ctx.fill();
+    }
     // pads de impulso com brilho e setas a correr
     for (const pad of L.pads) {
       if (!vis(pad.x, pad.w)) continue;
@@ -1095,6 +1493,41 @@ if (typeof document !== "undefined") {
   }
 
   function drawPlat(s, th, t, tema) {
+    if (s.type === "movel") { // plataforma móvel de madeira com setas de direção
+      ctx.fillStyle = "rgba(20,20,40,.22)";
+      roundRect(s.x + 3, s.y + 10, s.w, s.h, 8); ctx.fill();
+      ctx.fillStyle = "#8a5a2b"; roundRect(s.x, s.y, s.w, s.h, 8); ctx.fill();
+      ctx.fillStyle = "#a9743a"; roundRect(s.x + 2, s.y + 2, s.w - 4, 7, 5); ctx.fill();
+      ctx.strokeStyle = "rgba(0,0,0,.25)"; ctx.lineWidth = 2;
+      for (let x = s.x + 22; x < s.x + s.w - 8; x += 22) { ctx.beginPath(); ctx.moveTo(x, s.y + 3); ctx.lineTo(x, s.y + s.h - 3); ctx.stroke(); }
+      ctx.fillStyle = "#5d4128";
+      for (const bx of [s.x + 8, s.x + s.w - 8]) { ctx.beginPath(); ctx.arc(bx, s.y + s.h / 2, 2.6, 0, 7); ctx.fill(); }
+      // setas a indicar o vaivém
+      ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.font = "bold 13px system-ui"; ctx.textAlign = "center";
+      const horiz = Math.abs(s.dx || 0) >= Math.abs(s.dy || 0);
+      const moving = horiz ? (s.dxStep || 0) : (s.dyStep || 0);
+      const arrow = horiz ? (moving >= 0 ? "»" : "«") : (moving >= 0 ? "▾" : "▴");
+      ctx.fillText(arrow, s.x + s.w / 2, s.y + s.h / 2 + 5);
+      // cordas para cima (só visual)
+      ctx.strokeStyle = "rgba(90,60,30,.55)"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(s.x + 10, s.y); ctx.lineTo(s.x + 10, s.y - 26); ctx.moveTo(s.x + s.w - 10, s.y); ctx.lineTo(s.x + s.w - 10, s.y - 26); ctx.stroke();
+      return;
+    }
+    if (s.type === "cortina") { // cortina de chamas: a forma de fogo atravessa
+      drawGlow(s.x + s.w / 2, s.y + s.h / 2, s.h * 0.7, "rgba(255,120,50,.4)", 0.75);
+      ctx.fillStyle = "rgba(74,38,32,.85)"; roundRect(s.x - 3, s.y + s.h - 12, s.w + 6, 14, 5); ctx.fill();
+      ctx.globalAlpha = 0.82;
+      for (let y = s.y + s.h - 6; y > s.y - 8; y -= 18) {
+        const fx = s.x + s.w / 2 + Math.sin(t * 10 + y * 0.3) * 4;
+        const fh = 22 + Math.sin(t * 13 + y * 0.5) * 5;
+        ctx.fillStyle = "#d63c2a";
+        ctx.beginPath(); ctx.moveTo(fx - 13, y); ctx.quadraticCurveTo(fx, y - fh, fx + 13, y); ctx.quadraticCurveTo(fx, y + 5, fx - 13, y); ctx.fill();
+        ctx.fillStyle = "#ffd54d";
+        ctx.beginPath(); ctx.moveTo(fx - 6, y); ctx.quadraticCurveTo(fx, y - fh * 0.6, fx + 6, y); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      return;
+    }
     if (s.type === "fogo") { // parede de chamas ondulantes com brilho e brasas
       drawGlow(s.x + s.w / 2, s.y + s.h / 2, s.h * 0.75, "rgba(255,120,50,.45)", 0.8);
       ctx.fillStyle = "#4a2620"; roundRect(s.x - 3, s.y + s.h - 14, s.w + 6, 16, 5); ctx.fill(); // base de rocha queimada
@@ -1184,6 +1617,18 @@ if (typeof document !== "undefined") {
     ctx.fillStyle = grassPattern(tema, th);
     ctx.fillRect(s.x, 0, s.w, 24);
     ctx.restore();
+    if (s.surface === "gelo") { // topo de gelo brilhante por cima da relva/neve
+      const grd = ctx.createLinearGradient(s.x, s.y, s.x + s.w, s.y + 16);
+      grd.addColorStop(0, "rgba(230,250,255,.95)"); grd.addColorStop(0.5, "rgba(168,220,247,.9)"); grd.addColorStop(1, "rgba(210,242,255,.95)");
+      ctx.fillStyle = grd; roundRect(s.x, s.y - 2, s.w, 13, 6); ctx.fill();
+      ctx.strokeStyle = "rgba(90,167,212,.8)"; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 2; ctx.lineCap = "round";
+      for (let x = s.x + 14; x < s.x + s.w - 20; x += 46) { // riscos de brilho
+        ctx.beginPath(); ctx.moveTo(x, s.y + 7); ctx.lineTo(x + 18, s.y + 3); ctx.stroke();
+      }
+      const tw = Math.abs(Math.sin(t * 2 + s.x));
+      if (tw > 0.8) { ctx.fillStyle = "rgba(255,255,255,.95)"; starGlyph(s.x + 30 + (Math.floor(t) % 3) * 60, s.y + 4, 4.4, t); ctx.fill(); }
+    }
     ctx.strokeStyle = "rgba(0,0,0,.22)"; ctx.lineWidth = 2;
     roundRect(s.x, s.y, s.w, s.h, floating ? 9 : 7); ctx.stroke();
     if (floating) { // parafusos nos cantos dos blocos flutuantes
@@ -1354,12 +1799,12 @@ if (typeof document !== "undefined") {
     $("#hud-escudo").style.display = G.player.shield ? "" : "none";
   }
 
-  function confetti() { // confete DOM no ecrã de fim de fase
+  function confetti(n) { // confete DOM no ecrã de fim de fase
     const box = $("#confete");
     if (!box) return;
     box.innerHTML = "";
     const cores = ["#e2543e", "#f5b301", "#3e9be2", "#4caf50", "#9b59d0", "#ff8a3d"];
-    for (let i = 0; i < 42; i++) {
+    for (let i = 0; i < (n || 42); i++) {
       const s = document.createElement("span");
       s.className = "confete-papel";
       s.style.left = Math.random() * 100 + "%";
@@ -1389,6 +1834,12 @@ if (typeof document !== "undefined") {
     const el = $("#lista-fases");
     el.innerHTML = "";
     LEVELS.forEach((L, i) => {
+      if (i === 0 || i === 4) { // cabeçalhos dos mundos
+        const h = document.createElement("div");
+        h.className = "mundo-titulo";
+        h.textContent = i === 0 ? "Mundo 1" : "Mundo 2";
+        el.appendChild(h);
+      }
       const locked = i + 1 > save.unlocked;
       const btn = document.createElement("button");
       btn.type = "button";

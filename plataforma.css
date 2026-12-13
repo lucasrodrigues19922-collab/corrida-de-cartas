@@ -129,6 +129,15 @@ main { max-width: 1020px; margin: 0 auto; padding: 10px 12px 24px; }
 .fase-btn.tema-pista     { --tema1: #ffb36b; --tema2: #e2703a; }
 .fase-btn.tema-arena     { --tema1: #9a7fe0; --tema2: #5a4a8a; }
 .fase-btn.tema-fortaleza { --tema1: #33507e; --tema2: #16233f; }
+.fase-btn.tema-neve      { --tema1: #bfe6fb; --tema2: #7fc4e8; }
+.fase-btn.tema-rio       { --tema1: #7fd4a8; --tema2: #2e8f6e; }
+.fase-btn.tema-vulcao    { --tema1: #ff9a5c; --tema2: #7a2e2e; }
+.fase-btn.tema-noite     { --tema1: #5a7fd4; --tema2: #16264a; }
+.mundo-titulo {
+  width: min(460px, 94vw); text-align: left; font-weight: 900; font-size: 19px;
+  color: var(--destaque); margin: 10px 0 -2px; padding-left: 6px;
+  text-shadow: 0 1px 0 rgba(255,255,255,.8);
+}
 .fase-info { display: flex; align-items: center; gap: 12px; text-align: left; }
 .fase-mini {
   width: 46px; height: 34px; border-radius: 9px; flex: none;
