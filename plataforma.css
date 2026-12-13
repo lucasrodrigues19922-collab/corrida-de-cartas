@@ -255,4 +255,4 @@ canvas#jogo {
 }
 #fim-detalhe { font-size: 18px; font-weight: 700; color: #5d4a33; }
 footer { text-align: center; color: #6b5a44; padding: 12px; font-size: 14px; }
-.btn-idioma { font-size: 15px; font-weight: 800; letter-spacing: .04em; }
+.btn-idioma { font-size: 15px; font-weight: 800; letter-spacing: .04em; right: 70px; z-index: 5; }
