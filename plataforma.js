@@ -152,6 +152,122 @@ function emberVelocity(x0, y0, x1, y1) { // arco balístico que pousa no alvo
   return { vx: (x1 - x0) / T, vy: (y1 - y0 - 0.5 * BOSS.EMBER_GRAV * T * T) / T, T };
 }
 
+// ---------------- Fase 2: nado e Serpente do Rio (puro) ----------------
+// Nado: gravidade reduzida em zonas de água profunda; pulo repetido = braçada
+// para cima; junto à superfície, a braçada vira salto para fora da água.
+const SWIM = {
+  GRAV_MULT: 0.16,   // gravidade dentro de água
+  MAX_SINK: 150,     // velocidade máxima a afundar
+  STROKE: 340,       // impulso de cada braçada
+  LEAP: 540,         // salto para fora junto à superfície
+  SPEED_MULT: 0.78,  // corrida mais lenta a nadar
+  SURGE_SPEED: 780,  // velocidade da carta Correnteza
+  SURGE_TIME: 0.5,   // duração do impulso da Correnteza
+};
+function swimLeapHeight() { return (SWIM.LEAP * SWIM.LEAP) / (2 * PHYS.GRAV); }
+function swimStrokeRise() { // altura ganha por braçada (sobe com gravidade de água)
+  return (SWIM.STROKE * SWIM.STROKE) / (2 * PHYS.GRAV * SWIM.GRAV_MULT);
+}
+// Um vão entre a e b é atravessável a nado se uma zona de nado o cobre e a
+// superfície permite sair para b (salto de saída ou margem ao nível da água).
+function swimBridge(level, a, b) {
+  for (const z of level.nados || []) {
+    const coversGap = z.x <= a.x + a.w + 6 && z.x + z.w >= b.x - 6;
+    if (!coversGap) continue;
+    const entryOk = Math.abs(z.y - a.y) <= 90 || z.y < a.y; // cai/entra na água a partir de a
+    const exitOk = b.y >= z.y - swimLeapHeight() + 12; // b não está alto demais acima da superfície
+    if (entryOk && exitOk) return true;
+  }
+  return false;
+}
+// Serpente do Rio: emerge em 3 pontos, cospe jatos, baixa a cabeça (pisável).
+const SERP = {
+  HP: 4, HEAD_W: 64, HEAD_H: 48,
+  POINTS: [150, 480, 810],     // x do centro da cabeça em cada emergência
+  HIGH_Y: 322,                 // topo da cabeça emergida (cospe)
+  LOW_Y: 404,                  // topo da cabeça baixa (pisável do chão)
+  SUBMERGE: [1.5, 1.25, 1.05, 0.9],  // pausa submersa por fase (hp 4, 3, 2, 1)
+  TELEGRAPH: 0.8,              // bolhas de aviso antes de emergir
+  RISE_TIME: 0.45,             // tempo a emergir/baixar
+  JETS: [2, 3, 3, 4],          // jatos por emergência
+  JET_GAP: [0.5, 0.42, 0.36, 0.32],  // espaçamento entre jatos
+  LOW_TIME: 1.7,               // janela de cabeça baixa
+  JET_GRAV: 1200, JET_R: 10,
+  BOUNCE: 600, INVULN_AFTER: 0.7,
+  MIN_REACTION: 0.6,
+  FISH_LEAP_H: 150, FISH_CYCLE: 2.1, FISH_SAFE: 1.0, // peixe saltador: ciclo e janela segura
+};
+function jetFlightTime(dx) { return Math.max(0.68, Math.min(1.2, Math.abs(dx) / 460)); }
+function jetVelocity(x0, y0, x1, y1) {
+  const T = jetFlightTime(x1 - x0);
+  return { vx: (x1 - x0) / T, vy: (y1 - y0 - 0.5 * SERP.JET_GRAV * T * T) / T, T };
+}
+
+// ---------------- Jornada ao Pleroma: fases, chaves e save (puro) ----------------
+// 12 fases (4 níveis + chefe = 1 Chave) + Fase Celestial (Selo da 13ª Fita).
+// A Fase 1 é o jogo original (9 níveis + bónus); as seguintes têm 5 níveis.
+const PHASES = [
+  { key: 1,  nome: "O Despertar",        levels: [0, 1, 2, 3, 4, 5, 6, 7, 8], bonus: [9], cor: "#e2543e" },
+  { key: 2,  nome: "Águas Primordiais",  levels: [10, 11, 12, 13, 14], bonus: [], cor: "#2e9fd8" },
+  { key: 3,  nome: "Chamas do Éter",     levels: [], bonus: [], cor: "#ff8a3d" },
+  { key: 4,  nome: "Ventos do Alto",     levels: [], bonus: [], cor: "#7ec8f7" },
+  { key: 5,  nome: "Cristais do Silêncio", levels: [], bonus: [], cor: "#b39ddb" },
+  { key: 6,  nome: "Raízes do Mundo",    levels: [], bonus: [], cor: "#57b34c" },
+  { key: 7,  nome: "Marés da Lua",       levels: [], bonus: [], cor: "#5a7fd4" },
+  { key: 8,  nome: "Forja das Estrelas", levels: [], bonus: [], cor: "#f5b301" },
+  { key: 9,  nome: "Espelhos do Véu",    levels: [], bonus: [], cor: "#9b59d0" },
+  { key: 10, nome: "Areias do Tempo",    levels: [], bonus: [], cor: "#e2c53a" },
+  { key: 11, nome: "Coro dos Anjos",     levels: [], bonus: [], cor: "#ffd9ec" },
+  { key: 12, nome: "Limiar do Uno",      levels: [], bonus: [], cor: "#ffffff" },
+  { key: 13, nome: "Fase Celestial",     levels: [], bonus: [], cor: "#fff3b0", celestial: true },
+];
+function chainLevels() { // níveis da cadeia principal (sem bónus), por ordem
+  const out = [];
+  for (const ph of PHASES) for (const i of ph.levels) out.push(i);
+  return out;
+}
+function chainPos(idx) { return chainLevels().indexOf(idx); }
+function phaseOf(idx) {
+  for (let i = 0; i < PHASES.length; i++) {
+    if (PHASES[i].levels.includes(idx) || (PHASES[i].bonus || []).includes(idx)) return i;
+  }
+  return -1;
+}
+function localNumber(idx) { // número do nível dentro da sua fase (1-based, para o HUD/lista)
+  const ph = PHASES[phaseOf(idx)];
+  if (!ph) return idx + 1;
+  const pos = ph.levels.indexOf(idx);
+  return pos >= 0 ? pos + 1 : ph.levels.length + 1; // bónus depois dos níveis da fase
+}
+function keyForLevel(idx) { // índice da chave (0-11) se o nível for o chefe da sua fase; senão null
+  const ph = phaseOf(idx);
+  if (ph < 0 || ph >= 12) return null;
+  const lv = PHASES[ph].levels;
+  return lv.length && lv[lv.length - 1] === idx ? ph : null;
+}
+function keysCount(save) { return (save.keys || []).filter(Boolean).length; }
+// Aura da Faísca por nº de chaves: anel dourado + fragmentos em órbita.
+function auraParams(n) {
+  n = Math.max(0, Math.min(12, n || 0));
+  return { ring: n > 0, radius: 6 + n * 1.3, alpha: Math.min(0.85, 0.3 + n * 0.05), fragments: Math.min(n, 8) };
+}
+// Save normalizado com migração: quem já venceu um chefe recebe a sua chave.
+function normalizeSave(raw) {
+  const save = Object.assign({ unlocked: 1, stars: {}, mute: false, lang: "en", keys: [], seal: false }, raw || {});
+  save.stars = save.stars && typeof save.stars === "object" ? save.stars : {};
+  save.unlocked = Math.max(1, Math.min(chainLevels().length, save.unlocked || 1));
+  const keys = [];
+  for (let i = 0; i < 12; i++) keys.push(!!(save.keys && save.keys[i]));
+  for (let i = 0; i < 12; i++) { // migração: chefe vencido -> chave correspondente
+    const lv = PHASES[i].levels;
+    if (lv.length && (save.stars[lv[lv.length - 1]] || 0) > 0) keys[i] = true;
+  }
+  save.keys = keys;
+  save.seal = !!save.seal;
+  save.lang = normalizeLang(save.lang);
+  return save;
+}
+
 // a,b: {x,y,w} (y = topo). need: 'broto' | 'dash' | 'mola' | 'spring' | undefined
 function canReach(a, b, need) {
   const rise = a.y - b.y; // positivo se b é mais alto
@@ -188,8 +304,15 @@ const CARDS = {
   broto:    { nome: "Broto",          desc: "Cria uma plataforma sob você",    cor: "#4caf50" },
   evolucao: { nome: "Evolução",       desc: "Cresce e quebra blocos rachados", cor: "#9b59d0" },
   bandeira: { nome: "Bandeira Alta",  desc: "Escudo: ignora o próximo dano",   cor: "#e2c53a" },
+  correnteza: { nome: "Correnteza",   desc: "Impulso de água: atravessa correntes", cor: "#2e9fd8" },
 };
-const DECK = Object.keys(CARDS);
+// Baralho base (8 cartas originais) + cartas desbloqueadas por chaves.
+const DECK = ["mola", "giro", "anel", "brasa", "gota", "broto", "evolucao", "bandeira"];
+const ALL_CARDS = DECK.concat(["correnteza"]);
+const CARD_UNLOCK = { correnteza: 1 }; // nº de chaves necessário
+function availableDeck(keysCount) {
+  return ALL_CARDS.filter((id) => (CARD_UNLOCK[id] || 0) <= (keysCount || 0));
+}
 // ---------------- Idiomas EN/PT (puro, testável) ----------------
 // Predefinido: inglês (requisito CrazyGames). PT-BR mantém todos os textos
 // originais. Nomes próprios (Corrida de Cartas, Faísca) não se traduzem.
@@ -226,8 +349,22 @@ const I18N = {
       detail: "Time: {t}s · Rings: {r}/{total}", detailTotal: " · Total stars: {s}/{max}", detailBossWait: " · The boss awaits: the Golem Arena! 👑",
       bossName: "👑 STONE GOLEM", bossHint: "Use the spring or the platforms to climb and stomp his head!",
       bossDown: "The Golem is down!", bossTwo: "Yes! 2 stomps to go!", bossOne: "Almost! 1 stomp to go!",
+      journey: "✦ Journey to the Pleroma", journeyTitle: "Journey to the Pleroma",
+      journeyIntro: "12 Keys return you to the One — one for each strand of human DNA. Earn them all to open the Celestial Phase and receive the Seal of the 13th Strand.",
+      keysCount: "Keys: {n}/12", phaseTitle: "Phase {n} · {name}", keyLabel: "Key {n} · {name}",
+      keyWon: "You earned Key {n} · {name}! 🗝", keySub: "Strand {n} of your DNA lights up on the helix.",
+      sealWon: "The Seal of the 13th Strand! ✦", sealSub: "You return to the Pleroma, the Source.",
+      viewJourney: "✦ View the Journey", continueBtn: "Continue →",
+      comingSoon: "Coming soon", lockedKey: "🔒 Earn Key {n}", phaseDone: "Phase {n} complete!",
+      phaseLocked: "🔒 Beat the previous boss", celestialLocked: "🔒 Earn all 12 Keys",
+      serpentName: "🐍 RIVER SERPENT", serpentHint: "Stomp her head when she dips low! Droplet blocks the jets.",
+      serpentDown: "The Serpent retreats!", serpentThree: "Yes! 3 stomps to go!", serpentTwo: "2 stomps to go!", serpentOne: "Almost! 1 stomp to go!",
+      detailNextPhase: " · Next: Phase {n} · {name}!",
+      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
     },
-    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills"],
+    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena"],
+    phases: ["The Awakening", "Primordial Waters", "Flames of the Ether", "Winds of the Heights", "Crystals of Silence", "Roots of the World", "Moon Tides", "Forge of Stars", "Mirrors of the Veil", "Sands of Time", "Choir of Angels", "Threshold of the One", "Celestial Phase"],
+    keyNames: ["Earth", "Water", "Fire", "Air", "Light", "Life", "Moon", "Star", "Veil", "Time", "Sound", "One"],
     cards: {
       mola: { name: "Spring Jump", desc: "Huge jump right now" },
       giro: { name: "Speed Spin", desc: "Dash that defeats enemies" },
@@ -237,6 +374,7 @@ const I18N = {
       broto: { name: "Sprout", desc: "Creates a platform under you" },
       evolucao: { name: "Evolution", desc: "Grow and break cracked blocks" },
       bandeira: { name: "High Flag", desc: "Shield: ignores the next hit" },
+      correnteza: { name: "Surge", desc: "Water boost: crosses currents" },
     },
     signs: {
       "Seta direita ou D anda": "Right arrow or D to move",
@@ -270,7 +408,16 @@ const I18N = {
       "Ganhe velocidade para fazer o loop!": "Build speed to make the loop!",
       "Rota de cima é mais rápida!": "The top route is faster!",
       "Pad azul: velocidade pro loop!": "Blue pad: speed for the loop!",
-      "Molas em cadeia: voe!": "Spring chain: fly!"
+      "Molas em cadeia: voe!": "Spring chain: fly!",
+      "Nade: toque pulo para subir": "Swim: tap jump to rise",
+      "Corrente forte: Gota ou Correnteza": "Strong current: Droplet or Surge",
+      "Cuidado com o peixe!": "Watch out for the fish!",
+      "A maré sobe e desce": "The tide rises and falls",
+      "Suba nadando pela cascata": "Swim up the waterfall",
+      "Névoa: siga os anéis": "Mist: follow the rings",
+      "A corrente ajuda aqui": "The current helps here",
+      "Último trecho: tudo junto!": "Last stretch: everything at once!",
+      "Pise na cabeça da Serpente 4 vezes!": "Stomp the Serpent's head 4 times!"
 },
   },
   pt: {
@@ -305,8 +452,22 @@ const I18N = {
       detail: "Tempo: {t}s · Anéis: {r}/{total}", detailTotal: " · Estrelas totais: {s}/{max}", detailBossWait: " · Falta o chefe: a Arena do Golem te espera! 👑",
       bossName: "👑 GOLEM DE PEDRA", bossHint: "Use a mola ou as plataformas para subir e pisar na cabeça!",
       bossDown: "O Golem caiu!", bossTwo: "Isso! Faltam 2 pisadas!", bossOne: "Quase! Falta 1 pisada!",
+      journey: "✦ Jornada ao Pleroma", journeyTitle: "Jornada ao Pleroma",
+      journeyIntro: "12 Chaves fazem você retornar ao Uno — uma por cada fita do DNA humano. Ganhe todas para abrir a Fase Celestial e receber o Selo da 13ª Fita.",
+      keysCount: "Chaves: {n}/12", phaseTitle: "Fase {n} · {name}", keyLabel: "Chave {n} · {name}",
+      keyWon: "Você ganhou a Chave {n} · {name}! 🗝", keySub: "A fita {n} do seu DNA ilumina-se na hélice.",
+      sealWon: "O Selo da 13ª Fita! ✦", sealSub: "Você retorna ao Pleroma, a Fonte.",
+      viewJourney: "✦ Ver a Jornada", continueBtn: "Continuar →",
+      comingSoon: "Em breve", lockedKey: "🔒 Ganhe a Chave {n}", phaseDone: "Fase {n} completa!",
+      phaseLocked: "🔒 Vença o chefe anterior", celestialLocked: "🔒 Ganhe as 12 Chaves",
+      serpentName: "🐍 SERPENTE DO RIO", serpentHint: "Pise na cabeça quando ela baixar! A Gota protege dos jatos.",
+      serpentDown: "A Serpente recuou!", serpentThree: "Isso! Faltam 3 pisadas!", serpentTwo: "Faltam 2 pisadas!", serpentOne: "Quase! Falta 1 pisada!",
+      detailNextPhase: " · A seguir: Fase {n} · {name}!",
+      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
     },
-    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes"],
+    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente"],
+    phases: ["O Despertar", "Águas Primordiais", "Chamas do Éter", "Ventos do Alto", "Cristais do Silêncio", "Raízes do Mundo", "Marés da Lua", "Forja das Estrelas", "Espelhos do Véu", "Areias do Tempo", "Coro dos Anjos", "Limiar do Uno", "Fase Celestial"],
+    keyNames: ["Terra", "Água", "Fogo", "Ar", "Luz", "Vida", "Lua", "Estrela", "Véu", "Tempo", "Som", "Uno"],
     cards: {
       mola: { name: "Salto de Mola", desc: "Pulo gigante na hora" },
       giro: { name: "Giro Rápido", desc: "Dash que derrota inimigos" },
@@ -316,6 +477,7 @@ const I18N = {
       broto: { name: "Broto", desc: "Cria uma plataforma sob você" },
       evolucao: { name: "Evolução", desc: "Cresce e quebra blocos rachados" },
       bandeira: { name: "Bandeira Alta", desc: "Escudo: ignora o próximo dano" },
+      correnteza: { name: "Correnteza", desc: "Impulso de água: atravessa correntes" },
     },
     signs: {
       "Seta direita ou D anda": "Seta direita ou D anda",
@@ -349,7 +511,16 @@ const I18N = {
       "Ganhe velocidade para fazer o loop!": "Ganhe velocidade para fazer o loop!",
       "Rota de cima é mais rápida!": "Rota de cima é mais rápida!",
       "Pad azul: velocidade pro loop!": "Pad azul: velocidade pro loop!",
-      "Molas em cadeia: voe!": "Molas em cadeia: voe!"
+      "Molas em cadeia: voe!": "Molas em cadeia: voe!",
+      "Nade: toque pulo para subir": "Nade: toque pulo para subir",
+      "Corrente forte: Gota ou Correnteza": "Corrente forte: Gota ou Correnteza",
+      "Cuidado com o peixe!": "Cuidado com o peixe!",
+      "A maré sobe e desce": "A maré sobe e desce",
+      "Suba nadando pela cascata": "Suba nadando pela cascata",
+      "Névoa: siga os anéis": "Névoa: siga os anéis",
+      "A corrente ajuda aqui": "A corrente ajuda aqui",
+      "Último trecho: tudo junto!": "Último trecho: tudo junto!",
+      "Pise na cabeça da Serpente 4 vezes!": "Pise na cabeça da Serpente 4 vezes!"
 },
   },
 };
@@ -364,6 +535,8 @@ function levelName(lang, idx) { return I18N[normalizeLang(lang)].levels[idx] || 
 function cardName(lang, id) { const c = I18N[normalizeLang(lang)].cards[id]; return c ? c.name : CARDS[id].nome; }
 function cardDesc(lang, id) { const c = I18N[normalizeLang(lang)].cards[id]; return c ? c.desc : CARDS[id].desc; }
 function signText(lang, texto) { const m = I18N[normalizeLang(lang)].signs; return (m && m[texto]) || texto; }
+function phaseName(lang, i) { return (I18N[normalizeLang(lang)].phases || [])[i] || PHASES[i].nome; }
+function keyName(lang, i) { return (I18N[normalizeLang(lang)].keyNames || [])[i] || ""; }
 
 
 // ---------------- Construção das fases ----------------
@@ -655,6 +828,136 @@ const LEVELS = [
     perigos: [], molas: [{ x: 2560, y: 260 }, { x: 4150, y: 540 }, { x: 4300, y: 330 }], correntes: [],
     bandeira: { x: 5320, y: 460 }, inicio: { x: 60, y: 420 },
   },
+  // ---------------- FASE 2 · ÁGUAS PRIMORDIAIS ----------------
+  {
+    nome: "Rio Profundo", tema: "riofundo", par: 150, largura: 3800,
+    plataformas: [
+      P(0, 460, 600, 80), P(700, 460, 420, 80), P(1120, 560, 420, 60),
+      P(1540, 460, 380, 80), P(1920, 460, 760, 80), P(2040, 395, 200),
+      P(2300, 345, 200), MV(2560, 400, 140, 0, -70, 3.6), P(2860, 460, 500, 80), P(3440, 460, 360, 80),
+    ],
+    rota: [0, 1, 3, 4, 5, 6, 7, 8, 9],
+    aneis: [].concat(ringLine(200, 420, 4), ringLine(820, 420, 5), ringArc(1150, 470, 5, 340, 60), ringLine(1700, 420, 4), ringArc(2050, 360, 5, 420, 60), ringLine(2900, 420, 5), ringLine(3500, 420, 4)),
+    inimigos: [{ x: 1330, y: 452, tipo: "peixe" }, { x: 3600, y: 434, alcance: 80 }],
+    espinhos: [{ x: 3550, y: 446, w: 56 }],
+    checkpoints: [{ x: 1600, y: 460 }, { x: 2500, y: 460 }, { x: 3500, y: 460 }],
+    pacotes: [{ x: 560, y: 420, give: "gota" }, { x: 2140, y: 355, give: "correnteza" }, { x: 2650, y: 355, give: "gota" }, { x: 3200, y: 420, give: null }],
+    placas: [
+      { x: 700, y: 460, texto: "Corrente forte: Gota ou Correnteza" },
+      { x: 1080, y: 460, texto: "Cuidado com o peixe!" },
+      { x: 1600, y: 460, texto: "Nade: toque pulo para subir" },
+    ],
+    pads: [], barreiras: [], coracoes: [{ x: 2400, y: 305 }],
+    perigos: [], molas: [],
+    correntes: [
+      { x: 760, y: 370, w: 300, h: 90, forca: -140 },
+      { x: 2900, y: 370, w: 320, h: 90, forca: -150 },
+    ],
+    nados: [{ x: 1120, y: 452, w: 420, h: 168 }],
+    bandeira: { x: 3720, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Cascata Alta", tema: "cascata", par: 160, largura: 4100,
+    plataformas: [
+      P(0, 460, 560, 80), MV(620, 430, 120, 0, -150, 3.4), P(820, 300, 200), P(1090, 350, 180),
+      P(1340, 460, 420, 80), P(1760, 560, 300, 60), P(2060, 330, 220), P(2280, 460, 700, 80),
+      P(2380, 280, 180), P(2620, 210, 180), P(2880, 460, 520, 80), P(3400, 560, 300, 60), P(3700, 460, 320, 80),
+    ],
+    rota: [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 12],
+    rotaNecessita: { 6: "spring" },
+    aneis: [].concat(ringLine(200, 420, 4), ringArc(620, 400, 4, 160, 90), ringLine(880, 260, 4), ringArc(1780, 420, 5, 240, 120), ringLine(2140, 290, 4), ringArc(2400, 240, 5, 300, 60), ringLine(2950, 420, 5), ringArc(3430, 470, 4, 240, 50)),
+    inimigos: [{ x: 1910, y: 300, tipo: "peixe" }, { x: 3050, y: 434, alcance: 100 }],
+    espinhos: [{ x: 3250, y: 446, w: 56 }],
+    checkpoints: [{ x: 1400, y: 460 }, { x: 2100, y: 330 }, { x: 2920, y: 460 }, { x: 3740, y: 460 }],
+    pacotes: [{ x: 900, y: 260, give: "correnteza" }, { x: 1500, y: 420, give: "gota" }, { x: 2700, y: 170, give: null }],
+    placas: [
+      { x: 140, y: 460, texto: "A maré sobe e desce" },
+      { x: 1500, y: 460, texto: "Suba nadando pela cascata" },
+      { x: 1680, y: 460, texto: "Cuidado com o peixe!" },
+    ],
+    pads: [], barreiras: [], coracoes: [{ x: 2480, y: 240 }],
+    perigos: [], molas: [{ x: 2400, y: 460 }], correntes: [],
+    nados: [{ x: 1760, y: 300, w: 300, h: 320 }, { x: 3400, y: 452, w: 300, h: 168 }],
+    bandeira: { x: 3940, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Lago de Névoa", tema: "lagoa", par: 170, largura: 4200,
+    plataformas: [
+      P(0, 460, 520, 80), P(520, 560, 700, 60), P(1220, 460, 300, 80), MV(1580, 430, 120, 240, 0, 4.0),
+      P(1960, 460, 340, 80), P(2300, 460, 800, 80), P(2420, 390, 190), P(2680, 340, 190),
+      P(2940, 390, 200), P(3140, 560, 520, 60), P(3660, 460, 440, 80),
+    ],
+    rota: [0, 2, 3, 4, 5, 6, 7, 8, 10],
+    aneis: [].concat(ringLine(180, 420, 4), ringArc(560, 470, 6, 620, 40), ringLine(1280, 420, 3), ringArc(1600, 400, 5, 320, 50), ringLine(2020, 420, 4), ringArc(2450, 360, 5, 440, 50), ringArc(3180, 470, 5, 420, 40), ringLine(3740, 420, 4)),
+    inimigos: [{ x: 900, y: 452, tipo: "peixe" }, { x: 3400, y: 452, tipo: "peixe" }, { x: 3850, y: 434, alcance: 90 }],
+    espinhos: [{ x: 1330, y: 446, w: 56 }],
+    checkpoints: [{ x: 1260, y: 460 }, { x: 2000, y: 460 }, { x: 2500, y: 460 }, { x: 3700, y: 460 }],
+    pacotes: [{ x: 420, y: 420, give: "gota" }, { x: 2050, y: 420, give: null }, { x: 2500, y: 420, give: "correnteza" }, { x: 3050, y: 350, give: "gota" }],
+    placas: [
+      { x: 160, y: 460, texto: "Névoa: siga os anéis" },
+      { x: 1240, y: 460, texto: "Cuidado com o peixe!" },
+      { x: 3000, y: 390, texto: "A corrente ajuda aqui" },
+    ],
+    pads: [], barreiras: [], coracoes: [{ x: 2770, y: 300 }],
+    perigos: [], molas: [],
+    correntes: [
+      { x: 700, y: 452, w: 400, h: 120, forca: -120 },
+      { x: 3200, y: 452, w: 300, h: 120, forca: 110 },
+    ],
+    nados: [{ x: 520, y: 452, w: 700, h: 168 }, { x: 3140, y: 452, w: 520, h: 168 }],
+    bandeira: { x: 4020, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Foz Luminosa", tema: "foz", par: 180, largura: 4400,
+    plataformas: [
+      P(0, 460, 520, 80), P(520, 560, 640, 60), MV(580, 430, 120, 200, 0, 3.6), P(1160, 460, 320, 80),
+      P(1480, 460, 820, 80), P(1600, 390, 190), P(1860, 335, 190), MV(2120, 380, 130, 0, -90, 3.2),
+      P(2320, 300, 180), P(2560, 170, 170), P(2820, 460, 420, 80), P(3240, 560, 560, 60), P(3800, 460, 500, 80),
+    ],
+    rota: [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12],
+    rotaNecessita: { 7: "spring" },
+    aneis: [].concat(ringLine(180, 420, 4), ringArc(540, 470, 5, 560, 40), ringLine(1220, 420, 4), ringArc(1620, 360, 5, 400, 50), ringLine(2360, 260, 4), ringLine(2600, 130, 3), ringLine(2880, 420, 5), ringArc(3280, 470, 5, 460, 40), ringLine(3880, 420, 4)),
+    inimigos: [{ x: 3450, y: 452, tipo: "peixe" }, { x: 3680, y: 452, tipo: "peixe" }, { x: 4000, y: 434, alcance: 100 }],
+    espinhos: [{ x: 3000, y: 446, w: 56 }],
+    checkpoints: [{ x: 1200, y: 460 }, { x: 2400, y: 300 }, { x: 2860, y: 460 }, { x: 3840, y: 460 }],
+    pacotes: [{ x: 1180, y: 420, give: "gota" }, { x: 1680, y: 350, give: "correnteza" }, { x: 2650, y: 130, give: null }],
+    placas: [
+      { x: 160, y: 460, texto: "Último trecho: tudo junto!" },
+      { x: 1180, y: 460, texto: "Corrente forte: Gota ou Correnteza" },
+      { x: 2860, y: 460, texto: "Cuidado com o peixe!" },
+    ],
+    pads: [], barreiras: [], coracoes: [{ x: 2180, y: 250 }],
+    perigos: [], molas: [{ x: 2400, y: 300 }],
+    correntes: [{ x: 1260, y: 370, w: 220, h: 90, forca: -150 }],
+    nados: [{ x: 520, y: 452, w: 640, h: 168 }, { x: 3240, y: 452, w: 560, h: 168 }],
+    bandeira: { x: 4220, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  // ---------------- CHEFE DA FASE 2: SERPENTE DO RIO ----------------
+  {
+    nome: "Arena da Serpente", tema: "serpente", par: 200, largura: 960,
+    plataformas: [
+      P(240, 460, 480, 80), P(70, 340, 150), P(740, 340, 150), P(400, 225, 160),
+    ],
+    rota: [0],
+    aneis: [].concat(ringLine(300, 420, 2), ringLine(620, 420, 2), ringLine(120, 304, 2), ringLine(790, 304, 2), ringLine(460, 189, 2))
+      .map((r) => ({ x: r.x, y: r.y, respawn: 6 })),
+    inimigos: [], espinhos: [],
+    checkpoints: [{ x: 270, y: 460 }],
+    pacotes: [
+      { x: 300, y: 420, give: "gota" }, { x: 660, y: 420, give: "correnteza" }, { x: 480, y: 185, give: "bandeira" },
+    ],
+    placas: [
+      { x: 300, y: 460, texto: "Pise na cabeça da Serpente 4 vezes!" },
+    ],
+    pads: [], barreiras: [], coracoes: [{ x: 815, y: 304 }],
+    perigos: [
+      { x: 0, y: 505, w: 240, h: 115, tipo: "agua" },
+      { x: 720, y: 505, w: 240, h: 115, tipo: "agua" },
+    ],
+    molas: [{ x: 480, y: 460 }], correntes: [], nados: [],
+    boss2: { x: 480 },
+    bandeira: { x: 480, y: 460 }, inicio: { x: 280, y: 420 },
+  },
 ];
 
 // ---------------- Validação de completabilidade (pura) ----------------
@@ -746,7 +1049,7 @@ function validateLevel(level) {
   const route = level.rota.map((i) => plats[i]);
   for (let i = 0; i < route.length - 1; i++) {
     const need = level.rotaNecessita && level.rotaNecessita[i];
-    if (!bestReach(route[i], route[i + 1], need) && !rampLink(level, route[i], route[i + 1]) && !rampLaunchReach(level, route[i], route[i + 1])) {
+    if (!bestReach(route[i], route[i + 1], need) && !rampLink(level, route[i], route[i + 1]) && !rampLaunchReach(level, route[i], route[i + 1]) && !swimBridge(level, route[i], route[i + 1])) {
       problems.push(`salto impossível entre rota ${i} e ${i + 1} (need=${need || "pulo"})`);
     }
     if (need && need !== "spring") {
@@ -779,8 +1082,8 @@ function validateLevel(level) {
   // perigos (lava/água): checkpoint/início antes e rota sem tocar no perigo
   const spawns = [level.inicio.x].concat((level.checkpoints || []).map((c) => c.x));
   for (const hz of level.perigos || []) {
-    if (!spawns.some((sx) => sx < hz.x && hz.x - sx < 1100)) {
-      problems.push(`perigo em x=${hz.x} sem checkpoint antes`);
+    if (!spawns.some((sx) => Math.abs(hz.x + hz.w / 2 - sx) < 1100)) {
+      problems.push(`perigo em x=${hz.x} sem checkpoint perto`);
     }
     for (const p of route) {
       const overlapX = p.x < hz.x + hz.w && p.x + p.w > hz.x;
@@ -799,12 +1102,72 @@ function validateLevel(level) {
     const wall = plats.find((p) => p.x === b.x && p.type !== "solid");
     if (wall && wall.h <= maxJumpHeight()) problems.push(`barreira em x=${b.x} pode ser pulada (h=${wall.h})`);
   }
+  // zonas de nado: fundo seguro, saída alcançável e sem armadilha mortal
+  for (const z of level.nados || []) {
+    const floor = plats.some((pl) => pl.x < z.x + z.w && pl.x + pl.w > z.x && pl.y >= z.y && pl.y <= z.y + z.h);
+    if (!floor && z.y + z.h < PHYS.WORLD_H) problems.push(`zona de nado em x=${z.x} sem fundo (queda mortal)`);
+    const exitPlat = route.some((pl) => pl.x >= z.x + z.w - 40 && pl.x <= z.x + z.w + 260 && pl.y >= z.y - swimLeapHeight() + 12);
+    const entryPlat = route.some((pl) => pl.x + pl.w >= z.x - 260 && pl.x + pl.w <= z.x + 40);
+    if (!exitPlat) problems.push(`zona de nado em x=${z.x} sem saída alcançável a nado`);
+    if (!entryPlat) problems.push(`zona de nado em x=${z.x} sem entrada da rota`);
+    if (swimStrokeRise() < 40) problems.push("braçada de nado fraca demais para subir");
+  }
+  // peixes saltadores: sobre água, com janela segura e sem bloquear a rota
+  for (const e of level.inimigos || []) {
+    if (e.tipo !== "peixe") continue;
+    const overWater = (level.nados || []).some((z) => e.x >= z.x && e.x <= z.x + z.w) ||
+      (level.perigos || []).some((hz) => hz.tipo === "agua" && e.x >= hz.x && e.x <= hz.x + hz.w);
+    if (!overWater) problems.push(`peixe em x=${e.x} fora de água`);
+    if (SERP.FISH_SAFE < 0.8) problems.push(`peixe em x=${e.x} sem janela segura`);
+    const apex = e.y - SERP.FISH_LEAP_H;
+    const blocks = route.some((pl) => e.x > pl.x - 10 && e.x < pl.x + pl.w + 10 && apex < pl.y + 6 && pl.y > e.y - SERP.FISH_LEAP_H - 40 && pl.y <= e.y + 40);
+    if (blocks) problems.push(`peixe em x=${e.x} bloqueia a rota sem janela`);
+  }
   const last = route[route.length - 1];
   if (!(level.bandeira.x >= last.x && level.bandeira.x <= last.x + last.w)) {
     problems.push("bandeira fora da última plataforma da rota");
   }
   problems.push(...validateSonic(level));
   if (level.boss) problems.push(...validateBoss(level));
+  if (level.boss2) problems.push(...validateSerpent(level));
+  return problems;
+}
+
+// Validação da Serpente do Rio: cabeça baixa pisável, jatos desviáveis,
+// plataformas alcançáveis e recursos com respawn (sem softlock).
+function validateSerpent(level) {
+  const problems = [];
+  const plats = level.plataformas;
+  const island = plats.find((pl) => pl.type === "solid" && pl.y === 460 && pl.w >= 300);
+  if (!island) { problems.push("arena da serpente sem ilha central"); return problems; }
+  const floorY = island.y;
+  // cabeça baixa alcançável do chão da ilha e das plataformas laterais
+  if (!(floorY - maxJumpHeight() < SERP.LOW_Y - 16)) problems.push("cabeça baixa da serpente inalcançável da ilha");
+  for (const pl of plats) {
+    if (pl === island) continue;
+    const reachable = canReach(island, pl) || (level.molas || []).some((m) => springCanReach(m, pl));
+    if (!reachable) problems.push(`plataforma da arena da serpente em x=${pl.x} inalcançável`);
+    if (!(pl.y - maxJumpHeight() < SERP.LOW_Y)) problems.push(`da plataforma x=${pl.x} não se alcança a cabeça baixa`);
+  }
+  if (!(level.molas || []).length) problems.push("arena da serpente sem mola");
+  // pontos de emergência: cabeça sobre água ou ilha, sem cair em cima do spawn
+  for (const px of SERP.POINTS) {
+    const overIsland = px >= island.x - 20 && px <= island.x + island.w + 20;
+    const overWater = (level.perigos || []).some((hz) => hz.tipo === "agua" && px >= hz.x && px <= hz.x + hz.w);
+    if (!overIsland && !overWater) problems.push(`ponto de emergência x=${px} sem água nem ilha`);
+    if (Math.abs(px - level.inicio.x) < 120) problems.push(`ponto de emergência x=${px} em cima do spawn`);
+  }
+  // jatos desviáveis: janela de reação e velocidade vencível a correr
+  const tMin = jetFlightTime(0);
+  if (tMin < SERP.MIN_REACTION) problems.push(`jato sem janela de reação (${tMin.toFixed(2)}s)`);
+  if (PHYS.SPEED * tMin < 110) problems.push("sem espaço para desviar do jato");
+  if (!(SERP.LOW_TIME >= 1.2)) problems.push("janela de cabeça baixa curta demais");
+  if (!(PHYS.SPEED * SERP.LOW_TIME > SERP.HEAD_W + PHYS.PLAYER_W)) problems.push("cabeça baixa sem tempo de chegar e pisar");
+  if (!((SERP.BOUNCE * SERP.BOUNCE) / (2 * PHYS.GRAV) > 50)) problems.push("bounce da pisada na serpente fraco demais");
+  // recursos com respawn: anéis, Gota (protege dos jatos) e checkpoint na ilha
+  if (level.aneis.filter((r) => r.respawn > 0).length < 4) problems.push("anéis com respawn insuficientes na arena da serpente");
+  if (!level.pacotes.some((pk) => pk.give === "gota")) problems.push("arena da serpente sem pacote de Gota");
+  if (!level.checkpoints.some((c) => c.x >= island.x && c.x <= island.x + island.w)) problems.push("arena da serpente sem checkpoint na ilha");
   return problems;
 }
 
@@ -857,7 +1220,7 @@ function validateBoss(level) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, MECH, BOSS, SONIC, CARDS, DECK, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSonic, emberFlightTime, emberVelocity, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach };
+  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach };
 }
 
 /* ============================================================
@@ -873,21 +1236,36 @@ if (typeof document !== "undefined") {
 
   // ---------- progresso ----------
   const SAVE_KEY = "cc_plataforma_v1";
-  let save = { unlocked: 1, stars: {}, mute: false, lang: "en" };
-  try { save = Object.assign(save, JSON.parse(localStorage.getItem(SAVE_KEY) || "{}")); } catch (e) {}
+  let save = normalizeSave({});
+  try { save = normalizeSave(JSON.parse(localStorage.getItem(SAVE_KEY) || "{}")); } catch (e) {}
   function persist() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) {} }
-  save.lang = normalizeLang(save.lang); // primeira visita / saves antigos: inglês
+  persist(); // grava a migração (chaves de saves antigos, ex.: Golem já vencido)
   let LANG = save.lang;
   const T = (key, vars) => tr(LANG, key, vars);
   function hudPhaseText() {
     if (!G.level) return "";
-    return G.level.bonus ? T("hudBonus", { name: levelName(LANG, G.levelIdx) }) : T("hudLevel", { n: G.levelIdx + 1, name: levelName(LANG, G.levelIdx) });
+    if (G.level.bonus) return T("hudBonus", { name: levelName(LANG, G.levelIdx) });
+    const ph = phaseOf(G.levelIdx);
+    return T("hudLevel", { n: localNumber(G.levelIdx), name: levelName(LANG, G.levelIdx) }) +
+      " · " + T("phaseTitle", { n: ph + 1, name: phaseName(LANG, ph) });
   }
   function renderFinishText() {
     const f = G.lastFinish; if (!f) return;
-    $("#fim-titulo").textContent = f.last ? T("finishBeat") : f.bonus ? T("finishBonus") : f.mundo2done ? T("finishWorld2") : T("finishLevel");
-    $("#fim-detalhe").textContent = T("detail", { t: f.time.toFixed(1), r: f.rings, total: f.total }) +
-      (f.last ? T("detailTotal", { s: f.starsTotal, max: LEVELS.length * 3 }) : f.mundo2done ? T("detailBossWait") : "");
+    if (f.newKey != null) { // cerimónia da chave
+      $("#chave-titulo").textContent = T("keyWon", { n: f.newKey + 1, name: keyName(LANG, f.newKey) });
+      $("#chave-sub").textContent = T("keySub", { n: f.newKey + 1 });
+      $("#chave-detalhe").textContent = T("detail", { t: f.time.toFixed(1), r: f.rings, total: f.total }) +
+        (f.newKey + 1 < 12 ? T("detailNextPhase", { n: f.newKey + 2, name: phaseName(LANG, f.newKey + 1) }) : "");
+      return;
+    }
+    $("#fim-titulo").textContent = f.last ? T("finishBeat") : f.bonus ? T("finishBonus") : T("finishLevel");
+    let det = T("detail", { t: f.time.toFixed(1), r: f.rings, total: f.total });
+    if (f.last) det += T("detailTotal", { s: f.starsTotal, max: LEVELS.length * 3 });
+    else if (f.key != null) {
+      det += " · " + T("phaseDone", { n: f.key + 1 });
+      if (f.key + 1 < 12) det += T("detailNextPhase", { n: f.key + 2, name: phaseName(LANG, f.key + 1) });
+    }
+    $("#fim-detalhe").textContent = det;
   }
   function applyLanguage(lang) {
     LANG = normalizeLang(lang);
@@ -902,9 +1280,12 @@ if (typeof document !== "undefined") {
     const bl = $("#btn-idioma"); if (bl) bl.textContent = T("langBtn");
     const total = Object.values(save.stars).reduce((a, b) => a + b, 0);
     $("#menu-estrelas").textContent = total ? T("stars", { n: total, max: LEVELS.length * 3 }) : "";
+    const mk = $("#menu-chaves");
+    if (mk) mk.textContent = T("keysCount", { n: keysCount(save) });
     if (G.level) $("#hud-fase").textContent = hudPhaseText();
     renderHand(); renderFinishText();
     if (G.screen === "fases") renderFases();
+    if (G.screen === "jornada") renderJornada();
   }
 
   // ---------- som ----------
@@ -946,19 +1327,22 @@ if (typeof document !== "undefined") {
     screen: "menu", levelIdx: 0, level: null,
     player: null, cam: { x: 0, y: 0 }, time: 0, ringsGot: 0,
     hand: [], cardCd: 0, tempPlats: [], particles: [], keys: {}, paused: false,
-    boss: null, finished: false, shake: 0, shakeMag: 0,
+    boss: null, serpent: null, finished: false, shake: 0, shakeMag: 0,
   };
   window.__cc = G; // gancho de testes (harness lê o estado do jogo)
 
   function cloneLevel(idx) {
     const L = JSON.parse(JSON.stringify(LEVELS[idx]));
     L.aneis.forEach((r) => { r.got = false; r.respawnT = 0; r.counted = false; });
-    L.inimigos.forEach((e) => { e.dir = 1; e.x0 = e.x; e.dead = false; e.w = 30; e.h = 26; });
+    L.inimigos.forEach((e) => {
+      e.dir = 1; e.x0 = e.x; e.dead = false; e.w = 30; e.h = 26;
+      if (e.tipo === "peixe") { e.w = 34; e.h = 22; e.t = ((e.x % 97) / 97) * SERP.FISH_CYCLE; e.py = e.y + 26; e.submerged = true; }
+    });
     L.pacotes.forEach((p) => (p.cd = 0));
     L.coracoes.forEach((c) => (c.got = false));
     L.checkpoints.forEach((c) => (c.ativo = false));
     L.perigos = L.perigos || []; L.molas = L.molas || []; L.correntes = L.correntes || [];
-    L.rampas = L.rampas || []; L.loops = L.loops || [];
+    L.rampas = L.rampas || []; L.loops = L.loops || []; L.nados = L.nados || [];
     L.molas.forEach((m) => (m.cd = 0));
     L._movers = L.plataformas.filter((p) => p.type === "movel");
     L._movers.forEach((m) => { m.x0 = m.x; m.y0 = m.y; m.dxStep = 0; m.dyStep = 0; });
@@ -966,8 +1350,9 @@ if (typeof document !== "undefined") {
   }
 
   function drawCard() {
+    const deck = availableDeck(keysCount(save));
     let id;
-    do { id = DECK[Math.floor(Math.random() * DECK.length)]; } while (G.hand.includes(id) && DECK.length > G.hand.length);
+    do { id = deck[Math.floor(Math.random() * deck.length)]; } while (G.hand.includes(id) && deck.length > G.hand.length);
     return id;
   }
   function fillHand() { while (G.hand.length < 3) G.hand.push(drawCard()); renderHand(); }
@@ -984,10 +1369,12 @@ if (typeof document !== "undefined") {
       dashT: 0, invuln: 0, shield: false, spawn: { x: G.level.inicio.x, y: G.level.inicio.y },
       runT: 0, boostT: 0,
       loop: null, charge: 0, charging: false, tilt: 0, ball: false, spinA: 0, onRamp: null, _prevFeet: null,
+      surgeT: 0, swimming: false, swimZone: null, splashT: 0,
     };
     G.cam.x = 0;
     G.finished = false; G.shake = 0;
     G.boss = null;
+    G.serpent = G.level.boss2 ? makeSerpent() : null;
     if (G.level.boss) {
       G.boss = makeBoss(G.level.boss);
       const fl = G.level.plataformas.find((pl) => pl.x === 0 && pl.x + pl.w >= G.level.largura);
@@ -1011,7 +1398,7 @@ if (typeof document !== "undefined") {
   });
   window.addEventListener("keyup", (e) => {
     G.keys[e.code] = false;
-    if ((e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") && G.player && G.player.vy < -PHYS.JUMP_CUT) {
+    if ((e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") && G.player && !G.player.swimming && G.player.vy < -PHYS.JUMP_CUT) {
       G.player.vy = -PHYS.JUMP_CUT; // pulo de altura variável
     }
   });
@@ -1019,7 +1406,7 @@ if (typeof document !== "undefined") {
     const el = $(id);
     if (!el) return;
     el.addEventListener("pointerdown", (e) => { e.preventDefault(); G.keys[code] = true; if (code === "jump") G.player && (G.player.buffer = PHYS.BUFFER); });
-    el.addEventListener("pointerup", (e) => { e.preventDefault(); G.keys[code] = false; if (code === "jump" && G.player && G.player.vy < -PHYS.JUMP_CUT) G.player.vy = -PHYS.JUMP_CUT; });
+    el.addEventListener("pointerup", (e) => { e.preventDefault(); G.keys[code] = false; if (code === "jump" && G.player && !G.player.swimming && G.player.vy < -PHYS.JUMP_CUT) G.player.vy = -PHYS.JUMP_CUT; });
     el.addEventListener("pointerleave", () => { G.keys[code] = false; });
   }
   bindTouch("#btn-esq", "left"); bindTouch("#btn-dir", "right"); bindTouch("#btn-pulo", "jump"); bindTouch("#btn-baixo", "down");
@@ -1051,6 +1438,9 @@ if (typeof document !== "undefined") {
     } else if (id === "evolucao") {
       p.form = "grande"; p.formT = 10;
       p.y -= (52 - p.h); p.w = 46; p.h = 52;
+    } else if (id === "correnteza") {
+      p.surgeT = SWIM.SURGE_TIME; p.vx = p.face * SWIM.SURGE_SPEED; p.vy = Math.min(p.vy, 40);
+      burst(p.x + p.w / 2 - p.face * 12, p.y + p.h / 2, "#39c2ff", 10);
     } else if (id === "bandeira") { p.shield = true; }
     G.hand.splice(i, 1);
     G.hand.push(drawCard());
@@ -1074,7 +1464,7 @@ if (typeof document !== "undefined") {
 
   function hurt(fromX) {
     const p = G.player;
-    if (p.invuln > 0 || p.dashT > 0) return;
+    if (p.invuln > 0 || p.dashT > 0 || p.surgeT > 0) return;
     if (p.shield) { p.shield = false; p.invuln = 1.2; sfx.card(); updateHud(); return; }
     sfx.hurt();
     if (p.rings > 0) { burst(p.x + p.w / 2, p.y, "#f5b301", 12); p.rings = 0; }
@@ -1112,21 +1502,39 @@ if (typeof document !== "undefined") {
     if (pct >= 0.7 && G.time <= L.par) stars = 3;
     else if (pct >= 0.4 || G.time <= L.par * 1.5) stars = 2;
     save.stars[G.levelIdx] = Math.max(save.stars[G.levelIdx] || 0, stars);
-    if (!L.bonus) save.unlocked = Math.max(save.unlocked, Math.min(9, G.levelIdx + 2)); // cadeia 1–9 intacta
+    const chain = chainLevels(), pos = chainPos(G.levelIdx);
+    if (pos >= 0) save.unlocked = Math.max(save.unlocked, Math.min(chain.length, pos + 2));
+    const key = keyForLevel(G.levelIdx);
+    let newKey = null;
+    if (key !== null && !save.keys[key]) { save.keys[key] = true; newKey = key; } // chefe vencido → Chave
     persist();
     sfx.flag();
-    const last = !!L.boss;                           // chefe vencido = jogo zerado
-    const mundo2done = G.levelIdx === 7;             // Noite Veloz: falta o chefe
-    G.lastFinish = { last, bonus: !!L.bonus, mundo2done, time: G.time, rings: G.ringsGot, total, starsTotal: Object.values(save.stars).reduce((a, b) => a + b, 0) };
+    if (newKey !== null) sfx.bossDie();
+    const last = save.seal && pos === chain.length - 1; // Selo da 13ª Fita (Fase Celestial)
+    G.lastFinish = { last, bonus: !!L.bonus, newKey, key, time: G.time, rings: G.ringsGot, total, starsTotal: Object.values(save.stars).reduce((a, b) => a + b, 0) };
     // estrelas a aparecer uma a uma (animação CSS)
-    $("#fim-estrelas").innerHTML = [0, 1, 2].map((i) =>
+    const starsHtml = [0, 1, 2].map((i) =>
       i < stars ? `<span class="estrela-pop" style="animation-delay:${(i * 0.22).toFixed(2)}s">★</span>` : '<span class="estrela-vazia">☆</span>'
     ).join("");
-    confetti(last ? 150 : 42);
+    $("#fim-estrelas").innerHTML = starsHtml;
+    const ce = $("#chave-estrelas"); if (ce) ce.innerHTML = starsHtml;
+    confetti(newKey !== null || last ? 150 : 42);
     renderFinishText();
-    $("#btn-proxima").style.display = (last || L.bonus) ? "none" : "";
+    renderFases();
+    if (newKey !== null) { // cerimónia da chave
+      $("#btn-chave-continuar").style.display = nextInChain(G.levelIdx) !== null ? "" : "none";
+      G.screen = "chave";
+      showScreen("chave");
+      return;
+    }
+    $("#btn-proxima").style.display = nextInChain(G.levelIdx) !== null ? "" : "none";
     G.screen = "fim";
     showScreen("fim");
+  }
+
+  function nextInChain(idx) {
+    const chain = chainLevels(), pos = chainPos(idx);
+    return pos >= 0 && pos + 1 < chain.length ? chain[pos + 1] : null;
   }
 
   // ---------- física / atualização ----------
@@ -1149,6 +1557,14 @@ if (typeof document !== "undefined") {
     if (p.buffer > 0) p.buffer -= dt;
     if (p.coyote > 0) p.coyote -= dt;
     if (p.boostT > 0) p.boostT -= dt;
+    if (p.surgeT > 0) p.surgeT -= dt;
+    // nado: dentro de uma zona de água profunda (pés abaixo da superfície)
+    p.swimZone = null;
+    for (const z of L.nados) {
+      if (p.x + p.w > z.x && p.x < z.x + z.w && p.y + p.h > z.y + 10 && p.y < z.y + z.h) { p.swimZone = z; break; }
+    }
+    p.swimming = !!p.swimZone && !p.onGround;
+    if (p.splashT > 0) p.splashT -= dt;
     if (p.loopCd > 0) p.loopCd -= dt;
     if (p.formT > 0) {
       p.formT -= dt;
@@ -1173,7 +1589,7 @@ if (typeof document !== "undefined") {
     for (const m of L.molas) { if (m.cd > 0) m.cd -= dt; }
 
     const dir = inputDir();
-    const speed = PHYS.SPEED * (p.boostT > 0 ? 1.7 : 1);
+    const speed = PHYS.SPEED * (p.boostT > 0 ? 1.7 : 1) * (p.swimming ? SWIM.SPEED_MULT : 1);
     if (p.loop) {
       updateLoop(dt); // na pista do loop: física paramétrica própria
     } else {
@@ -1194,7 +1610,12 @@ if (typeof document !== "undefined") {
     } else if (inputDown() && p.onGround && Math.abs(p.vx) < 80 && p.dashT <= 0) {
       p.charging = true; p.charge = 0.25; p.vx = 0; p.buffer = 0;
     }
-    if (p.dashT > 0) {
+    if (p.surgeT > 0) {
+      p.charging = false;
+      p.vx = p.face * SWIM.SURGE_SPEED;
+      p.vy = approach(p.vy, 0, 900 * dt);
+      G.particles.push({ x: p.x + p.w / 2, y: p.y + p.h / 2, vx: 0, vy: 0, ttl: 0.24, cor: "#39c2ff", ghost: true, r: p.w * 0.5 });
+    } else if (p.dashT > 0) {
       p.charging = false;
       p.dashT -= dt;
       p.vx = p.face * PHYS.DASH_SPEED;
@@ -1231,13 +1652,23 @@ if (typeof document !== "undefined") {
         p.trailT = 0.045;
         G.particles.push({ x: p.x + p.w / 2 - p.face * 14, y: p.y + p.h - 6, vx: -p.vx * 0.25, vy: -30 - Math.random() * 40, ttl: 0.35, cor: p.form === "fogo" ? "#ff8a3d" : "#ffd54d", kind: "spark" });
       }
-      p.vy += PHYS.GRAV * (p.vy > 0 ? PHYS.FALL_MULT : 1) * dt;
-      if (p.vy > PHYS.MAX_FALL) p.vy = PHYS.MAX_FALL;
+      if (p.swimming) {
+        p.vy += PHYS.GRAV * SWIM.GRAV_MULT * dt;
+        if (p.vy > SWIM.MAX_SINK) p.vy = SWIM.MAX_SINK;
+      } else {
+        p.vy += PHYS.GRAV * (p.vy > 0 ? PHYS.FALL_MULT : 1) * dt;
+        if (p.vy > PHYS.MAX_FALL) p.vy = PHYS.MAX_FALL;
+      }
     }
     if (p.squash) p.squash *= Math.pow(0.0001, dt); // decai depressa para 0
     if (Math.abs(p.squash || 0) < 0.01) p.squash = 0;
 
-    if (!p.charging && p.buffer > 0 && (p.onGround || p.coyote > 0)) {
+    if (p.swimming && p.buffer > 0) { // braçada: toque pulo para subir; junto à superfície, salta para fora
+      const z = p.swimZone;
+      p.vy = p.y + p.h < z.y + 46 ? -SWIM.LEAP : -SWIM.STROKE;
+      p.buffer = 0; p.squash = -0.1; sfx.jump();
+      burst(p.x + p.w / 2, Math.min(p.y + p.h, z.y + 8), "#bfe8ff", 5);
+    } else if (!p.charging && p.buffer > 0 && (p.onGround || p.coyote > 0)) {
       p.vy = -PHYS.JUMP - (p.onRamp ? launchBoost(p.vx, p.onRamp) : 0); // rampa a subir lança
       p.onGround = false; p.coyote = 0; p.buffer = 0; p.squash = -0.14; sfx.jump();
       dust(p.x + p.w / 2, p.y + p.h, 4);
@@ -1344,12 +1775,31 @@ if (typeof document !== "undefined") {
     for (const e of L.inimigos) {
       if (e.dying > 0) e.dying -= dt; // animação de «pisado» (só visual)
       if (e.dead) continue;
+      if (e.tipo === "peixe") { // salta em arco da água; submerso é seguro
+        e.t = (e.t + dt) % SERP.FISH_CYCLE;
+        const airT = SERP.FISH_CYCLE - SERP.FISH_SAFE;
+        if (e.t < SERP.FISH_SAFE) { e.submerged = true; e.py = e.y + 26; }
+        else {
+          const u = (e.t - SERP.FISH_SAFE) / airT;
+          e.submerged = false;
+          e.py = e.y - Math.sin(u * Math.PI) * SERP.FISH_LEAP_H;
+          if ((u < 0.06 || u > 0.94) && Math.random() < 0.6) burst(e.x + e.w / 2, e.y + 6, "#bfe8ff", 3);
+        }
+        if (!e.submerged && overlap(p, { x: e.x, y: e.py, w: e.w, h: e.h })) {
+          const stomp = p.vy > 60 && (p.y + p.h) - e.py < 20;
+          if (stomp || p.dashT > 0 || p.surgeT > 0 || p.form === "fogo" || p.form === "grande") {
+            e.dead = true; e.dying = 0.45; sfx.stomp(); burst(e.x + e.w / 2, e.py + 10, "#ffd54d", 6, "star");
+            if (stomp) p.vy = -560;
+          } else hurt(e.x + e.w / 2);
+        }
+        continue;
+      }
       e.x += e.dir * 70 * dt;
       if (e.x > e.x0 + e.alcance) e.dir = -1;
       if (e.x < e.x0 - e.alcance) e.dir = 1;
       if (overlap(p, e)) {
         const stomp = p.vy > 60 && (p.y + p.h) - e.y < 20;
-        if (stomp || p.dashT > 0 || p.form === "fogo" || p.form === "grande") {
+        if (stomp || p.dashT > 0 || p.surgeT > 0 || p.form === "fogo" || p.form === "grande") {
           e.dead = true; e.dying = 0.45; sfx.stomp(); burst(e.x + 15, e.y + 10, "#ffd54d", 6, "star");
           if (stomp) p.vy = -560;
         } else hurt(e.x + e.w / 2);
@@ -1361,7 +1811,7 @@ if (typeof document !== "undefined") {
     }
     // correntes de água: empurram de leve; a forma de água ignora
     for (const c of L.correntes) {
-      if (p.form !== "agua" && overlap(p, c)) {
+      if (p.form !== "agua" && p.surgeT <= 0 && overlap(p, c)) {
         p.x += c.forca * dt;
         if (p.x < 0) p.x = 0;
         if (p.x > L.largura - p.w) p.x = L.largura - p.w;
@@ -1381,9 +1831,10 @@ if (typeof document !== "undefined") {
     }
     // chefe final (se a fase tiver)
     updateBoss(dt);
-    // bandeira final (na arena, só depois de o golem cair)
+    updateSerpent(dt);
+    // bandeira final (nas arenas, só depois de o chefe cair)
     if (Math.abs(p.x + p.w / 2 - L.bandeira.x) < 30 && Math.abs(p.y + p.h - L.bandeira.y) < 170) {
-      if (!L.boss || (G.boss && G.boss.dead)) { finishLevel(); return; }
+      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead))) { finishLevel(); return; }
     }
     // caiu
     if (p.y > PHYS.WORLD_H) respawn(true);
@@ -1623,6 +2074,113 @@ if (typeof document !== "undefined") {
     }
   }
 
+  // ---------- chefe da Fase 2: Serpente do Rio ----------
+  function makeSerpent() {
+    return {
+      hp: SERP.HP, state: "submersa", t: 1.4, x: SERP.POINTS[1], headY: SERP.LOW_Y + 120,
+      jets: [], jetsLeft: 0, jetT: 0, invulnT: 0, flashT: 0, bob: 0,
+      msgKey: "serpentHint", msgT: 3.4, barW: 1, dead: false, stompedOnce: false,
+    };
+  }
+  function serpentHeadBox(s) { return { x: s.x - SERP.HEAD_W / 2, y: s.headY, w: SERP.HEAD_W, h: SERP.HEAD_H }; }
+  function serpentNextPoint(s) {
+    const pcx = G.player.x + G.player.w / 2;
+    let best = SERP.POINTS[0], bd = 1e9;
+    for (const px of SERP.POINTS) {
+      const d = Math.abs(px - pcx) + (px === s.x ? 420 : 0) + Math.random() * 140; // varia os 3 pontos
+      if (d < bd) { bd = d; best = px; }
+    }
+    return best;
+  }
+  function serpentSpit() {
+    const s = G.serpent, p = G.player;
+    const mx = s.x, my = s.headY + 28;
+    const v = jetVelocity(mx, my, p.x + p.w / 2, p.y + p.h / 2);
+    s.jets.push({ x: mx, y: my, vx: v.vx, vy: v.vy });
+    sfx.spit(); burst(mx, my, "#7cc4ff", 5);
+  }
+  function serpentStomp() {
+    const s = G.serpent, p = G.player;
+    s.hp--; s.stompedOnce = true; s.flashT = 0.35;
+    p.vy = -SERP.BOUNCE; p.onGround = false; p.standing = null;
+    sfx.bossHit(); burst(s.x, s.headY + 4, "#ffd54d", 14, "star");
+    G.shake = 0.22; G.shakeMag = 5;
+    if (s.hp <= 0) {
+      s.dead = true; s.state = "morto"; s.t = 1.6; s.jets = [];
+      s.msgKey = "serpentDown"; s.msgT = 2.4;
+      sfx.bossDie();
+      burst(s.x, s.headY + 24, "#39c2ff", 26); burst(s.x, s.headY + 24, "#2e8b57", 18);
+      G.shake = 0.5; G.shakeMag = 8;
+    } else {
+      s.state = "submerge"; s.t = 0.3; s.invulnT = SERP.INVULN_AFTER + 0.3;
+      s.msgKey = s.hp === 3 ? "serpentThree" : s.hp === 2 ? "serpentTwo" : "serpentOne";
+      s.msgT = 2.2;
+    }
+  }
+  function updateSerpent(dt) {
+    const s = G.serpent, p = G.player;
+    if (!s) return;
+    const phase = Math.min(SERP.HP - 1, SERP.HP - s.hp); // 0..3 (HP 1 = fase mais rápida)
+    if (s.invulnT > 0) s.invulnT -= dt;
+    if (s.flashT > 0) s.flashT -= dt;
+    if (s.msgT > 0) s.msgT -= dt;
+    s.bob += dt;
+    s.barW += ((s.hp / SERP.HP) - s.barW) * Math.min(1, dt * 6);
+    if (s.state === "morto") {
+      s.t -= dt; s.headY += 55 * dt;
+      if (Math.random() < 0.3) burst(s.x + (Math.random() - 0.5) * 60, s.headY + 20, "#7cc4ff", 3);
+      if (s.t <= 0) finishLevel();
+      return;
+    }
+    if (s.state === "submersa") {
+      s.headY = SERP.LOW_Y + 120;
+      s.t -= dt;
+      if (Math.random() < 0.3) burst(s.x + (Math.random() - 0.5) * 44, 502, "#bfe8ff", 2); // bolhas de aviso
+      if (s.t <= 0) { s.state = "emerge"; s.t = SERP.RISE_TIME; s.jetsLeft = SERP.JETS[phase]; s.jetT = 0.3; sfx.spit(); }
+    } else if (s.state === "emerge") {
+      s.t -= dt;
+      const u = 1 - Math.max(0, s.t) / SERP.RISE_TIME;
+      s.headY = (SERP.LOW_Y + 120) + (SERP.HIGH_Y - (SERP.LOW_Y + 120)) * u;
+      if (s.t <= 0) { s.state = "cospe"; s.t = SERP.JETS[phase] * SERP.JET_GAP[phase] + 0.35; }
+    } else if (s.state === "cospe") {
+      s.headY = SERP.HIGH_Y + Math.sin(s.bob * 4) * 4;
+      s.jetT -= dt;
+      if (s.jetsLeft > 0 && s.jetT <= 0) { serpentSpit(); s.jetsLeft--; s.jetT = SERP.JET_GAP[phase]; }
+      s.t -= dt;
+      if (s.t <= 0) { s.state = "baixa"; s.t = SERP.LOW_TIME; }
+    } else if (s.state === "baixa") {
+      s.t -= dt;
+      const u = Math.min(1, (SERP.LOW_TIME - s.t) / 0.25);
+      s.headY = SERP.HIGH_Y + (SERP.LOW_Y - SERP.HIGH_Y) * u + Math.sin(s.bob * 5) * 3;
+      if (s.t <= 0) { s.state = "submerge"; s.t = 0.35; }
+    } else if (s.state === "submerge") {
+      s.t -= dt; s.headY += 280 * dt;
+      if (s.t <= 0) { s.state = "submersa"; s.t = SERP.SUBMERGE[phase]; s.x = serpentNextPoint(s); }
+    }
+    // jatos de água (a Gota protege)
+    s.jets = s.jets.filter((j) => {
+      j.vy += SERP.JET_GRAV * dt; j.x += j.vx * dt; j.y += j.vy * dt;
+      if (j.y > PHYS.WORLD_H || j.x < -20 || j.x > G.level.largura + 20) return false;
+      if (Math.abs(p.x + p.w / 2 - j.x) < p.w / 2 + SERP.JET_R && Math.abs(p.y + p.h / 2 - j.y) < p.h / 2 + SERP.JET_R) {
+        if (p.form === "agua") { burst(j.x, j.y, "#7cc4ff", 8); sfx.pack(); }
+        else hurt(j.x);
+        return false;
+      }
+      return true;
+    });
+    // cabeça: pisar quando emerge; tocar de lado magoa
+    if (s.state === "emerge" || s.state === "cospe" || s.state === "baixa") {
+      const hb = serpentHeadBox(s);
+      if (overlap(p, hb)) {
+        const headHit = p.vy > 40 && (p.y + p.h) - hb.y < 30;
+        if (headHit) {
+          if (s.invulnT <= 0) serpentStomp();
+          else { p.vy = -380; p.onGround = false; }
+        } else hurt(s.x);
+      }
+    }
+  }
+
   function interactBarrier(s) {
     const p = G.player;
     if (s.type === "cortina") return p.form === "fogo"; // forma de fogo atravessa as chamas
@@ -1649,6 +2207,11 @@ if (typeof document !== "undefined") {
     noite:     { sky: ["#0b1430", "#27407a"], far: "#22355e", mid: "#16264a", plat: "#4a5a70", platDark: "#35455a", platTop: "#a9c4e4", platTopDark: "#7d9cc4", sun: "#f4f7ff", glow: "rgba(190,215,255,.45)" },
     golem:     { sky: ["#241a33", "#7a2e3a"], far: "#46304e", mid: "#2e1f38", plat: "#5a4a52", platDark: "#40353d", platTop: "#9a8a7a", platTopDark: "#77675a", sun: "#ff9a5c", glow: "rgba(255,130,70,.5)" },
     colinas:   { sky: ["#4db2f0", "#dff7ff"], far: "#9ad98f", mid: "#5cb85c", plat: "#a06a3b", platDark: "#7d4f27", platTop: "#4ecb4e", platTopDark: "#37a53b", sun: "#fff3b0", glow: "rgba(255,240,170,.55)" },
+    riofundo:  { sky: ["#2e7fb8", "#bfe8d8"], far: "#3f8f6a", mid: "#2c6e4e", plat: "#6e4a2b", platDark: "#4e341e", platTop: "#3f9e5f", platTopDark: "#2e7d47", sun: "#e8fff0", glow: "rgba(170,240,210,.5)" },
+    cascata:   { sky: ["#7ec8f0", "#eafcff"], far: "#8fd0e8", mid: "#5aa8c4", plat: "#5a6a72", platDark: "#3f4c54", platTop: "#7fd8c8", platTopDark: "#57b8a4", sun: "#ffffff", glow: "rgba(200,245,255,.55)" },
+    lagoa:     { sky: ["#9db8c8", "#e8f0e8"], far: "#a8c0b0", mid: "#7a9e8a", plat: "#6e5a3b", platDark: "#4e3f28", platTop: "#6a9e7a", platTopDark: "#4f7d5c", sun: "#f0f4e8", glow: "rgba(220,240,225,.45)" },
+    foz:       { sky: ["#ffd9a0", "#fff6d8"], far: "#a8d89a", mid: "#6cb86a", plat: "#8a6a3b", platDark: "#63491f", platTop: "#57b34c", platTopDark: "#3f8f38", sun: "#fff3b0", glow: "rgba(255,230,160,.6)" },
+    serpente:  { sky: ["#1a3a4a", "#3a7a8a"], far: "#2c5a5e", mid: "#1f4448", plat: "#4a5a52", platDark: "#33423a", platTop: "#5aa87a", platTopDark: "#3f8a5c", sun: "#c8f0e8", glow: "rgba(140,230,210,.45)" },
   };
 
   // caches de desenho: tudo o que é estático é pré-renderizado uma vez
@@ -1770,6 +2333,52 @@ if (typeof document !== "undefined") {
           g.fillStyle = th.far;
         }
         g.fillRect(0, VH - 26, 512, 26);
+      } else if (tema === "riofundo") { // margens fundas com salgueiros
+        for (const [cx, r, by] of [[70, 150, 500], [270, 190, 520], [470, 140, 495], [-80, 140, 495], [590, 150, 500]]) {
+          g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
+        }
+        g.strokeStyle = "rgba(30,90,60,.8)"; g.lineWidth = 3; g.lineCap = "round";
+        for (let i = 0; i < 6; i++) {
+          const x = 40 + i * 84 + rnd(i * 7) * 20, y = 360 + rnd(i * 3) * 40;
+          g.beginPath(); g.moveTo(x, y + 70); g.quadraticCurveTo(x + 4, y + 30, x, y); g.stroke();
+          for (let k = -2; k <= 2; k++) { g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + k * 14, y + 26, x + k * 18, y + 52); g.stroke(); }
+        }
+      } else if (tema === "cascata") { // penhasco com cascatas largas
+        g.beginPath(); g.moveTo(0, VH);
+        for (let x = 0; x <= 512; x += 64) g.lineTo(x, 300 - rnd(x + 9) * 90);
+        g.lineTo(512, VH); g.closePath(); g.fill();
+        for (const wx of [90, 250, 410]) {
+          const grd = g.createLinearGradient(0, 280, 0, VH);
+          grd.addColorStop(0, "rgba(230,250,255,.95)"); grd.addColorStop(1, "rgba(140,215,250,.8)");
+          g.fillStyle = grd;
+          g.beginPath(); g.moveTo(wx, 292); g.lineTo(wx + 30, 292); g.lineTo(wx + 38, VH); g.lineTo(wx - 8, VH); g.closePath(); g.fill();
+          g.fillStyle = "rgba(255,255,255,.9)";
+          g.beginPath(); g.ellipse(wx + 15, VH - 8, 34, 8, 0, 0, 7); g.fill();
+          g.fillStyle = th.far;
+        }
+      } else if (tema === "lagoa") { // colinas com véus de névoa
+        for (const [cx, r, by] of [[70, 150, 500], [270, 190, 520], [470, 140, 495], [-80, 140, 495], [590, 150, 500]]) {
+          g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
+        }
+        g.fillStyle = "rgba(240,248,245,.55)";
+        for (let i = 0; i < 5; i++) { g.beginPath(); g.ellipse(60 + i * 110, 380 + rnd(i * 5) * 70, 90, 13, 0, 0, 7); g.fill(); }
+      } else if (tema === "foz") { // colinas com raios de luz
+        for (const [cx, r, by] of [[70, 150, 500], [270, 190, 520], [470, 140, 495], [-80, 140, 495], [590, 150, 500]]) {
+          g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
+        }
+        g.fillStyle = "rgba(255,240,180,.28)";
+        for (let i = 0; i < 4; i++) {
+          const x = 60 + i * 130;
+          g.beginPath(); g.moveTo(x, 60); g.lineTo(x + 26, 60); g.lineTo(x + 70, VH); g.lineTo(x + 6, VH); g.closePath(); g.fill();
+        }
+      } else if (tema === "serpente") { // margens rochosas escuras
+        for (let i = 0; i < 6; i++) {
+          const x = 10 + i * 86 + rnd(i * 7) * 16, h = 90 + rnd(i * 4) * 110, w = 26 + rnd(i) * 18;
+          g.beginPath(); g.moveTo(x - w, VH); g.lineTo(x, VH - h); g.lineTo(x + w, VH); g.closePath(); g.fill();
+        }
+        g.fillRect(0, VH - 30, 512, 30);
+        g.fillStyle = "rgba(140,230,210,.35)";
+        for (let i = 0; i < 14; i++) { g.beginPath(); g.arc(rnd(i * 19) * 512, VH - 50 - rnd(i * 7) * 60, 2, 0, 7); g.fill(); }
       } else { // colinas verdes (ponte)
         for (const [cx, r, by] of [[70, 150, 500], [270, 190, 520], [470, 140, 495], [-80, 140, 495], [590, 150, 500]]) {
           g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
@@ -1855,6 +2464,40 @@ if (typeof document !== "undefined") {
           g.beginPath(); g.moveTo(x - w, VH); g.lineTo(x, VH - h); g.lineTo(x + w, VH); g.closePath(); g.fill();
         }
         g.fillRect(0, VH - 26, 384, 26);
+      } else if (tema === "riofundo" || tema === "lagoa") { // juncos e nenúfares da margem
+        g.fillRect(0, VH - 26, 384, 26);
+        g.strokeStyle = th.mid; g.lineWidth = 3.4; g.lineCap = "round";
+        for (let i = 0; i < 9; i++) {
+          const x = 20 + i * 44 + rnd(i * 7) * 14, h = 44 + rnd(i * 3) * 30;
+          for (let k = -1; k <= 1; k++) { g.beginPath(); g.moveTo(x + k * 6, VH - 20); g.quadraticCurveTo(x + k * 10, VH - 20 - h * 0.6, x + k * 14, VH - 20 - h); g.stroke(); }
+          g.fillStyle = "#8a5a2b"; g.fillRect(x - 2.4, VH - 24 - h, 4.8, 12); g.fillStyle = th.mid;
+        }
+        g.fillStyle = "rgba(90,180,120,.85)";
+        for (let i = 0; i < 5; i++) { g.beginPath(); g.ellipse(40 + i * 78 + rnd(i * 11) * 20, VH - 12, 15, 4.4, 0, 0, 7); g.fill(); }
+        if (tema === "lagoa") { g.fillStyle = "rgba(240,248,245,.4)"; for (let i = 0; i < 3; i++) { g.beginPath(); g.ellipse(70 + i * 130, VH - 90 - i * 24, 100, 11, 0, 0, 7); g.fill(); } }
+      } else if (tema === "cascata") { // rochas com espuma
+        for (let i = 0; i < 6; i++) {
+          const x = 16 + i * 64 + rnd(i * 11) * 14, h = 36 + rnd(i * 5) * 52, w = 15 + rnd(i) * 11;
+          g.beginPath(); g.moveTo(x - w, VH); g.lineTo(x, VH - h); g.lineTo(x + w, VH); g.closePath(); g.fill();
+          g.fillStyle = "rgba(255,255,255,.85)";
+          g.beginPath(); g.ellipse(x, VH - 6, w * 0.9, 5, 0, 0, 7); g.fill();
+          g.fillStyle = th.mid;
+        }
+        g.fillRect(0, VH - 16, 384, 16);
+      } else if (tema === "foz") { // margem luminosa com flores
+        for (const [cx, r, by] of [[60, 96, 528], [210, 120, 540], [350, 92, 524], [-40, 92, 524], [460, 96, 528]]) {
+          g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
+        }
+        const cores = ["#ff8fb2", "#ffd54d", "#ffffff", "#7cc4ff"];
+        for (let i = 0; i < 24; i++) { g.fillStyle = cores[i % 4]; g.beginPath(); g.arc(rnd(i * 29) * 384, VH - 16 - rnd(i * 7) * 30, 2.8, 0, 7); g.fill(); }
+        g.fillStyle = "rgba(255,240,180,.35)";
+        for (let i = 0; i < 10; i++) { g.beginPath(); g.arc(rnd(i * 13) * 384, VH - 60 - rnd(i * 5) * 70, 2.4, 0, 7); g.fill(); }
+      } else if (tema === "serpente") { // rochas da arena
+        for (let i = 0; i < 5; i++) {
+          const x = 22 + i * 80 + rnd(i * 9) * 14, h = 40 + rnd(i * 5) * 60, w = 17 + rnd(i) * 10;
+          g.beginPath(); g.moveTo(x - w, VH); g.lineTo(x, VH - h); g.lineTo(x + w, VH); g.closePath(); g.fill();
+        }
+        g.fillRect(0, VH - 20, 384, 20);
       } else { // colinas próximas com árvores
         for (const [cx, r, by] of [[60, 96, 528], [210, 120, 540], [350, 92, 524], [-40, 92, 524], [460, 96, 528]]) {
           g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
@@ -2163,6 +2806,26 @@ if (typeof document !== "undefined") {
         ctx.fillText(dirS > 0 ? "»" : "«", x, c.y + c.h / 2 + 7);
       }
     }
+    // zonas de nado: água profunda translúcida com superfície ondulante
+    for (const z of L.nados) {
+      if (!vis(z.x, z.w)) continue;
+      const grd = ctx.createLinearGradient(0, z.y, 0, z.y + z.h);
+      grd.addColorStop(0, "rgba(90,190,245,.55)"); grd.addColorStop(1, "rgba(25,100,180,.72)");
+      ctx.fillStyle = grd;
+      ctx.beginPath(); ctx.moveTo(z.x, z.y + 6);
+      for (let x = z.x; x <= z.x + z.w; x += 20) ctx.lineTo(x, z.y + 6 + Math.sin(t * 2.4 + x * 0.07) * 3.4);
+      ctx.lineTo(z.x + z.w, z.y + z.h); ctx.lineTo(z.x, z.y + z.h); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,.75)"; ctx.lineWidth = 2.4; ctx.lineCap = "round";
+      ctx.beginPath();
+      for (let x = z.x; x <= z.x + z.w; x += 20) { const y = z.y + 6 + Math.sin(t * 2.4 + x * 0.07) * 3.4; x === z.x ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+      ctx.stroke();
+      ctx.fillStyle = "rgba(255,255,255,.5)"; // bolhas a subir
+      for (let i = 0; i < Math.floor(z.w / 90); i++) {
+        const bx = z.x + 30 + i * 90 + Math.sin(t * 1.8 + i * 7) * 8;
+        const by = z.y + 20 + mod(rnd(i * 7 + z.x) * 90 + t * 16, Math.max(30, z.h - 30));
+        ctx.beginPath(); ctx.arc(bx, by, 2.6, 0, 7); ctx.fill();
+      }
+    }
     // plataformas
     for (const s of solids()) { if (vis(s.x, s.w)) drawPlat(s, th, t, L.tema); }
     // rampas e loops (peças de pista do pacote velocidade)
@@ -2299,6 +2962,44 @@ if (typeof document !== "undefined") {
     for (const e of L.inimigos) {
       if (!vis(e.x - 6, e.w + 12)) continue;
       if (e.dead && !(e.dying > 0)) continue;
+      if (e.tipo === "peixe") { // peixe saltador (submerso: só a barbatana)
+        const dyingF = e.dying > 0;
+        if (e.submerged && !dyingF) {
+          ctx.fillStyle = "rgba(46,139,87,.9)";
+          ctx.beginPath(); ctx.moveTo(e.x + 12, e.y + 8); ctx.lineTo(e.x + 18, e.y - 3 + Math.sin(t * 5 + e.x) * 1.6); ctx.lineTo(e.x + 24, e.y + 8); ctx.closePath(); ctx.fill();
+          ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.ellipse(e.x + 18, e.y + 9, 13 + Math.sin(t * 3 + e.x) * 2.4, 3.4, 0, 0, 7); ctx.stroke();
+          continue;
+        }
+        const fy = dyingF ? e.y - SERP.FISH_LEAP_H * 0.4 : e.py;
+        const fx = e.x + e.w / 2, fcy = fy + e.h / 2;
+        const airU = dyingF ? 0.5 : Math.min(1, Math.max(0, (e.t - SERP.FISH_SAFE) / (SERP.FISH_CYCLE - SERP.FISH_SAFE)));
+        const tilt = (airU - 0.5) * 1.5;
+        ctx.save();
+        if (dyingF) ctx.globalAlpha = Math.min(1, e.dying * 2.4);
+        ctx.translate(fx, fcy); ctx.rotate(tilt);
+        ctx.fillStyle = "#ff9a3d";
+        ctx.beginPath(); ctx.moveTo(-14, 0); ctx.lineTo(-22, -8); ctx.lineTo(-22, 8); ctx.closePath(); ctx.fill(); // cauda
+        const fg = ctx.createRadialGradient(-4, -5, 3, 0, 0, 20);
+        fg.addColorStop(0, "#ffc46b"); fg.addColorStop(1, "#f06423");
+        ctx.fillStyle = fg;
+        ctx.beginPath(); ctx.ellipse(0, 0, 17, 10.5, 0, 0, 7); ctx.fill(); // corpo
+        ctx.fillStyle = "#2e8b57";
+        ctx.beginPath(); ctx.moveTo(-4, -9); ctx.lineTo(2, -16); ctx.lineTo(8, -9); ctx.closePath(); ctx.fill(); // barbatana
+        ctx.fillStyle = "rgba(255,255,255,.5)";
+        ctx.beginPath(); ctx.ellipse(3, 4, 10, 4.6, 0, 0, 7); ctx.fill(); // barriga
+        if (dyingF) {
+          ctx.strokeStyle = "#4a2408"; ctx.lineWidth = 2; ctx.lineCap = "round";
+          ctx.beginPath(); ctx.moveTo(8, -4); ctx.lineTo(14, 2); ctx.moveTo(14, -4); ctx.lineTo(8, 2); ctx.stroke();
+        } else {
+          ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(11, -2, 4, 0, 7); ctx.fill();
+          ctx.fillStyle = "#2b1b4d"; ctx.beginPath(); ctx.arc(12, -2, 2, 0, 7); ctx.fill();
+          ctx.strokeStyle = "#4a2408"; ctx.lineWidth = 1.8; ctx.lineCap = "round";
+          ctx.beginPath(); ctx.arc(15, 3, 3, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke(); // boquinha
+        }
+        ctx.restore();
+        continue;
+      }
       const dying = e.dying > 0;
       const flat = dying ? Math.max(0.18, e.dying / 0.45) : 1;
       const cxE = e.x + e.w / 2, baseY = e.y + e.h;
@@ -2345,6 +3046,7 @@ if (typeof document !== "undefined") {
     }
     // chefe final (atrás do jogador, para se ver a pisada)
     drawBoss(t);
+    drawSerpent(t);
     // fantasmas do dash (atrás do jogador)
     for (const pt of G.particles) {
       if (!pt.ghost) continue;
@@ -2355,6 +3057,7 @@ if (typeof document !== "undefined") {
     ctx.globalAlpha = 1;
     drawPlayer(t);
     drawBossProjectiles(t); // brasas e ondas por cima, bem visíveis
+    drawSerpentJets(t);
     // partículas (pontos, faíscas e estrelas)
     for (const pt of G.particles) {
       if (pt.ghost) continue;
@@ -2487,9 +3190,89 @@ if (typeof document !== "undefined") {
     }
   }
 
+  function drawSerpent(t) {
+    const s = G.serpent;
+    if (!s) return;
+    const waterY = 505;
+    const headCx = s.x, headCy = s.headY + SERP.HEAD_H / 2;
+    // pescoço ondulante da água até à cabeça
+    if (s.headY < waterY) {
+      ctx.lineCap = "round";
+      for (let i = 0; i < 6; i++) {
+        const u = i / 5;
+        const ny = waterY + (headCy - waterY) * u;
+        const nx = headCx + Math.sin(t * 3 + u * 4.4) * 12 * (1 - u);
+        ctx.fillStyle = i % 2 ? "#2e8b57" : "#35a065";
+        ctx.beginPath(); ctx.arc(nx, ny, 15 - u * 2.4, 0, 7); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,.35)";
+        ctx.beginPath(); ctx.arc(nx - 4, ny - 4, 4.6, 0, 7); ctx.fill();
+      }
+      // espuma na base
+      ctx.fillStyle = "rgba(255,255,255,.75)";
+      ctx.beginPath(); ctx.ellipse(headCx, waterY + 2, 26 + Math.sin(t * 6) * 4, 5.4, 0, 0, 7); ctx.fill();
+    } else if (s.state === "submersa") {
+      // sombra sob a água + ondulação de aviso
+      ctx.fillStyle = "rgba(20,80,110,.4)";
+      ctx.beginPath(); ctx.ellipse(headCx, waterY + 22, 30, 8, 0, 0, 7); ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,.6)"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(headCx, waterY + 4, 16 + Math.sin(t * 4) * 4, 4, 0, 0, 7); ctx.stroke();
+      return;
+    }
+    // cabeça
+    const p = G.player;
+    const face = p && p.x + p.w / 2 < headCx ? -1 : 1;
+    ctx.save();
+    ctx.translate(headCx, headCy);
+    ctx.scale(face, 1);
+    const hg = ctx.createRadialGradient(-8, -12, 6, 0, 0, 38);
+    hg.addColorStop(0, s.flashT > 0 ? "#ffe9a8" : "#57c47e"); hg.addColorStop(1, s.flashT > 0 ? "#ffb03d" : "#1f7a46");
+    ctx.fillStyle = hg;
+    ctx.beginPath(); ctx.ellipse(0, 0, SERP.HEAD_W / 2, SERP.HEAD_H / 2, 0, 0, 7); ctx.fill();
+    ctx.strokeStyle = "rgba(10,60,35,.45)"; ctx.lineWidth = 2; ctx.stroke();
+    // crista
+    ctx.fillStyle = "#39c2ff";
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath(); ctx.moveTo(-14 + i * 11, -SERP.HEAD_H / 2 + 4); ctx.lineTo(-8 + i * 11, -SERP.HEAD_H / 2 - 9); ctx.lineTo(-2 + i * 11, -SERP.HEAD_H / 2 + 4); ctx.fill();
+    }
+    // focinho e boca (abre ao cuspir)
+    const open = s.state === "cospe" ? 7 + Math.sin(t * 14) * 2.4 : 2.4;
+    ctx.fillStyle = "#14532d";
+    ctx.beginPath(); ctx.ellipse(24, 6, 10, open, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.beginPath(); ctx.moveTo(19, 2); ctx.lineTo(22, 2 + open * 0.7); ctx.lineTo(25, 2); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(27, 2); ctx.lineTo(30, 2 + open * 0.7); ctx.lineTo(33, 2); ctx.fill();
+    // olhos
+    if (s.flashT > 0 || s.state === "morto") {
+      ctx.strokeStyle = "#0b2e1a"; ctx.lineWidth = 2.4; ctx.lineCap = "round";
+      for (const ex of [6, 20]) { ctx.beginPath(); ctx.moveTo(ex - 3.4, -10); ctx.lineTo(ex + 3.4, -3.4); ctx.moveTo(ex + 3.4, -10); ctx.lineTo(ex - 3.4, -3.4); ctx.stroke(); }
+    } else {
+      ctx.fillStyle = "#fff";
+      ctx.beginPath(); ctx.arc(8, -7, 5.6, 0, 7); ctx.arc(21, -7, 5.6, 0, 7); ctx.fill();
+      ctx.fillStyle = "#0b2e1a";
+      ctx.beginPath(); ctx.arc(10, -7, 2.6, 0, 7); ctx.arc(23, -7, 2.6, 0, 7); ctx.fill();
+      ctx.strokeStyle = "#0b2e1a"; ctx.lineWidth = 2.2; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(3, -14); ctx.lineTo(12, -11.4); ctx.moveTo(17, -11.4); ctx.lineTo(26, -14); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function drawSerpentJets(t) {
+    const s = G.serpent;
+    if (!s) return;
+    for (const j of s.jets) {
+      drawGlow(j.x, j.y, 20, "rgba(90,180,255,.5)", 0.8);
+      ctx.fillStyle = "#39c2ff";
+      ctx.beginPath(); ctx.arc(j.x, j.y, SERP.JET_R, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.85)";
+      ctx.beginPath(); ctx.arc(j.x - 3, j.y - 3, 3.4, 0, 7); ctx.fill();
+      ctx.strokeStyle = "rgba(124,196,255,.7)"; ctx.lineWidth = 3; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(j.x, j.y); ctx.lineTo(j.x - j.vx * 0.045, j.y - j.vy * 0.045); ctx.stroke();
+    }
+  }
+
   function drawBossBar() {
     const b = G.boss;
-    if (!b || G.screen !== "game") return;
+    if (!b) { drawSerpentBar(); return; }
+    if (G.screen !== "game") return;
     const w = 430, x = (VW - w) / 2, y = 12;
     ctx.fillStyle = "rgba(20,12,24,.55)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
     ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
@@ -2503,6 +3286,30 @@ if (typeof document !== "undefined") {
     for (let i = 1; i < 3; i++) { ctx.beginPath(); ctx.moveTo(x + (w / 3) * i, y + 19); ctx.lineTo(x + (w / 3) * i, y + 32); ctx.stroke(); }
     // dica inicial / mensagens da luta
     const msg = b.msgT > 0 ? T(b.msgKey) : (!b.stompedOnce && !b.dead ? T("bossHint") : "");
+    if (msg) {
+      ctx.font = "bold 15px system-ui";
+      const mw = ctx.measureText(msg).width + 28;
+      ctx.fillStyle = "rgba(255,243,214,.94)"; roundRect((VW - mw) / 2, y + 48, mw, 30, 9); ctx.fill();
+      ctx.strokeStyle = "#c9a35f"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = "#5a3a12"; ctx.fillText(msg, VW / 2, y + 68);
+    }
+  }
+
+  function drawSerpentBar() {
+    const s = G.serpent;
+    if (!s || G.screen !== "game") return;
+    const w = 430, x = (VW - w) / 2, y = 12;
+    ctx.fillStyle = "rgba(10,30,40,.55)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(T("serpentName"), VW / 2, y + 13);
+    ctx.fillStyle = "rgba(255,255,255,.2)"; roundRect(x, y + 19, w, 13, 6); ctx.fill();
+    const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+    grad.addColorStop(0, "#57c47e"); grad.addColorStop(1, "#39c2ff");
+    ctx.fillStyle = grad;
+    if (s.barW > 0.01) { roundRect(x, y + 19, Math.max(12, w * s.barW), 13, 6); ctx.fill(); }
+    ctx.strokeStyle = "rgba(10,30,40,.6)"; ctx.lineWidth = 1.6;
+    for (let i = 1; i < 4; i++) { ctx.beginPath(); ctx.moveTo(x + (w / 4) * i, y + 19); ctx.lineTo(x + (w / 4) * i, y + 32); ctx.stroke(); }
+    const msg = s.msgT > 0 ? T(s.msgKey) : (!s.stompedOnce && !s.dead ? T("serpentHint") : "");
     if (msg) {
       ctx.font = "bold 15px system-ui";
       const mw = ctx.measureText(msg).width + 28;
@@ -2720,6 +3527,26 @@ if (typeof document !== "undefined") {
       ctx.fillStyle = "rgba(20,20,40,.22)";
       ctx.beginPath(); ctx.ellipse(cx, p.y + p.h + 3, R * 0.85, 4.6, 0, 0, 7); ctx.fill();
     }
+    // aura das Chaves: anel dourado + fragmentos em órbita (evolui com cada chave)
+    const aura = auraParams(keysCount(save));
+    if (aura.ring) {
+      const pulse = 1 + Math.sin(t * 3.2) * 0.06;
+      drawGlow(cx, cy, (R + aura.radius * 2.2) * pulse, "rgba(255,213,77,.35)", aura.alpha * 0.8);
+      ctx.strokeStyle = `rgba(255,213,77,${aura.alpha})`; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.arc(cx, cy, (R + aura.radius) * pulse, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = `rgba(255,240,180,${aura.alpha * 0.55})`; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(cx, cy, (R + aura.radius * 0.55) * pulse, t * 1.7, t * 1.7 + 4.4); ctx.stroke();
+      ctx.fillStyle = "#ffd54d";
+      for (let i = 0; i < aura.fragments; i++) {
+        const a = t * 2.3 + (i * Math.PI * 2) / Math.max(1, aura.fragments);
+        const fr = R + aura.radius + 6;
+        starGlyph(cx + Math.cos(a) * fr, cy + Math.sin(a) * fr * 0.82, 3.6, a); ctx.fill();
+      }
+      if (save.seal) { // halo completo do Selo da 13ª Fita
+        ctx.strokeStyle = "rgba(255,250,210,.95)"; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.ellipse(cx, p.y - 8, R * 0.72, 5, 0, 0, 7); ctx.stroke();
+      }
+    }
     ctx.save();
     if (p.loop) { // no loop roda à volta do centro, cabeça para o centro da pista
       ctx.translate(cx, cy);
@@ -2909,8 +3736,8 @@ if (typeof document !== "undefined") {
     $("#hud-escudo").style.display = G.player.shield ? "" : "none";
   }
 
-  function confetti(n) { // confete DOM no ecrã de fim de fase
-    const box = $("#confete");
+  function confetti(n) { // confete DOM no ecrã visível (fim de fase ou cerimónia)
+    const box = G.screen === "chave" ? $("#confete-chave") : $("#confete");
     if (!box) return;
     box.innerHTML = "";
     const cores = ["#e2543e", "#f5b301", "#3e9be2", "#4caf50", "#9b59d0", "#ff8a3d"];
@@ -2929,50 +3756,115 @@ if (typeof document !== "undefined") {
 
   function showScreen(name) {
     G.screen = name === "game" ? "game" : name;
-    for (const s of ["menu", "fases", "ajuda", "game", "fim", "over"]) {
+    for (const s of ["menu", "fases", "ajuda", "game", "fim", "over", "jornada", "chave"]) {
       const el = $("#tela-" + s);
       if (el) el.style.display = s === name ? "" : "none";
     }
     if (name === "fases") renderFases();
+    if (name === "jornada") renderJornada();
     if (name === "menu") {
       const total = Object.values(save.stars).reduce((a, b) => a + b, 0);
       $("#menu-estrelas").textContent = total ? T("stars", { n: total, max: LEVELS.length * 3 }) : "";
+      const mk = $("#menu-chaves");
+      if (mk) mk.textContent = T("keysCount", { n: keysCount(save) });
     }
   }
 
   function levelUnlocked(i) {
     const L = LEVELS[i];
     if (L.bonus) return save.unlocked > (L.unlockAfter || 1) + 1 || !!save.stars[L.unlockAfter || 1];
-    return i + 1 <= save.unlocked;
+    const pos = chainPos(i);
+    return pos >= 0 && pos + 1 <= save.unlocked;
   }
 
   function renderFases() {
     const el = $("#lista-fases");
+    if (!el) return;
     el.innerHTML = "";
-    const order = [0, 1, 9, 2, 3, 4, 5, 6, 7, 8]; // bónus (9) logo após a Fase 2, no Mundo 1
-    for (const i of order) {
-      const L = LEVELS[i];
-      if (i === 0 || i === 4 || i === 8) { // cabeçalhos dos mundos e do chefe
-        const h = document.createElement("div");
-        h.className = "mundo-titulo" + (i === 8 ? " mundo-chefe" : "");
-        h.textContent = i === 0 ? T("world1") : i === 4 ? T("world2") : T("finalBoss");
-        el.appendChild(h);
+    PHASES.forEach((ph, pi) => {
+      if (!ph.levels.length && !ph.bonus.length) return; // fases futuras vivem no mapa da Jornada
+      const h = document.createElement("div");
+      h.className = "mundo-titulo";
+      h.textContent = T("phaseTitle", { n: pi + 1, name: phaseName(LANG, pi) }) +
+        (pi < 12 ? " · " + T("keyLabel", { n: pi + 1, name: keyName(LANG, pi) }) + (save.keys[pi] ? " ✓" : "") : "");
+      el.appendChild(h);
+      const order = ph.levels.slice();
+      if (ph.bonus.length) order.splice(2, 0, ...ph.bonus); // bónus após o 2.º nível da fase
+      for (const i of order) {
+        const L = LEVELS[i];
+        if (L.boss || L.boss2) {
+          const hb = document.createElement("div");
+          hb.className = "mundo-titulo mundo-chefe";
+          hb.textContent = T("finalBoss");
+          el.appendChild(hb);
+        }
+        const locked = !levelUnlocked(i);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.level = i;
+        btn.className = "fase-btn" + (locked ? " trancada" : "") + ((L.boss || L.boss2) ? " chefe" : "") + (L.bonus ? " bonus" : "");
+        btn.disabled = locked;
+        const st = save.stars[i] || 0;
+        btn.classList.add("tema-" + L.tema);
+        const titulo = L.bonus ? T("bonusTitle", { name: levelName(LANG, i) }) : T("levelTitle", { n: localNumber(i), name: levelName(LANG, i) });
+        const selo = (L.boss || L.boss2) ? `<span class="fase-selo">${T("bossSeal")}</span>` : L.bonus ? `<span class="fase-selo selo-bonus">${T("bonusSeal")}</span>` : "";
+        const direita = locked ? (L.bonus ? T("lockedBonus") : T("lockedPrev")) : "★".repeat(st) + "☆".repeat(3 - st);
+        btn.innerHTML = `<span class="fase-info"><span class="fase-mini" aria-hidden="true"></span><strong>${titulo}</strong>${selo}</span><span class="fase-estrelas">${direita}</span>`;
+        btn.addEventListener("click", () => startLevel(i));
+        el.appendChild(btn);
       }
-      const locked = !levelUnlocked(i);
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.dataset.level = i;
-      btn.className = "fase-btn" + (locked ? " trancada" : "") + (L.boss ? " chefe" : "") + (L.bonus ? " bonus" : "");
-      btn.disabled = locked;
-      const st = save.stars[i] || 0;
-      btn.classList.add("tema-" + L.tema);
-      const titulo = L.bonus ? T("bonusTitle", { name: levelName(LANG, i) }) : T("levelTitle", { n: i + 1, name: levelName(LANG, i) });
-      const selo = L.boss ? `<span class="fase-selo">${T("bossSeal")}</span>` : L.bonus ? `<span class="fase-selo selo-bonus">${T("bonusSeal")}</span>` : "";
-      const direita = locked ? (L.bonus ? T("lockedBonus") : T("lockedPrev")) : "★".repeat(st) + "☆".repeat(3 - st);
-      btn.innerHTML = `<span class="fase-info"><span class="fase-mini" aria-hidden="true"></span><strong>${titulo}</strong>${selo}</span><span class="fase-estrelas">${direita}</span>`;
-      btn.addEventListener("click", () => startLevel(i));
-      el.appendChild(btn);
+    });
+  }
+
+  // ---------- mapa da Jornada ao Pleroma (13 nós + hélice de DNA) ----------
+  function renderJornada() {
+    const box = $("#jornada-nodes");
+    if (!box) return;
+    const kc = keysCount(save);
+    const intro = $("#jornada-intro");
+    if (intro) intro.textContent = T("journeyIntro");
+    const kcEl = $("#jornada-chaves");
+    if (kcEl) kcEl.textContent = T("keysCount", { n: kc });
+    const hel = $("#jornada-helix");
+    if (hel) {
+      let svg = '<svg viewBox="0 0 120 320" width="120" height="320" aria-hidden="true">';
+      for (let i = 0; i < 12; i++) {
+        const y = 302 - i * 24;
+        const lit = save.keys[i];
+        const wob = Math.sin(i * 1.15) * 10;
+        svg += `<line x1="${34 + wob}" y1="${y}" x2="${86 - wob}" y2="${y}" stroke="${lit ? "#ffd54d" : "#39434e"}" stroke-width="${lit ? 4 : 2}" opacity="${lit ? 0.95 : 0.55}"/>`;
+        svg += `<circle cx="${34 + wob}" cy="${y}" r="${lit ? 6 : 4}" fill="${lit ? "#ffd54d" : "#4a5a6a"}"/>`;
+        svg += `<circle cx="${86 - wob}" cy="${y}" r="${lit ? 6 : 4}" fill="${lit ? "#39c2ff" : "#3a4a5a"}"/>`;
+      }
+      svg += `<circle cx="60" cy="12" r="${save.seal ? 8 : 5}" fill="${save.seal ? "#fff7cc" : "#39434e"}"/>`;
+      svg += "</svg>";
+      hel.innerHTML = svg;
     }
+    box.innerHTML = "";
+    PHASES.forEach((ph, pi) => {
+      const done = pi < 12 && save.keys[pi];
+      const hasLevels = ph.levels.length > 0;
+      const unlockedPhase = pi === 0 || (pi <= 12 && save.keys[pi - 1]);
+      const current = hasLevels && unlockedPhase && !done;
+      const stars = ph.levels.concat(ph.bonus).reduce((a, li) => a + (save.stars[li] || 0), 0);
+      const starsMax = (ph.levels.length + ph.bonus.length) * 3;
+      let state;
+      if (ph.celestial) state = save.seal ? T("sealWon") : kc >= 12 ? T("comingSoon") : T("celestialLocked");
+      else if (done) state = T("keyLabel", { n: pi + 1, name: keyName(LANG, pi) }) + " ✓";
+      else if (current) state = T("keyLabel", { n: pi + 1, name: keyName(LANG, pi) });
+      else if (!hasLevels) state = T("comingSoon");
+      else state = T("phaseLocked");
+      const node = document.createElement("button");
+      node.type = "button";
+      node.className = "jornada-node" + (done ? " done" : "") + (current ? " current" : "") + (ph.celestial ? " celestial" : "");
+      node.disabled = !(hasLevels && unlockedPhase);
+      node.innerHTML = `<span class="jn-num">${pi + 1}</span>` +
+        `<span class="jn-main"><strong>${T("phaseTitle", { n: pi + 1, name: phaseName(LANG, pi) })}</strong>` +
+        `<span class="jn-state${done ? " lit" : ""}">${state}</span></span>` +
+        (starsMax ? `<span class="jn-stars">★ ${stars}/${starsMax}</span>` : "");
+      node.addEventListener("click", () => showScreen("fases"));
+      box.appendChild(node);
+    });
   }
 
   function togglePause() {
@@ -2982,15 +3874,27 @@ if (typeof document !== "undefined") {
   }
 
   // botões
-  $("#btn-jogar").addEventListener("click", () => startLevel(Math.min(save.unlocked - 1, 8)));
+  $("#btn-jogar").addEventListener("click", () => {
+    const chain = chainLevels();
+    startLevel(chain[Math.min(save.unlocked - 1, chain.length - 1)]);
+  });
   $("#btn-fases").addEventListener("click", () => showScreen("fases"));
+  $("#btn-jornada").addEventListener("click", () => showScreen("jornada"));
+  $("#btn-chave-jornada").addEventListener("click", () => showScreen("jornada"));
+  $("#btn-chave-continuar").addEventListener("click", () => {
+    const next = nextInChain(G.levelIdx);
+    if (next !== null) startLevel(next); else showScreen("menu");
+  });
   $("#btn-ajuda").addEventListener("click", () => showScreen("ajuda"));
   $("#btn-som").addEventListener("click", () => { save.mute = !save.mute; persist(); $("#btn-som").textContent = save.mute ? "🔇" : "🔊"; });
   $("#btn-som").textContent = save.mute ? "🔇" : "🔊";
   const btnIdioma = $("#btn-idioma");
   if (btnIdioma) btnIdioma.addEventListener("click", () => applyLanguage(LANG === "en" ? "pt" : "en"));
   document.querySelectorAll("[data-voltar]").forEach((b) => b.addEventListener("click", () => showScreen("menu")));
-  $("#btn-proxima").addEventListener("click", () => startLevel(Math.min(G.levelIdx + 1, LEVELS.length - 1)));
+  $("#btn-proxima").addEventListener("click", () => {
+    const next = nextInChain(G.levelIdx);
+    if (next !== null) startLevel(next);
+  });
   $("#btn-repetir").addEventListener("click", () => startLevel(G.levelIdx));
   $("#btn-denovo").addEventListener("click", () => startLevel(G.levelIdx));
   $("#btn-pausa").addEventListener("click", togglePause);

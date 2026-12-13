@@ -4,13 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Corrida de Cartas — platformer with power cards</title>
-<meta name="description" content="Run, jump and use power cards to reach the flag. 9 levels across 2 worlds with Faísca, a bonus level with loops and speed ramps — and the final boss, the Stone Golem: stomp his head 3 times!">
+<meta name="description" content="Journey to the Pleroma: 12 phases, 12 Keys of Return to the One. Run, jump, swim and use power cards with Faísca — Phase 1 with the Stone Golem, Phase 2 Primordial Waters with the River Serpent. Play free in your browser.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Corrida de Cartas — platformer with power cards">
-<meta property="og:description" content="Run, jump and use power cards to reach the flag. 9 levels + a bonus with loops and ramps, and the Stone Golem boss — play free in your browser, no download needed.">
+<meta property="og:description" content="Journey to the Pleroma: earn the 12 Keys of Return to the One. Phase 1: the Stone Golem. Phase 2: Primordial Waters and the River Serpent. Free in your browser, no download.">
 <meta property="og:url" content="https://lucasrodrigues19922-collab.github.io/corrida-de-cartas/">
 <meta name="twitter:card" content="summary">
-<link rel="stylesheet" href="plataforma.css?v=12">
+<link rel="stylesheet" href="plataforma.css?v=13">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='19' r='10' fill='%23f57c00'/%3E%3Cpath d='M16 2c2 4 5 5 5 9a5 5 0 1 1-10 0c0-4 3-5 5-9z' fill='%23e2543e'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -69,10 +69,12 @@
     <div class="cartao">
       <p data-i18n-html="intro">You are <strong>Faísca</strong>, a speedy little flame creature. Race through the levels, collect rings, stomp enemies and use <strong>power cards</strong> to get past obstacles. Reach the <strong>flag</strong> at the end of each level!</p>
       <p id="menu-estrelas" class="estrelas"></p>
+      <p id="menu-chaves" class="estrelas chaves-linha"></p>
     </div>
     <nav class="menu">
       <button id="btn-jogar" class="btn btn-grande" type="button" data-i18n="play">▶ Play</button>
       <button id="btn-fases" class="btn" type="button"><svg class="btn-icone-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V4" stroke="#6b4a26" stroke-width="2.6" stroke-linecap="round"/><path d="M4 4h13l-3.2 4L17 12H4z" fill="#e2543e"/><circle cx="4" cy="3.4" r="1.9" fill="#ffd54d"/><path d="M2 21h20" stroke="#3f9e4d" stroke-width="2.6" stroke-linecap="round"/></svg><span data-i18n="levels">Levels</span></button>
+      <button id="btn-jornada" class="btn" type="button" data-i18n="journey">✦ Journey to the Pleroma</button>
       <button id="btn-ajuda" class="btn" type="button" data-i18n="howto">📖 How to Play</button>
     </nav>
     <p class="classica"><a href="cartas.html" data-i18n="classicLink">Classic card version</a><span data-i18n="classicText"> — the original 1v1 card game</span></p>
@@ -105,7 +107,9 @@
         <div class="ajuda-carta" style="--cor:#4caf50"><svg viewBox="0 0 24 24"><path d="M12 22V11M12 11C12 7 9 4 5 4c0 4 3 7 7 7zm0 0c0-4 3-7 7-7 0 4-3 7-7 7z" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round"/></svg><b data-card-name="broto">Sprout</b><small data-card-desc="broto">Creates a platform under you</small></div>
         <div class="ajuda-carta" style="--cor:#9b59d0"><svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8z" fill="currentColor"/></svg><b data-card-name="evolucao">Evolution</b><small data-card-desc="evolucao">Grow and break cracked blocks</small></div>
         <div class="ajuda-carta" style="--cor:#e2c53a"><svg viewBox="0 0 24 24"><path d="M5 22V3m0 1h12l-3 4 3 4H5" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><b data-card-name="bandeira">High Flag</b><small data-card-desc="bandeira">Shield: ignores the next hit</small></div>
+        <div class="ajuda-carta" style="--cor:#39c2ff"><svg viewBox="0 0 24 24"><path d="M2 9c2.5-2 5-2 7.5 0s5 2 7.5 0 3.5-1.6 5-.8M2 15c2.5-2 5-2 7.5 0s5 2 7.5 0 3.5-1.6 5-.8" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg><b data-card-name="correnteza">Surge</b><small data-card-desc="correnteza">Water boost: crosses currents</small></div>
       </div>
+      <p data-i18n-html="help8"><strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.</p>
     </div>
     <button class="btn" type="button" data-voltar data-i18n="back">← Back</button>
   </section>
@@ -142,13 +146,57 @@
 
   <!-- FIM DE FASE -->
   <section id="tela-fim" class="tela" style="display:none">
-    <div id="confete" aria-hidden="true"></div>
+    <div id="confete" class="confete-box" aria-hidden="true"></div>
     <h2 id="fim-titulo">Level complete!</h2>
     <p id="fim-estrelas" class="estrelas-grandes">★★★</p>
     <p id="fim-detalhe"></p>
     <nav class="menu">
       <button id="btn-proxima" class="btn btn-grande" type="button" data-i18n="next">Next level →</button>
       <button id="btn-repetir" class="btn" type="button" data-i18n="repeat">↻ Replay level</button>
+      <button class="btn" type="button" data-voltar data-i18n="menu">Menu</button>
+    </nav>
+  </section>
+
+  <!-- JORNADA AO PLEROMA -->
+  <section id="tela-jornada" class="tela" style="display:none">
+    <h2 data-i18n="journeyTitle">Journey to the Pleroma</h2>
+    <p id="jornada-intro" class="jornada-intro"></p>
+    <p id="jornada-chaves" class="estrelas chaves-linha"></p>
+    <div class="jornada-layout">
+      <div id="jornada-helix" class="jornada-helix" aria-hidden="true"></div>
+      <div id="jornada-nodes" class="jornada-nodes"></div>
+    </div>
+    <button class="btn" type="button" data-voltar data-i18n="back">← Back</button>
+  </section>
+
+  <!-- CERIMÓNIA DA CHAVE -->
+  <section id="tela-chave" class="tela tela-chave" style="display:none">
+    <div id="confete-chave" class="confete-box" aria-hidden="true"></div>
+    <div class="chave-brilho" aria-hidden="true">
+      <svg viewBox="0 0 120 120" width="150" height="150" role="img" aria-label="Key of Return to the One">
+        <defs>
+          <radialGradient id="chave-ouro" cx="38%" cy="30%" r="80%">
+            <stop offset="0%" stop-color="#fff7cc"/><stop offset="55%" stop-color="#ffd54d"/><stop offset="100%" stop-color="#d9a400"/>
+          </radialGradient>
+        </defs>
+        <circle cx="60" cy="60" r="54" fill="rgba(255,213,77,.16)"/>
+        <circle cx="60" cy="60" r="42" fill="none" stroke="rgba(255,213,77,.5)" stroke-width="2"/>
+        <g class="chave-svg">
+          <circle cx="42" cy="60" r="17" fill="none" stroke="url(#chave-ouro)" stroke-width="8"/>
+          <rect x="56" y="55.5" width="38" height="9" rx="4" fill="url(#chave-ouro)"/>
+          <rect x="80" y="64" width="8" height="15" rx="3" fill="url(#chave-ouro)"/>
+          <rect x="93" y="64" width="7" height="11" rx="3" fill="url(#chave-ouro)"/>
+          <circle cx="42" cy="60" r="5" fill="#fff7cc"/>
+        </g>
+      </svg>
+    </div>
+    <h2 id="chave-titulo">You earned a Key!</h2>
+    <p id="chave-sub" class="chave-sub"></p>
+    <p id="chave-estrelas" class="estrelas-grandes">★★★</p>
+    <p id="chave-detalhe"></p>
+    <nav class="menu">
+      <button id="btn-chave-continuar" class="btn btn-grande" type="button" data-i18n="continueBtn">Continue →</button>
+      <button id="btn-chave-jornada" class="btn" type="button" data-i18n="viewJourney">✦ View the Journey</button>
       <button class="btn" type="button" data-voltar data-i18n="menu">Menu</button>
     </nav>
   </section>
@@ -168,6 +216,6 @@
   <p><span data-i18n="footer">Corrida de Cartas · made with the indie team · </span><a href="cartas.html" data-i18n="classicLink">Classic card version</a></p>
 </footer>
 
-<script src="plataforma.js?v=12"></script>
+<script src="plataforma.js?v=13"></script>
 </body>
 </html>

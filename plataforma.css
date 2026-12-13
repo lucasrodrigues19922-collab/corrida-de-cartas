@@ -243,7 +243,7 @@ canvas#jogo {
 .estrela-pop { display: inline-block; opacity: 0; transform: scale(.2) rotate(-40deg); animation: estrela-pop .55s cubic-bezier(.2,1.6,.4,1) forwards; }
 .estrela-vazia { color: #cbbfa5; }
 @keyframes estrela-pop { to { opacity: 1; transform: scale(1) rotate(0); } }
-#confete { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.confete-box { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .confete-papel {
   position: absolute; top: -16px; width: 10px; height: 15px; border-radius: 2px;
   animation: confete-cai linear forwards; opacity: 0;
@@ -256,3 +256,52 @@ canvas#jogo {
 #fim-detalhe { font-size: 18px; font-weight: 700; color: #5d4a33; }
 footer { text-align: center; color: #6b5a44; padding: 12px; font-size: 14px; }
 .btn-idioma { font-size: 15px; font-weight: 800; letter-spacing: .04em; right: 70px; z-index: 5; }
+
+/* ---------- Jornada ao Pleroma ---------- */
+.fase-btn.tema-riofundo { --tema1: #5ec8e8; --tema2: #2c6e4e; }
+.fase-btn.tema-cascata  { --tema1: #a8e8f8; --tema2: #3a8fb8; }
+.fase-btn.tema-lagoa    { --tema1: #c8dcd0; --tema2: #5a8a72; }
+.fase-btn.tema-foz      { --tema1: #ffd98a; --tema2: #3f9e5f; }
+.fase-btn.tema-serpente { --tema1: #57c47e; --tema2: #14532d; }
+.chaves-linha { color: #b8860b; font-weight: 800; }
+.jornada-intro { max-width: 560px; margin: 6px auto 4px; color: #5d4a33; font-size: 16px; line-height: 1.45; }
+.jornada-layout { display: flex; gap: 14px; justify-content: center; align-items: flex-start; max-width: 640px; margin: 12px auto; }
+.jornada-helix { flex: 0 0 auto; background: linear-gradient(180deg, #14202e, #1d2f42); border-radius: 18px; padding: 8px 4px; box-shadow: var(--sombra); }
+.jornada-nodes { flex: 1 1 auto; display: flex; flex-direction: column-reverse; gap: 8px; min-width: 0; }
+.jornada-node {
+  display: flex; align-items: center; gap: 10px; text-align: left;
+  font: inherit; cursor: pointer; color: #3a2c1c;
+  background: linear-gradient(135deg, #fffdf5, #f4ecd8);
+  border: 2px solid #d9c8a8; border-radius: 14px; padding: 9px 12px;
+  box-shadow: 0 3px 0 #cbbfa5, var(--sombra);
+}
+.jornada-node:hover:not(:disabled) { transform: translateY(-1px); border-color: #f5b301; }
+.jornada-node:disabled { opacity: .58; cursor: not-allowed; filter: grayscale(.45); }
+.jornada-node .jn-num {
+  flex: 0 0 auto; width: 30px; height: 30px; border-radius: 50%;
+  display: grid; place-items: center; font-weight: 900; font-size: 14px;
+  background: #e8ddc4; color: #7a6a55; border: 2px solid #d9c8a8;
+}
+.jornada-node.done .jn-num { background: radial-gradient(circle at 35% 30%, #fff7cc, #ffd54d 60%, #d9a400); color: #7a5200; border-color: #d9a400; }
+.jornada-node.current { border-color: #f5b301; box-shadow: 0 3px 0 #c98a00, 0 0 0 3px rgba(245,179,1,.35), var(--sombra); }
+.jornada-node.current .jn-num { background: #39c2ff; color: #083a52; border-color: #1d7fb8; }
+.jornada-node.celestial { background: linear-gradient(135deg, #2a1f4a, #4a2f7a); color: #f2eaff; border-color: #7a5ac8; }
+.jornada-node.celestial .jn-num { background: rgba(255,255,255,.14); color: #ffe9a8; border-color: #7a5ac8; }
+.jn-main { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+.jn-main strong { font-size: 15.5px; }
+.jn-state { font-size: 13px; color: #7a6a55; font-weight: 700; }
+.jn-state.lit { color: #b8860b; }
+.jornada-node.celestial .jn-state { color: #cdbcf5; }
+.jn-stars { flex: 0 0 auto; font-weight: 800; color: #b8860b; font-size: 14px; }
+.jornada-node.celestial .jn-stars { color: #ffd54d; }
+
+/* cerimónia da chave */
+.tela-chave { position: relative; overflow: hidden; }
+.chave-brilho { display: grid; place-items: center; margin: 8px auto 2px; }
+.chave-brilho svg { filter: drop-shadow(0 0 18px rgba(255,213,77,.75)); animation: chave-pulsa 1.6s ease-in-out infinite; }
+.chave-svg { transform-origin: 60px 60px; animation: chave-gira 3.2s ease-in-out infinite; }
+@keyframes chave-pulsa { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.07); } }
+@keyframes chave-gira { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(5deg); } }
+#chave-titulo { color: #b8860b; text-shadow: 0 2px 0 rgba(255,255,255,.85), 0 6px 18px rgba(245,179,1,.4); }
+.chave-sub { font-size: 17px; font-weight: 700; color: #5d4a33; margin: 2px 0; }
+#chave-detalhe { font-size: 17px; font-weight: 700; color: #5d4a33; }
