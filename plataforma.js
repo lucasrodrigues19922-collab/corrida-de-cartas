@@ -3001,17 +3001,25 @@ if (typeof document !== "undefined") {
   const STEP = 1 / 120;
   let last = performance.now(), acc = 0, lastHudTenth = -1;
   function loop(now) {
-    let frameDt = (now - last) / 1000;
-    last = now;
-    if (frameDt > 0.1) frameDt = 0.1; // evita saltos após pausa/aba lenta
-    acc += frameDt;
-    let steps = 0;
-    while (acc >= STEP && steps < 14) { update(STEP); acc -= STEP; steps++; }
-    if (steps === 14) acc = 0;
-    draw();
-    if (G.screen === "game") {
-      const tenth = Math.floor(G.time * 10);
-      if (tenth !== lastHudTenth) { lastHudTenth = tenth; $("#hud-tempo").textContent = G.time.toFixed(1) + "s"; }
+    try {
+      let frameDt = (now - last) / 1000;
+      last = now;
+      if (frameDt > 0.1) frameDt = 0.1; // evita saltos após pausa/aba lenta
+      acc += frameDt;
+      let steps = 0;
+      while (acc >= STEP && steps < 14) { update(STEP); acc -= STEP; steps++; }
+      if (steps === 14) acc = 0;
+      // vigilância: jogador em posição inválida volta ao ponto de retorno
+      if (G.player && (!isFinite(G.player.x) || !isFinite(G.player.y) || !isFinite(G.player.vx) || !isFinite(G.player.vy))) respawn(false);
+      draw();
+      if (G.screen === "game") {
+        const tenth = Math.floor(G.time * 10);
+        if (tenth !== lastHudTenth) { lastHudTenth = tenth; $("#hud-tempo").textContent = G.time.toFixed(1) + "s"; }
+      }
+    } catch (e) {
+      // um erro num frame nunca mata o jogo: recupera no frame seguinte
+      try { ctx.globalAlpha = 1; ctx.restore(); } catch (_) {}
+      try { if (G.player && (!isFinite(G.player.x) || !isFinite(G.player.y))) respawn(false); } catch (_) {}
     }
     requestAnimationFrame(loop);
   }
