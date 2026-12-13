@@ -190,6 +190,181 @@ const CARDS = {
   bandeira: { nome: "Bandeira Alta",  desc: "Escudo: ignora o próximo dano",   cor: "#e2c53a" },
 };
 const DECK = Object.keys(CARDS);
+// ---------------- Idiomas EN/PT (puro, testável) ----------------
+// Predefinido: inglês (requisito CrazyGames). PT-BR mantém todos os textos
+// originais. Nomes próprios (Corrida de Cartas, Faísca) não se traduzem.
+const I18N = {
+  en: {
+    ui: {
+      docTitle: "Corrida de Cartas — platformer with power cards",
+      subtitle: "Run, jump and use cards to reach the flag!",
+      soundAria: "Toggle sound", langAria: "Switch language", langBtn: "PT",
+      heroAlt: "Faísca, the little flame creature from the game",
+      intro: "You are <strong>Faísca</strong>, a speedy little flame creature. Race through the levels, collect rings, stomp enemies and use <strong>power cards</strong> to get past obstacles. Reach the <strong>flag</strong> at the end of each level!",
+      play: "▶ Play", levels: "Levels", howto: "📖 How to Play",
+      classicLink: "Classic card version", classicText: " — the original 1v1 card game",
+      chooseLevel: "Choose a level", back: "← Back",
+      help1: "<strong>1.</strong> <kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd> to move · <kbd>SPACE</kbd> to jump (hold to jump higher). On mobile, use the on-screen buttons.",
+      help2: "<strong>2.</strong> Reach the <strong>red flag</strong> at the end of the level. <strong>Rings</strong> are your shield: when you take a hit, you lose rings instead of a heart.",
+      help3: "<strong>3.</strong> <strong>Stomp enemies</strong> to defeat them. Spikes and pits cost a heart — green flags are checkpoints.",
+      help4: "<strong>4.</strong> In <strong>World 2</strong>: <strong>ice is slippery</strong> (brake early), <strong>moving platforms</strong> carry you, <strong>springs</strong> launch you up and <strong>lava/water</strong> send you back to the checkpoint. <strong>Droplet</strong> ignores currents and <strong>Ember</strong> passes through flame curtains.",
+      help5: "<strong>5.</strong> In the <strong>Golem Arena</strong> (final boss): <strong>stomp his head 3 times</strong> to win! Use the <strong>spring</strong> and the <strong>platforms</strong> to climb. Dodge the <strong>embers</strong> (Droplet douses them) and jump the <strong>shockwaves</strong>. Rings and card packs respawn — grab them for protection.",
+      help6: "<strong>6.</strong> <strong>Speed!</strong> On <strong>ramps</strong>, going down builds speed and jumping while climbing launches you far. To complete a <strong>loop</strong>, arrive running fast — slowly, you pass underneath unharmed. <strong>Charge dash:</strong> standing still, hold <kbd>↓</kbd> and tap <kbd>SPACE</kbd> to charge; release <kbd>↓</kbd> to blast off! The bonus level <strong>Speedy Hills</strong> (opens after beating Level 2) is full of ramps, loops and double routes.",
+      help7: "<strong>7.</strong> Use your <strong>cards</strong> (keys <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> or tap). Card packs in the level refill your hand:",
+      heartsAria: "Hearts", shield: "🛡 shield", pauseAria: "Pause", paused: "Paused",
+      resume: "Resume", exitMenu: "Exit to menu", handAria: "Your cards", touchAria: "Touch controls",
+      leftAria: "Left", rightAria: "Right", downAria: "Down (charge dash)", jumpAria: "Jump", jumpLabel: "⬆ Jump",
+      hint: "Arrows or A/D to move · SPACE to jump · ↓ + SPACE charges the dash · 1/2/3 uses a card · P pauses",
+      next: "Next level →", repeat: "↻ Replay level", menu: "Menu",
+      overTitle: "Out of hearts 💔", overText: "Don't give up! Grab more rings to protect yourself and try again.", tryAgain: "Try again",
+      footer: "Corrida de Cartas · made with the indie team · ",
+      stars: "Stars: {n}/{max}", world1: "World 1", world2: "World 2", finalBoss: "👑 Final Boss",
+      bossSeal: "BOSS", bonusSeal: "BONUS", bonusTitle: "★ Bonus — {name}", levelTitle: "{n}. {name}",
+      lockedBonus: "🔒 Beat Level 2", lockedPrev: "🔒 Beat the previous level",
+      hudLevel: "Level {n} · {name}", hudBonus: "★ Bonus · {name}",
+      finishBeat: "You beat the game! 🏆", finishBonus: "Bonus level complete! ★", finishWorld2: "World 2 complete!", finishLevel: "Level complete!",
+      detail: "Time: {t}s · Rings: {r}/{total}", detailTotal: " · Total stars: {s}/{max}", detailBossWait: " · The boss awaits: the Golem Arena! 👑",
+      bossName: "👑 STONE GOLEM", bossHint: "Use the spring or the platforms to climb and stomp his head!",
+      bossDown: "The Golem is down!", bossTwo: "Yes! 2 stomps to go!", bossOne: "Almost! 1 stomp to go!",
+    },
+    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills"],
+    cards: {
+      mola: { name: "Spring Jump", desc: "Huge jump right now" },
+      giro: { name: "Speed Spin", desc: "Dash that defeats enemies" },
+      anel: { name: "Ring Boost", desc: "Gain 5 rings now" },
+      brasa: { name: "Ember", desc: "Fire form: melts ice" },
+      gota: { name: "Droplet", desc: "Water form: douses flames" },
+      broto: { name: "Sprout", desc: "Creates a platform under you" },
+      evolucao: { name: "Evolution", desc: "Grow and break cracked blocks" },
+      bandeira: { name: "High Flag", desc: "Shield: ignores the next hit" },
+    },
+    signs: {
+      "Seta direita ou D anda": "Right arrow or D to move",
+      "ESPAÇO pula": "SPACE to jump",
+      "Pule nos blocos!": "Jump on the blocks!",
+      "Pise no inimigo!": "Stomp the enemy!",
+      "Anéis protegem você": "Rings protect you",
+      "Pads azuis dão impulso!": "Blue pads give you a boost!",
+      "Rampa: suba correndo!": "Ramp: run up it!",
+      "Tecla 1, 2 ou 3 usa a carta": "Press 1, 2 or 3 to use a card",
+      "Pegue a Gota e apague o fogo!": "Grab Droplet and douse the fire!",
+      "Brasa derrete o gelo": "Ember melts the ice",
+      "Broto cria plataforma no buraco": "Sprout makes a platform over the pit",
+      "Evolução quebra o bloco rachado": "Evolution breaks the cracked block",
+      "Gota apaga as chamas": "Droplet douses the flames",
+      "Gelo escorrega! Freie cedo": "Ice is slippery! Brake early",
+      "Suba pelos blocos": "Climb the blocks",
+      "Segure o pulo no buraco": "Hold jump over the pit",
+      "Suba na plataforma móvel": "Ride the moving platform",
+      "Gota ignora a correnteza": "Droplet ignores the current",
+      "Atravesse o rio de novo": "Cross the river again",
+      "Cuidado com a lava!": "Watch out for lava!",
+      "Mola lança você pra cima": "Springs launch you up",
+      "Brasa atravessa as chamas": "Ember passes through flames",
+      "Giro Rápido atravessa o vão": "Speed Spin crosses the gap",
+      "Gelo rápido, freia cedo": "Fast ice — brake early",
+      "Mola pra cima!": "Spring up!",
+      "Último vão: dash!": "Last gap: dash!",
+      "Pise na cabeça do Golem 3 vezes!": "Stomp the Golem's head 3 times!",
+      "Segure ↓ e toque ESPAÇO: arranque!": "Hold ↓ and tap SPACE: charge dash!",
+      "Ganhe velocidade para fazer o loop!": "Build speed to make the loop!",
+      "Rota de cima é mais rápida!": "The top route is faster!",
+      "Pad azul: velocidade pro loop!": "Blue pad: speed for the loop!",
+      "Molas em cadeia: voe!": "Spring chain: fly!"
+},
+  },
+  pt: {
+    ui: {
+      docTitle: "Corrida de Cartas — jogo de plataforma com cartas",
+      subtitle: "Corra, pule e use cartas para chegar à bandeira!",
+      soundAria: "Alternar som", langAria: "Alternar idioma", langBtn: "EN",
+      heroAlt: "Faísca, a criaturinha de chama do jogo",
+      intro: "Você é a <strong>Faísca</strong>, uma criaturinha veloz. Corra pelas fases, pegue anéis, pise nos inimigos e use <strong>cartas de poder</strong> para passar dos obstáculos. Chegue à <strong>bandeira</strong> no fim de cada fase!",
+      play: "▶ Jogar", levels: "Fases", howto: "📖 Como Jogar",
+      classicLink: "Versão cartas (clássica)", classicText: " — o jogo de cartas 1v1 original",
+      chooseLevel: "Escolha a fase", back: "← Voltar",
+      help1: "<strong>1.</strong> <kbd>←</kbd> <kbd>→</kbd> ou <kbd>A</kbd> <kbd>D</kbd> anda · <kbd>ESPAÇO</kbd> pula (segure para pular mais alto). No celular, use os botões na tela.",
+      help2: "<strong>2.</strong> Chegue à <strong>bandeira vermelha</strong> no fim da fase. <strong>Anéis</strong> são seu escudo: ao levar dano, você perde os anéis em vez de um coração.",
+      help3: "<strong>3.</strong> <strong>Pise nos inimigos</strong> para derrotá-los. Espinhos e buracos tiram coração — bandeirinhas verdes são pontos de retorno.",
+      help4: "<strong>4.</strong> No <strong>Mundo 2</strong>: <strong>gelo escorrega</strong> (freie cedo), <strong>plataformas móveis</strong> levam você, <strong>molas</strong> lançam para cima e <strong>lava/água</strong> fazem voltar ao ponto de retorno. A <strong>Gota</strong> ignora a correnteza e a <strong>Brasa</strong> atravessa cortinas de chamas.",
+      help5: "<strong>5.</strong> Na <strong>Arena do Golem</strong> (chefe final): <strong>pise na cabeça dele 3 vezes</strong> para vencer! Use a <strong>mola</strong> e as <strong>plataformas</strong> para subir. Desvie das <strong>brasas</strong> (a Gota apaga) e pule as <strong>ondas</strong> do pisão. Anéis e pacotes voltam com o tempo — pegue para se proteger.",
+      help6: "<strong>6.</strong> <strong>Velocidade!</strong> Nas <strong>rampas</strong>, descer ganha velocidade e pular subindo lança você longe. Para fazer o <strong>loop</strong> (a volta completa), chegue correndo bem rápido — devagar, você passa por baixo sem dano. <strong>Arranque carregado:</strong> parado, segure <kbd>↓</kbd> e toque <kbd>ESPAÇO</kbd> para carregar; solte o <kbd>↓</kbd> para sair voando! A fase bónus <strong>Colinas Velozes</strong> (abre ao vencer a Fase 2) é cheia de rampas, loops e rotas duplas.",
+      help7: "<strong>7.</strong> Use as <strong>cartas</strong> (teclas <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> ou toque). Pacotes na fase repõem suas cartas:",
+      heartsAria: "Corações", shield: "🛡 escudo", pauseAria: "Pausar", paused: "Pausa",
+      resume: "Continuar", exitMenu: "Sair para o menu", handAria: "Suas cartas", touchAria: "Controles de toque",
+      leftAria: "Esquerda", rightAria: "Direita", downAria: "Baixo (arranque)", jumpAria: "Pular", jumpLabel: "⬆ Pular",
+      hint: "Setas ou A/D anda · ESPAÇO pula · ↓ + ESPAÇO carrega o arranque · 1/2/3 usa a carta · P pausa",
+      next: "Próxima fase →", repeat: "↻ Repetir fase", menu: "Menu",
+      overTitle: "Acabaram os corações 💔", overText: "Não desista! Pegue mais anéis para se proteger e tente de novo.", tryAgain: "Tentar de novo",
+      footer: "Corrida de Cartas · feito com a equipe indie · ",
+      stars: "Estrelas: {n}/{max}", world1: "Mundo 1", world2: "Mundo 2", finalBoss: "👑 Chefe Final",
+      bossSeal: "CHEFE", bonusSeal: "BÓNUS", bonusTitle: "★ Bónus — {name}", levelTitle: "{n}. {name}",
+      lockedBonus: "🔒 Vença a Fase 2", lockedPrev: "🔒 Vença a fase anterior",
+      hudLevel: "Fase {n} · {name}", hudBonus: "★ Bónus · {name}",
+      finishBeat: "Você zerou o jogo! 🏆", finishBonus: "Fase bónus completa! ★", finishWorld2: "Mundo 2 completo!", finishLevel: "Fase completa!",
+      detail: "Tempo: {t}s · Anéis: {r}/{total}", detailTotal: " · Estrelas totais: {s}/{max}", detailBossWait: " · Falta o chefe: a Arena do Golem te espera! 👑",
+      bossName: "👑 GOLEM DE PEDRA", bossHint: "Use a mola ou as plataformas para subir e pisar na cabeça!",
+      bossDown: "O Golem caiu!", bossTwo: "Isso! Faltam 2 pisadas!", bossOne: "Quase! Falta 1 pisada!",
+    },
+    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes"],
+    cards: {
+      mola: { name: "Salto de Mola", desc: "Pulo gigante na hora" },
+      giro: { name: "Giro Rápido", desc: "Dash que derrota inimigos" },
+      anel: { name: "Arranque de Anel", desc: "Ganha 5 anéis agora" },
+      brasa: { name: "Brasa", desc: "Forma de fogo: derrete gelo" },
+      gota: { name: "Gota", desc: "Forma de água: apaga chamas" },
+      broto: { name: "Broto", desc: "Cria uma plataforma sob você" },
+      evolucao: { name: "Evolução", desc: "Cresce e quebra blocos rachados" },
+      bandeira: { name: "Bandeira Alta", desc: "Escudo: ignora o próximo dano" },
+    },
+    signs: {
+      "Seta direita ou D anda": "Seta direita ou D anda",
+      "ESPAÇO pula": "ESPAÇO pula",
+      "Pule nos blocos!": "Pule nos blocos!",
+      "Pise no inimigo!": "Pise no inimigo!",
+      "Anéis protegem você": "Anéis protegem você",
+      "Pads azuis dão impulso!": "Pads azuis dão impulso!",
+      "Rampa: suba correndo!": "Rampa: suba correndo!",
+      "Tecla 1, 2 ou 3 usa a carta": "Tecla 1, 2 ou 3 usa a carta",
+      "Pegue a Gota e apague o fogo!": "Pegue a Gota e apague o fogo!",
+      "Brasa derrete o gelo": "Brasa derrete o gelo",
+      "Broto cria plataforma no buraco": "Broto cria plataforma no buraco",
+      "Evolução quebra o bloco rachado": "Evolução quebra o bloco rachado",
+      "Gota apaga as chamas": "Gota apaga as chamas",
+      "Gelo escorrega! Freie cedo": "Gelo escorrega! Freie cedo",
+      "Suba pelos blocos": "Suba pelos blocos",
+      "Segure o pulo no buraco": "Segure o pulo no buraco",
+      "Suba na plataforma móvel": "Suba na plataforma móvel",
+      "Gota ignora a correnteza": "Gota ignora a correnteza",
+      "Atravesse o rio de novo": "Atravesse o rio de novo",
+      "Cuidado com a lava!": "Cuidado com a lava!",
+      "Mola lança você pra cima": "Mola lança você pra cima",
+      "Brasa atravessa as chamas": "Brasa atravessa as chamas",
+      "Giro Rápido atravessa o vão": "Giro Rápido atravessa o vão",
+      "Gelo rápido, freia cedo": "Gelo rápido, freia cedo",
+      "Mola pra cima!": "Mola pra cima!",
+      "Último vão: dash!": "Último vão: dash!",
+      "Pise na cabeça do Golem 3 vezes!": "Pise na cabeça do Golem 3 vezes!",
+      "Segure ↓ e toque ESPAÇO: arranque!": "Segure ↓ e toque ESPAÇO: arranque!",
+      "Ganhe velocidade para fazer o loop!": "Ganhe velocidade para fazer o loop!",
+      "Rota de cima é mais rápida!": "Rota de cima é mais rápida!",
+      "Pad azul: velocidade pro loop!": "Pad azul: velocidade pro loop!",
+      "Molas em cadeia: voe!": "Molas em cadeia: voe!"
+},
+  },
+};
+function normalizeLang(l) { return l === "pt" ? "pt" : "en"; }
+function tr(lang, key, vars) {
+  const table = (I18N[normalizeLang(lang)] || I18N.en).ui;
+  let out = table[key] != null ? table[key] : (I18N.en.ui[key] || key);
+  if (vars) for (const k of Object.keys(vars)) out = out.split("{" + k + "}").join(String(vars[k]));
+  return out;
+}
+function levelName(lang, idx) { return I18N[normalizeLang(lang)].levels[idx] || LEVELS[idx].nome; }
+function cardName(lang, id) { const c = I18N[normalizeLang(lang)].cards[id]; return c ? c.name : CARDS[id].nome; }
+function cardDesc(lang, id) { const c = I18N[normalizeLang(lang)].cards[id]; return c ? c.desc : CARDS[id].desc; }
+function signText(lang, texto) { const m = I18N[normalizeLang(lang)].signs; return (m && m[texto]) || texto; }
+
 
 // ---------------- Construção das fases ----------------
 function P(x, y, w, h, type, surface) { return { x, y, w, h: h || 22, type: type || "solid", surface: surface || null }; }
@@ -682,7 +857,7 @@ function validateBoss(level) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, MECH, BOSS, SONIC, CARDS, DECK, LEVELS, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSonic, emberFlightTime, emberVelocity, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach };
+  module.exports = { PHYS, MECH, BOSS, SONIC, CARDS, DECK, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSonic, emberFlightTime, emberVelocity, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach };
 }
 
 /* ============================================================
@@ -698,9 +873,39 @@ if (typeof document !== "undefined") {
 
   // ---------- progresso ----------
   const SAVE_KEY = "cc_plataforma_v1";
-  let save = { unlocked: 1, stars: {}, mute: false };
+  let save = { unlocked: 1, stars: {}, mute: false, lang: "en" };
   try { save = Object.assign(save, JSON.parse(localStorage.getItem(SAVE_KEY) || "{}")); } catch (e) {}
   function persist() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) {} }
+  save.lang = normalizeLang(save.lang); // primeira visita / saves antigos: inglês
+  let LANG = save.lang;
+  const T = (key, vars) => tr(LANG, key, vars);
+  function hudPhaseText() {
+    if (!G.level) return "";
+    return G.level.bonus ? T("hudBonus", { name: levelName(LANG, G.levelIdx) }) : T("hudLevel", { n: G.levelIdx + 1, name: levelName(LANG, G.levelIdx) });
+  }
+  function renderFinishText() {
+    const f = G.lastFinish; if (!f) return;
+    $("#fim-titulo").textContent = f.last ? T("finishBeat") : f.bonus ? T("finishBonus") : f.mundo2done ? T("finishWorld2") : T("finishLevel");
+    $("#fim-detalhe").textContent = T("detail", { t: f.time.toFixed(1), r: f.rings, total: f.total }) +
+      (f.last ? T("detailTotal", { s: f.starsTotal, max: LEVELS.length * 3 }) : f.mundo2done ? T("detailBossWait") : "");
+  }
+  function applyLanguage(lang) {
+    LANG = normalizeLang(lang);
+    save.lang = LANG; persist();
+    if (document.documentElement) document.documentElement.lang = LANG === "pt" ? "pt-BR" : "en";
+    document.title = T("docTitle");
+    document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = T(el.dataset.i18n); });
+    document.querySelectorAll("[data-i18n-html]").forEach((el) => { el.innerHTML = T(el.dataset.i18nHtml); });
+    document.querySelectorAll("[data-i18n-aria]").forEach((el) => { if (el.setAttribute) el.setAttribute("aria-label", T(el.dataset.i18nAria)); });
+    document.querySelectorAll("[data-card-name]").forEach((el) => { el.textContent = cardName(LANG, el.dataset.cardName); });
+    document.querySelectorAll("[data-card-desc]").forEach((el) => { el.textContent = cardDesc(LANG, el.dataset.cardDesc); });
+    const bl = $("#btn-idioma"); if (bl) bl.textContent = T("langBtn");
+    const total = Object.values(save.stars).reduce((a, b) => a + b, 0);
+    $("#menu-estrelas").textContent = total ? T("stars", { n: total, max: LEVELS.length * 3 }) : "";
+    if (G.level) $("#hud-fase").textContent = hudPhaseText();
+    renderHand(); renderFinishText();
+    if (G.screen === "fases") renderFases();
+  }
 
   // ---------- som ----------
   let audioCtx = null;
@@ -790,7 +995,7 @@ if (typeof document !== "undefined") {
       G.boss.y = G.boss.floorY - BOSS.H;
     }
     showScreen("game");
-    $("#hud-fase").textContent = G.level.bonus ? `★ Bónus · ${G.level.nome}` : `Fase ${idx + 1} · ${G.level.nome}`;
+    $("#hud-fase").textContent = hudPhaseText();
     updateHud();
   }
 
@@ -912,15 +1117,13 @@ if (typeof document !== "undefined") {
     sfx.flag();
     const last = !!L.boss;                           // chefe vencido = jogo zerado
     const mundo2done = G.levelIdx === 7;             // Noite Veloz: falta o chefe
-    $("#fim-titulo").textContent = last ? "Você zerou o jogo! 🏆" : L.bonus ? "Fase bónus completa! ★" : mundo2done ? "Mundo 2 completo!" : "Fase completa!";
+    G.lastFinish = { last, bonus: !!L.bonus, mundo2done, time: G.time, rings: G.ringsGot, total, starsTotal: Object.values(save.stars).reduce((a, b) => a + b, 0) };
     // estrelas a aparecer uma a uma (animação CSS)
     $("#fim-estrelas").innerHTML = [0, 1, 2].map((i) =>
       i < stars ? `<span class="estrela-pop" style="animation-delay:${(i * 0.22).toFixed(2)}s">★</span>` : '<span class="estrela-vazia">☆</span>'
     ).join("");
     confetti(last ? 150 : 42);
-    $("#fim-detalhe").textContent = `Tempo: ${G.time.toFixed(1)}s · Anéis: ${G.ringsGot}/${total}` +
-      (last ? ` · Estrelas totais: ${Object.values(save.stars).reduce((a, b) => a + b, 0)}/${LEVELS.length * 3}` :
-        mundo2done ? " · Falta o chefe: a Arena do Golem te espera! 👑" : "");
+    renderFinishText();
     $("#btn-proxima").style.display = (last || L.bonus) ? "none" : "";
     G.screen = "fim";
     showScreen("fim");
@@ -1258,7 +1461,7 @@ if (typeof document !== "undefined") {
       hp: BOSS.HP, state: "anda", t: 0, atkT: 1.6, atkIdx: 0,
       invulnT: 0, flashT: 0, walkT: 0, embers: [], waves: [],
       embersLeft: 0, spitTotal: 0, emberT: 0, followSpit: false, dead: false,
-      stompedOnce: false, msg: "", msgT: 0, barW: 1,
+      stompedOnce: false, msgKey: "", msgT: 0, barW: 1,
     };
   }
   const BOSS_CYCLES = [["cuspe", "pisao"], ["cuspe", "cuspe", "pisao"], ["pisao", "cuspe", "pisao"]];
@@ -1298,14 +1501,14 @@ if (typeof document !== "undefined") {
     G.shake = 0.22; G.shakeMag = 5;
     if (b.hp <= 0) {
       b.dead = true; b.state = "morto"; b.t = 1.6; b.embers = []; b.waves = [];
-      b.msg = "O Golem caiu!"; b.msgT = 2.4;
+      b.msgKey = "bossDown"; b.msgT = 2.4;
       sfx.bossDie();
       burst(b.x + BOSS.W / 2, b.y + BOSS.H / 2, "#ff8a3d", 26);
       burst(b.x + BOSS.W / 2, b.y + BOSS.H / 2, "#9a8a8a", 20);
       G.shake = 0.5; G.shakeMag = 8;
     } else {
       b.state = "atordoado"; b.t = BOSS.STUN; b.invulnT = BOSS.STUN + BOSS.INVULN_AFTER;
-      b.msg = b.hp === 2 ? "Isso! Faltam 2 pisadas!" : "Quase! Falta 1 pisada!";
+      b.msgKey = b.hp === 2 ? "bossTwo" : "bossOne";
       b.msgT = 2.2;
     }
   }
@@ -1907,14 +2110,15 @@ if (typeof document !== "undefined") {
       if (!vis(s.x - 96, 192)) continue;
       let fs = 15;
       ctx.font = "bold " + fs + "px system-ui, sans-serif";
-      while (fs > 10 && ctx.measureText(s.texto).width > 168) { fs -= 1; ctx.font = "bold " + fs + "px system-ui, sans-serif"; }
+      const stxt = signText(LANG, s.texto);
+      while (fs > 10 && ctx.measureText(stxt).width > 168) { fs -= 1; ctx.font = "bold " + fs + "px system-ui, sans-serif"; }
       ctx.fillStyle = "rgba(0,0,0,.18)"; roundRect(s.x - 90, s.y - 80, 184, 42, 9); ctx.fill();
       ctx.fillStyle = "#8a5a2b"; ctx.fillRect(s.x - 3, s.y - 42, 6, 42);
       ctx.fillStyle = "#fff3d6"; roundRect(s.x - 92, s.y - 84, 184, 42, 9); ctx.fill();
       ctx.strokeStyle = "#c9a35f"; ctx.lineWidth = 2; ctx.stroke();
       ctx.fillStyle = "#8a5a2b";
       ctx.beginPath(); ctx.arc(s.x - 82, s.y - 63, 2.4, 0, 7); ctx.arc(s.x + 82, s.y - 63, 2.4, 0, 7); ctx.fill();
-      ctx.fillStyle = "#5a3a12"; ctx.fillText(s.texto, s.x, s.y - 57);
+      ctx.fillStyle = "#5a3a12"; ctx.fillText(stxt, s.x, s.y - 57);
     }
     // perigos: lava e água animadas (atrás das plataformas)
     for (const hz of L.perigos) {
@@ -2289,7 +2493,7 @@ if (typeof document !== "undefined") {
     const w = 430, x = (VW - w) / 2, y = 12;
     ctx.fillStyle = "rgba(20,12,24,.55)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
     ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
-    ctx.fillText("👑 GOLEM DE PEDRA", VW / 2, y + 13);
+    ctx.fillText(T("bossName"), VW / 2, y + 13);
     ctx.fillStyle = "rgba(255,255,255,.2)"; roundRect(x, y + 19, w, 13, 6); ctx.fill();
     const grad = ctx.createLinearGradient(x, 0, x + w, 0);
     grad.addColorStop(0, "#ff8a3d"); grad.addColorStop(1, "#e2543e");
@@ -2298,7 +2502,7 @@ if (typeof document !== "undefined") {
     ctx.strokeStyle = "rgba(20,12,24,.6)"; ctx.lineWidth = 1.6;
     for (let i = 1; i < 3; i++) { ctx.beginPath(); ctx.moveTo(x + (w / 3) * i, y + 19); ctx.lineTo(x + (w / 3) * i, y + 32); ctx.stroke(); }
     // dica inicial / mensagens da luta
-    const msg = b.msgT > 0 ? b.msg : (!b.stompedOnce && !b.dead ? "Use a mola ou as plataformas para subir e pisar na cabeça!" : "");
+    const msg = b.msgT > 0 ? T(b.msgKey) : (!b.stompedOnce && !b.dead ? T("bossHint") : "");
     if (msg) {
       ctx.font = "bold 15px system-ui";
       const mw = ctx.measureText(msg).width + 28;
@@ -2692,7 +2896,7 @@ if (typeof document !== "undefined") {
       btn.type = "button";
       btn.className = "carta";
       btn.style.setProperty("--cor", c.cor);
-      btn.innerHTML = `<span class="carta-tecla">${i + 1}</span><span class="carta-icone">${CARD_ICONS[id]}</span><span class="carta-nome">${c.nome}</span><span class="carta-desc">${c.desc}</span>`;
+      btn.innerHTML = `<span class="carta-tecla">${i + 1}</span><span class="carta-icone">${CARD_ICONS[id]}</span><span class="carta-nome">${cardName(LANG, id)}</span><span class="carta-desc">${cardDesc(LANG, id)}</span>`;
       btn.addEventListener("click", () => playCard(i));
       el.appendChild(btn);
     });
@@ -2732,7 +2936,7 @@ if (typeof document !== "undefined") {
     if (name === "fases") renderFases();
     if (name === "menu") {
       const total = Object.values(save.stars).reduce((a, b) => a + b, 0);
-      $("#menu-estrelas").textContent = total ? `Estrelas: ${total}/${LEVELS.length * 3}` : "";
+      $("#menu-estrelas").textContent = total ? T("stars", { n: total, max: LEVELS.length * 3 }) : "";
     }
   }
 
@@ -2751,7 +2955,7 @@ if (typeof document !== "undefined") {
       if (i === 0 || i === 4 || i === 8) { // cabeçalhos dos mundos e do chefe
         const h = document.createElement("div");
         h.className = "mundo-titulo" + (i === 8 ? " mundo-chefe" : "");
-        h.textContent = i === 0 ? "Mundo 1" : i === 4 ? "Mundo 2" : "👑 Chefe Final";
+        h.textContent = i === 0 ? T("world1") : i === 4 ? T("world2") : T("finalBoss");
         el.appendChild(h);
       }
       const locked = !levelUnlocked(i);
@@ -2762,9 +2966,9 @@ if (typeof document !== "undefined") {
       btn.disabled = locked;
       const st = save.stars[i] || 0;
       btn.classList.add("tema-" + L.tema);
-      const titulo = L.bonus ? `★ Bónus — ${L.nome}` : `${i + 1}. ${L.nome}`;
-      const selo = L.boss ? '<span class="fase-selo">CHEFE</span>' : L.bonus ? '<span class="fase-selo selo-bonus">BÓNUS</span>' : "";
-      const direita = locked ? (L.bonus ? "🔒 Vença a Fase 2" : "🔒 Vença a fase anterior") : "★".repeat(st) + "☆".repeat(3 - st);
+      const titulo = L.bonus ? T("bonusTitle", { name: levelName(LANG, i) }) : T("levelTitle", { n: i + 1, name: levelName(LANG, i) });
+      const selo = L.boss ? `<span class="fase-selo">${T("bossSeal")}</span>` : L.bonus ? `<span class="fase-selo selo-bonus">${T("bonusSeal")}</span>` : "";
+      const direita = locked ? (L.bonus ? T("lockedBonus") : T("lockedPrev")) : "★".repeat(st) + "☆".repeat(3 - st);
       btn.innerHTML = `<span class="fase-info"><span class="fase-mini" aria-hidden="true"></span><strong>${titulo}</strong>${selo}</span><span class="fase-estrelas">${direita}</span>`;
       btn.addEventListener("click", () => startLevel(i));
       el.appendChild(btn);
@@ -2783,6 +2987,8 @@ if (typeof document !== "undefined") {
   $("#btn-ajuda").addEventListener("click", () => showScreen("ajuda"));
   $("#btn-som").addEventListener("click", () => { save.mute = !save.mute; persist(); $("#btn-som").textContent = save.mute ? "🔇" : "🔊"; });
   $("#btn-som").textContent = save.mute ? "🔇" : "🔊";
+  const btnIdioma = $("#btn-idioma");
+  if (btnIdioma) btnIdioma.addEventListener("click", () => applyLanguage(LANG === "en" ? "pt" : "en"));
   document.querySelectorAll("[data-voltar]").forEach((b) => b.addEventListener("click", () => showScreen("menu")));
   $("#btn-proxima").addEventListener("click", () => startLevel(Math.min(G.levelIdx + 1, LEVELS.length - 1)));
   $("#btn-repetir").addEventListener("click", () => startLevel(G.levelIdx));
@@ -2809,6 +3015,7 @@ if (typeof document !== "undefined") {
     }
     requestAnimationFrame(loop);
   }
+  applyLanguage(LANG);
   showScreen("menu");
   requestAnimationFrame(loop);
 }

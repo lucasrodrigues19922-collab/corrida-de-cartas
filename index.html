@@ -1,30 +1,31 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>Corrida de Cartas — jogo de plataforma com cartas</title>
-<meta name="description" content="Corra, pule e use cartas de poder para chegar à bandeira. 9 fases em 2 mundos com a Faísca, fase bónus com loops e rampas de velocidade — e o chefe final Golem de Pedra: pise na cabeça dele 3 vezes!">
+<title>Corrida de Cartas — platformer with power cards</title>
+<meta name="description" content="Run, jump and use power cards to reach the flag. 9 levels across 2 worlds with Faísca, a bonus level with loops and speed ramps — and the final boss, the Stone Golem: stomp his head 3 times!">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Corrida de Cartas — jogo de plataforma com cartas">
-<meta property="og:description" content="Corra, pule e use cartas de poder para chegar à bandeira. 9 fases + bónus com loops e rampas, e o chefe Golem de Pedra — jogue grátis no navegador, sem baixar nada.">
+<meta property="og:title" content="Corrida de Cartas — platformer with power cards">
+<meta property="og:description" content="Run, jump and use power cards to reach the flag. 9 levels + a bonus with loops and ramps, and the Stone Golem boss — play free in your browser, no download needed.">
 <meta property="og:url" content="https://lucasrodrigues19922-collab.github.io/corrida-de-cartas/">
 <meta name="twitter:card" content="summary">
-<link rel="stylesheet" href="plataforma.css?v=7">
+<link rel="stylesheet" href="plataforma.css?v=8">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='19' r='10' fill='%23f57c00'/%3E%3Cpath d='M16 2c2 4 5 5 5 9a5 5 0 1 1-10 0c0-4 3-5 5-9z' fill='%23e2543e'/%3E%3C/svg%3E">
 </head>
 <body>
 <header class="topo">
   <h1><svg class="titulo-mascote" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="29" r="15" fill="#f57c00"/><circle cx="24" cy="29" r="15" fill="none" stroke="rgba(120,50,10,.35)" stroke-width="1.6"/><path d="M19 17 Q22 7 24 3 Q27 8 29 17 Q24 13 19 17Z" fill="#e2543e"/><path d="M21.5 17 Q23 11 24 8.5 Q25.5 12 26.5 17 Q24 14.5 21.5 17Z" fill="#ffd54d"/><ellipse cx="19" cy="27" rx="3" ry="3.6" fill="#fff"/><ellipse cx="29" cy="27" rx="3" ry="3.6" fill="#fff"/><circle cx="20" cy="28" r="1.7" fill="#26221f"/><circle cx="30" cy="28" r="1.7" fill="#26221f"/><path d="M21 34 Q24 37 27 34" stroke="#7a3b12" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg> <span class="titulo-texto">Corrida de Cartas</span></h1>
-  <p class="subtitulo">Corra, pule e use cartas para chegar à bandeira!</p>
-  <button id="btn-som" class="btn-icone" type="button" aria-label="Alternar som">🔊</button>
+  <p class="subtitulo" data-i18n="subtitle">Run, jump and use cards to reach the flag!</p>
+  <button id="btn-idioma" class="btn-icone btn-idioma" type="button" data-i18n-aria="langAria" aria-label="Switch language">PT</button>
+  <button id="btn-som" class="btn-icone" type="button" data-i18n-aria="soundAria" aria-label="Toggle sound">🔊</button>
 </header>
 
 <main>
   <!-- MENU -->
   <section id="tela-menu" class="tela">
     <div class="heroi" aria-hidden="true">
-      <svg viewBox="0 0 300 190" width="300" height="190" role="img" aria-label="Faísca, a criaturinha de chama do jogo">
+      <svg viewBox="0 0 300 190" width="300" height="190" role="img" data-i18n-aria="heroAlt" aria-label="Faísca, the little flame creature from the game">
         <defs>
           <radialGradient id="heroi-corpo" cx="38%" cy="30%" r="80%">
             <stop offset="0%" stop-color="#fff7d6"/><stop offset="38%" stop-color="#ffd54d"/><stop offset="100%" stop-color="#f57c00"/>
@@ -66,107 +67,107 @@
       </svg>
     </div>
     <div class="cartao">
-      <p>Você é a <strong>Faísca</strong>, uma criaturinha veloz. Corra pelas fases, pegue anéis, pise nos inimigos e use <strong>cartas de poder</strong> para passar dos obstáculos. Chegue à <strong>bandeira</strong> no fim de cada fase!</p>
+      <p data-i18n-html="intro">You are <strong>Faísca</strong>, a speedy little flame creature. Race through the levels, collect rings, stomp enemies and use <strong>power cards</strong> to get past obstacles. Reach the <strong>flag</strong> at the end of each level!</p>
       <p id="menu-estrelas" class="estrelas"></p>
     </div>
     <nav class="menu">
-      <button id="btn-jogar" class="btn btn-grande" type="button">▶ Jogar</button>
-      <button id="btn-fases" class="btn" type="button"><svg class="btn-icone-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V4" stroke="#6b4a26" stroke-width="2.6" stroke-linecap="round"/><path d="M4 4h13l-3.2 4L17 12H4z" fill="#e2543e"/><circle cx="4" cy="3.4" r="1.9" fill="#ffd54d"/><path d="M2 21h20" stroke="#3f9e4d" stroke-width="2.6" stroke-linecap="round"/></svg>Fases</button>
-      <button id="btn-ajuda" class="btn" type="button">📖 Como Jogar</button>
+      <button id="btn-jogar" class="btn btn-grande" type="button" data-i18n="play">▶ Play</button>
+      <button id="btn-fases" class="btn" type="button"><svg class="btn-icone-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V4" stroke="#6b4a26" stroke-width="2.6" stroke-linecap="round"/><path d="M4 4h13l-3.2 4L17 12H4z" fill="#e2543e"/><circle cx="4" cy="3.4" r="1.9" fill="#ffd54d"/><path d="M2 21h20" stroke="#3f9e4d" stroke-width="2.6" stroke-linecap="round"/></svg><span data-i18n="levels">Levels</span></button>
+      <button id="btn-ajuda" class="btn" type="button" data-i18n="howto">📖 How to Play</button>
     </nav>
-    <p class="classica"><a href="cartas.html">Versão cartas (clássica)</a> — o jogo de cartas 1v1 original</p>
+    <p class="classica"><a href="cartas.html" data-i18n="classicLink">Classic card version</a><span data-i18n="classicText"> — the original 1v1 card game</span></p>
   </section>
 
   <!-- FASES -->
   <section id="tela-fases" class="tela" style="display:none">
-    <h2>Escolha a fase</h2>
+    <h2 data-i18n="chooseLevel">Choose a level</h2>
     <div id="lista-fases" class="lista-fases"></div>
-    <button class="btn" type="button" data-voltar>← Voltar</button>
+    <button class="btn" type="button" data-voltar data-i18n="back">← Back</button>
   </section>
 
   <!-- AJUDA -->
   <section id="tela-ajuda" class="tela" style="display:none">
-    <h2>Como Jogar</h2>
+    <h2 data-i18n="howto">📖 How to Play</h2>
     <div class="cartao ajuda">
-      <p><strong>1.</strong> <kbd>←</kbd> <kbd>→</kbd> ou <kbd>A</kbd> <kbd>D</kbd> anda · <kbd>ESPAÇO</kbd> pula (segure para pular mais alto). No celular, use os botões na tela.</p>
-      <p><strong>2.</strong> Chegue à <strong>bandeira vermelha</strong> no fim da fase. <strong>Anéis</strong> são seu escudo: ao levar dano, você perde os anéis em vez de um coração.</p>
-      <p><strong>3.</strong> <strong>Pise nos inimigos</strong> para derrotá-los. Espinhos e buracos tiram coração — bandeirinhas verdes são pontos de retorno.</p>
-      <p><strong>4.</strong> No <strong>Mundo 2</strong>: <strong>gelo escorrega</strong> (freie cedo), <strong>plataformas móveis</strong> levam você, <strong>molas</strong> lançam para cima e <strong>lava/água</strong> fazem voltar ao ponto de retorno. A <strong>Gota</strong> ignora a correnteza e a <strong>Brasa</strong> atravessa cortinas de chamas.</p>
-      <p><strong>5.</strong> Na <strong>Arena do Golem</strong> (chefe final): <strong>pise na cabeça dele 3 vezes</strong> para vencer! Use a <strong>mola</strong> e as <strong>plataformas</strong> para subir. Desvie das <strong>brasas</strong> (a Gota apaga) e pule as <strong>ondas</strong> do pisão. Anéis e pacotes voltam com o tempo — pegue para se proteger.</p>
-      <p><strong>6.</strong> <strong>Velocidade!</strong> Nas <strong>rampas</strong>, descer ganha velocidade e pular subindo lança você longe. Para fazer o <strong>loop</strong> (a volta completa), chegue correndo bem rápido — devagar, você passa por baixo sem dano. <strong>Arranque carregado:</strong> parado, segure <kbd>↓</kbd> e toque <kbd>ESPAÇO</kbd> para carregar; solte o <kbd>↓</kbd> para sair voando! A fase bónus <strong>Colinas Velozes</strong> (abre ao vencer a Fase 2) é cheia de rampas, loops e rotas duplas.</p>
-      <p><strong>7.</strong> Use as <strong>cartas</strong> (teclas <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> ou toque). Pacotes na fase repõem suas cartas:</p>
+      <p data-i18n-html="help1"><strong>1.</strong> <kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd> to move · <kbd>SPACE</kbd> to jump (hold to jump higher). On mobile, use the on-screen buttons.</p>
+      <p data-i18n-html="help2"><strong>2.</strong> Reach the <strong>red flag</strong> at the end of the level. <strong>Rings</strong> are your shield: when you take a hit, you lose rings instead of a heart.</p>
+      <p data-i18n-html="help3"><strong>3.</strong> <strong>Stomp enemies</strong> to defeat them. Spikes and pits cost a heart — green flags are checkpoints.</p>
+      <p data-i18n-html="help4"><strong>4.</strong> In <strong>World 2</strong>: <strong>ice is slippery</strong> (brake early), <strong>moving platforms</strong> carry you, <strong>springs</strong> launch you up and <strong>lava/water</strong> send you back to the checkpoint. <strong>Droplet</strong> ignores currents and <strong>Ember</strong> passes through flame curtains.</p>
+      <p data-i18n-html="help5"><strong>5.</strong> In the <strong>Golem Arena</strong> (final boss): <strong>stomp his head 3 times</strong> to win! Use the <strong>spring</strong> and the <strong>platforms</strong> to climb. Dodge the <strong>embers</strong> (Droplet douses them) and jump the <strong>shockwaves</strong>. Rings and card packs respawn — grab them for protection.</p>
+      <p data-i18n-html="help6"><strong>6.</strong> <strong>Speed!</strong> On <strong>ramps</strong>, going down builds speed and jumping while climbing launches you far. To complete a <strong>loop</strong>, arrive running fast — slowly, you pass underneath unharmed. <strong>Charge dash:</strong> standing still, hold <kbd>↓</kbd> and tap <kbd>SPACE</kbd> to charge; release <kbd>↓</kbd> to blast off! The bonus level <strong>Speedy Hills</strong> (opens after beating Level 2) is full of ramps, loops and double routes.</p>
+      <p data-i18n-html="help7"><strong>7.</strong> Use your <strong>cards</strong> (keys <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> or tap). Card packs in the level refill your hand:</p>
       <div class="ajuda-cartas">
-        <div class="ajuda-carta" style="--cor:#e2543e"><svg viewBox="0 0 24 24"><path d="M12 2v3M6 7l12 3-12 3 12 3-12 3v3" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg><b>Salto de Mola</b><small>Pulo gigante na hora</small></div>
-        <div class="ajuda-carta" style="--cor:#3e9be2"><svg viewBox="0 0 24 24"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h8" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg><b>Giro Rápido</b><small>Dash que derrota inimigos</small></div>
-        <div class="ajuda-carta" style="--cor:#f5b301"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" stroke="currentColor" stroke-width="3.4" fill="none"/></svg><b>Arranque de Anel</b><small>Ganha 5 anéis agora</small></div>
-        <div class="ajuda-carta" style="--cor:#e2703a"><svg viewBox="0 0 24 24"><path d="M12 2c2 4 6 6 6 11a6 6 0 1 1-12 0c0-3 2-5 3-7 0 2 1 3 2 3 0-3 0-5 1-7z" fill="currentColor"/></svg><b>Brasa</b><small>Forma de fogo: derrete gelo</small></div>
-        <div class="ajuda-carta" style="--cor:#3a7de2"><svg viewBox="0 0 24 24"><path d="M12 2c3 5 7 8 7 12a7 7 0 1 1-14 0c0-4 4-7 7-12z" fill="currentColor"/></svg><b>Gota</b><small>Forma de água: apaga chamas</small></div>
-        <div class="ajuda-carta" style="--cor:#4caf50"><svg viewBox="0 0 24 24"><path d="M12 22V11M12 11C12 7 9 4 5 4c0 4 3 7 7 7zm0 0c0-4 3-7 7-7 0 4-3 7-7 7z" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round"/></svg><b>Broto</b><small>Cria uma plataforma sob você</small></div>
-        <div class="ajuda-carta" style="--cor:#9b59d0"><svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8z" fill="currentColor"/></svg><b>Evolução</b><small>Cresce e quebra blocos rachados</small></div>
-        <div class="ajuda-carta" style="--cor:#e2c53a"><svg viewBox="0 0 24 24"><path d="M5 22V3m0 1h12l-3 4 3 4H5" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><b>Bandeira Alta</b><small>Escudo: ignora o próximo dano</small></div>
+        <div class="ajuda-carta" style="--cor:#e2543e"><svg viewBox="0 0 24 24"><path d="M12 2v3M6 7l12 3-12 3 12 3-12 3v3" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg><b data-card-name="mola">Spring Jump</b><small data-card-desc="mola">Huge jump right now</small></div>
+        <div class="ajuda-carta" style="--cor:#3e9be2"><svg viewBox="0 0 24 24"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h8" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg><b data-card-name="giro">Speed Spin</b><small data-card-desc="giro">Dash that defeats enemies</small></div>
+        <div class="ajuda-carta" style="--cor:#f5b301"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" stroke="currentColor" stroke-width="3.4" fill="none"/></svg><b data-card-name="anel">Ring Boost</b><small data-card-desc="anel">Gain 5 rings now</small></div>
+        <div class="ajuda-carta" style="--cor:#e2703a"><svg viewBox="0 0 24 24"><path d="M12 2c2 4 6 6 6 11a6 6 0 1 1-12 0c0-3 2-5 3-7 0 2 1 3 2 3 0-3 0-5 1-7z" fill="currentColor"/></svg><b data-card-name="brasa">Ember</b><small data-card-desc="brasa">Fire form: melts ice</small></div>
+        <div class="ajuda-carta" style="--cor:#3a7de2"><svg viewBox="0 0 24 24"><path d="M12 2c3 5 7 8 7 12a7 7 0 1 1-14 0c0-4 4-7 7-12z" fill="currentColor"/></svg><b data-card-name="gota">Droplet</b><small data-card-desc="gota">Water form: douses flames</small></div>
+        <div class="ajuda-carta" style="--cor:#4caf50"><svg viewBox="0 0 24 24"><path d="M12 22V11M12 11C12 7 9 4 5 4c0 4 3 7 7 7zm0 0c0-4 3-7 7-7 0 4-3 7-7 7z" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round"/></svg><b data-card-name="broto">Sprout</b><small data-card-desc="broto">Creates a platform under you</small></div>
+        <div class="ajuda-carta" style="--cor:#9b59d0"><svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8z" fill="currentColor"/></svg><b data-card-name="evolucao">Evolution</b><small data-card-desc="evolucao">Grow and break cracked blocks</small></div>
+        <div class="ajuda-carta" style="--cor:#e2c53a"><svg viewBox="0 0 24 24"><path d="M5 22V3m0 1h12l-3 4 3 4H5" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><b data-card-name="bandeira">High Flag</b><small data-card-desc="bandeira">Shield: ignores the next hit</small></div>
       </div>
     </div>
-    <button class="btn" type="button" data-voltar>← Voltar</button>
+    <button class="btn" type="button" data-voltar data-i18n="back">← Back</button>
   </section>
 
   <!-- JOGO -->
   <section id="tela-game" class="tela" style="display:none">
     <div class="hud">
-      <span id="hud-coracoes" class="hud-coracoes" aria-label="Corações">♥♥♥</span>
+      <span id="hud-coracoes" class="hud-coracoes" data-i18n-aria="heartsAria" aria-label="Hearts">♥♥♥</span>
       <span class="hud-aneis">◯ <strong id="hud-aneis">0</strong></span>
-      <span id="hud-escudo" class="hud-escudo" style="display:none">🛡 escudo</span>
+      <span id="hud-escudo" class="hud-escudo" style="display:none" data-i18n="shield">🛡 shield</span>
       <span id="hud-fase" class="hud-fase"></span>
       <span id="hud-tempo" class="hud-tempo">0.0s</span>
-      <button id="btn-pausa" class="btn-icone" type="button" aria-label="Pausar">⏸</button>
+      <button id="btn-pausa" class="btn-icone" type="button" data-i18n-aria="pauseAria" aria-label="Pause">⏸</button>
     </div>
     <div class="palco">
       <canvas id="jogo" width="960" height="540"></canvas>
       <div id="pausa" class="overlay" style="display:none">
         <div class="overlay-caixa">
-          <h2>Pausa</h2>
-          <button id="btn-continuar" class="btn btn-grande" type="button">Continuar</button>
-          <button id="btn-sair" class="btn" type="button">Sair para o menu</button>
+          <h2 data-i18n="paused">Paused</h2>
+          <button id="btn-continuar" class="btn btn-grande" type="button" data-i18n="resume">Resume</button>
+          <button id="btn-sair" class="btn" type="button" data-i18n="exitMenu">Exit to menu</button>
         </div>
       </div>
     </div>
-    <div id="mao" class="mao" aria-label="Suas cartas"></div>
-    <div class="toque" aria-label="Controles de toque">
-      <button id="btn-esq" class="btn-toque" type="button" aria-label="Esquerda">◀</button>
-      <button id="btn-dir" class="btn-toque" type="button" aria-label="Direita">▶</button>
-      <button id="btn-baixo" class="btn-toque" type="button" aria-label="Baixo (arranque)">⬇</button>
-      <button id="btn-pulo" class="btn-toque btn-pulo" type="button" aria-label="Pular">⬆ Pular</button>
+    <div id="mao" class="mao" data-i18n-aria="handAria" aria-label="Your cards"></div>
+    <div class="toque" data-i18n-aria="touchAria" aria-label="Touch controls">
+      <button id="btn-esq" class="btn-toque" type="button" data-i18n-aria="leftAria" aria-label="Left">◀</button>
+      <button id="btn-dir" class="btn-toque" type="button" data-i18n-aria="rightAria" aria-label="Right">▶</button>
+      <button id="btn-baixo" class="btn-toque" type="button" data-i18n-aria="downAria" aria-label="Down (charge dash)">⬇</button>
+      <button id="btn-pulo" class="btn-toque btn-pulo" type="button" data-i18n-aria="jumpAria" aria-label="Jump"><span data-i18n="jumpLabel">⬆ Jump</span></button>
     </div>
-    <p class="dica">Setas ou A/D anda · ESPAÇO pula · ↓ + ESPAÇO carrega o arranque · 1/2/3 usa a carta · P pausa</p>
+    <p class="dica" data-i18n="hint">Arrows or A/D to move · SPACE to jump · ↓ + SPACE charges the dash · 1/2/3 uses a card · P pauses</p>
   </section>
 
   <!-- FIM DE FASE -->
   <section id="tela-fim" class="tela" style="display:none">
     <div id="confete" aria-hidden="true"></div>
-    <h2 id="fim-titulo">Fase completa!</h2>
+    <h2 id="fim-titulo">Level complete!</h2>
     <p id="fim-estrelas" class="estrelas-grandes">★★★</p>
     <p id="fim-detalhe"></p>
     <nav class="menu">
-      <button id="btn-proxima" class="btn btn-grande" type="button">Próxima fase →</button>
-      <button id="btn-repetir" class="btn" type="button">↻ Repetir fase</button>
-      <button class="btn" type="button" data-voltar>Menu</button>
+      <button id="btn-proxima" class="btn btn-grande" type="button" data-i18n="next">Next level →</button>
+      <button id="btn-repetir" class="btn" type="button" data-i18n="repeat">↻ Replay level</button>
+      <button class="btn" type="button" data-voltar data-i18n="menu">Menu</button>
     </nav>
   </section>
 
   <!-- GAME OVER -->
   <section id="tela-over" class="tela" style="display:none">
-    <h2>Acabaram os corações 💔</h2>
-    <p>Não desista! Pegue mais anéis para se proteger e tente de novo.</p>
+    <h2 data-i18n="overTitle">Out of hearts 💔</h2>
+    <p data-i18n="overText">Don't give up! Grab more rings to protect yourself and try again.</p>
     <nav class="menu">
-      <button id="btn-denovo" class="btn btn-grande" type="button">Tentar de novo</button>
-      <button class="btn" type="button" data-voltar>Menu</button>
+      <button id="btn-denovo" class="btn btn-grande" type="button" data-i18n="tryAgain">Try again</button>
+      <button class="btn" type="button" data-voltar data-i18n="menu">Menu</button>
     </nav>
   </section>
 </main>
 
 <footer>
-  <p>Corrida de Cartas · feito com a equipe indie · <a href="cartas.html">versão cartas (clássica)</a></p>
+  <p><span data-i18n="footer">Corrida de Cartas · made with the indie team · </span><a href="cartas.html" data-i18n="classicLink">Classic card version</a></p>
 </footer>
 
-<script src="plataforma.js?v=7"></script>
+<script src="plataforma.js?v=8"></script>
 </body>
 </html>

@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>Corrida de Cartas — corrida de cartas 1v1</title>
-<meta name="description" content="Corrida de Cartas: vença cruzando 3 fases ou zerando a vida do rival. Carreira solo contra bots e PvP online com salas por código.">
+<title>Corrida de Cartas — 1v1 card race</title>
+<meta name="description" content="Corrida de Cartas: win by crossing 3 stages or reducing your rival's life to zero. Solo career against bots and online PvP with room codes.">
 <link rel="stylesheet" href="styles.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='none' stroke='%23f5b301' stroke-width='5'/%3E%3C/svg%3E">
 </head>
@@ -14,100 +14,101 @@
     <svg viewBox="0 0 32 32" class="logo-anel" aria-hidden="true"><circle cx="16" cy="16" r="11" fill="none" stroke="#f5b301" stroke-width="5"/></svg>
     <div>
       <h1>Corrida de Cartas</h1>
-      <p class="subtitulo">Cruze 3 fases ou zere a vida do rival</p>
+      <p class="subtitulo" data-i18n="subtitle">Cross 3 stages or reduce your rival's life to zero</p>
     </div>
   </div>
-  <button id="btn-som" class="btn-icone" type="button" aria-label="Alternar som">🔊</button>
+  <button id="btn-idioma-cartas" class="btn-icone" type="button" aria-label="Switch language">PT</button>
+  <button id="btn-som" class="btn-icone" type="button" aria-label="Toggle sound">🔊</button>
 </header>
 
 <main id="app">
   <!-- MENU -->
   <section id="screen-home" class="screen">
     <div class="cartao boas-vindas">
-      <p>Uma corrida de cartas por turnos: avance com saltos, turbos e criaturas elementais que evoluem. Vença cruzando as <strong>3 fases</strong> (6 de avanço cada) ou reduzindo a vida do rival de <strong>15 a 0</strong>.</p>
+      <p data-i18n-html="welcome">A turn-based card race: advance with jumps, boosts and evolving elemental creatures. Win by crossing the <strong>3 stages</strong> (6 progress each) or by reducing your rival's life from <strong>15 to 0</strong>.</p>
       <p id="home-resumo" class="resumo"></p>
     </div>
     <nav class="menu">
-      <button class="btn btn-primario" data-nav="career" type="button">🏁 Carreira Solo</button>
-      <button class="btn" data-nav="pvp" type="button">⚔️ PvP Online</button>
-      <button class="btn" data-nav="training" type="button">🤖 Treinar PvP</button>
-      <button class="btn" data-nav="local2p" type="button">👥 Dois Jogadores (neste aparelho)</button>
-      <button class="btn" data-nav="deck" type="button">🃏 Meu Baralho</button>
-      <button class="btn" data-nav="help" type="button">📖 Como Jogar</button>
-      <button class="btn" data-nav="backstage" type="button">🎬 Bastidores e Produção</button>
+      <button class="btn btn-primario" data-nav="career" type="button" data-i18n="career">🏁 Solo Career</button>
+      <button class="btn" data-nav="pvp" type="button" data-i18n="pvp">⚔️ Online PvP</button>
+      <button class="btn" data-nav="training" type="button" data-i18n="training">🤖 PvP Training</button>
+      <button class="btn" data-nav="local2p" type="button" data-i18n="local2p">👥 Two Players (this device)</button>
+      <button class="btn" data-nav="deck" type="button" data-i18n="deck">🃏 My Deck</button>
+      <button class="btn" data-nav="help" type="button" data-i18n="howto">📖 How to Play</button>
+      <button class="btn" data-nav="backstage" type="button" data-i18n="backstage">🎬 Behind the Scenes</button>
     </nav>
   </section>
 
   <!-- CARREIRA -->
   <section id="screen-career" class="screen hidden">
-    <button class="btn btn-voltar" data-nav="home" type="button">← Menu</button>
-    <h2>Carreira Solo</h2>
-    <p class="dica">Vença as bases em ordem para desbloquear cartas novas e trocas de baralho.</p>
+    <button class="btn btn-voltar" data-nav="home" type="button" data-i18n="menu">← Menu</button>
+    <h2 data-i18n="careerTitle">Solo Career</h2>
+    <p class="dica" data-i18n="careerHint">Beat the bases in order to unlock new cards and deck swaps.</p>
     <div id="career-map" class="mapa"></div>
     <div id="career-stats" class="cartao"></div>
-    <button id="btn-reset-career" class="btn btn-perigo" type="button">Reiniciar carreira do zero</button>
+    <button id="btn-reset-career" class="btn btn-perigo" type="button" data-i18n="resetCareer">Restart career from scratch</button>
   </section>
 
   <!-- BARALHO -->
   <section id="screen-deck" class="screen hidden">
-    <button class="btn btn-voltar" data-nav="home" type="button">← Menu</button>
-    <h2 id="deck-title">Meu Baralho</h2>
+    <button class="btn btn-voltar" data-nav="home" type="button" data-i18n="menu">← Menu</button>
+    <h2 id="deck-title" data-i18n="deckTitle">My Deck</h2>
     <p id="deck-info" class="dica"></p>
     <div id="deck-grid" class="grade-cartas"></div>
     <div class="acoes-fixas">
-      <button id="btn-deck-save" class="btn btn-primario" type="button">Salvar baralho</button>
-      <button id="btn-deck-reset" class="btn" type="button">Voltar ao baralho inicial</button>
+      <button id="btn-deck-save" class="btn btn-primario" type="button" data-i18n="deckSave">Save deck</button>
+      <button id="btn-deck-reset" class="btn" type="button" data-i18n="deckReset">Back to the starter deck</button>
     </div>
   </section>
 
   <!-- PVP LOBBY -->
   <section id="screen-pvp" class="screen hidden">
-    <button class="btn btn-voltar" data-nav="home" type="button">← Menu</button>
-    <h2>PvP Online</h2>
+    <button class="btn btn-voltar" data-nav="home" type="button" data-i18n="menu">← Menu</button>
+    <h2 data-i18n="pvpTitle">Online PvP</h2>
     <div id="pvp-offline" class="cartao hidden">
-      <h3>PvP online ainda não ativado</h3>
+      <h3 data-i18n="pvpOffTitle">Online PvP not enabled yet</h3>
       <p>Este site está em <strong>modo local</strong>: a carreira solo, o Treinar PvP e o modo de dois jogadores funcionam sem internet. Para jogar online com amigos, o dono do site precisa ativar o backend gratuito do Supabase (5 minutos) — o passo a passo está no <strong>README.md</strong> do pacote e resumido em Bastidores.</p>
     </div>
     <div id="pvp-online">
       <div class="cartao">
-        <label class="campo">Seu nome de jogador
+        <label class="campo"><span data-i18n="pvpName">Your player name</span>
           <input id="pvp-name" type="text" maxlength="24" placeholder="Ex.: Lucas" autocomplete="nickname">
         </label>
-        <label class="campo">Regra da arena (ao criar sala)
+        <label class="campo"><span data-i18n="pvpRule">Arena rule (when creating a room)</span>
           <select id="pvp-base">
-            <option value="4" selected>Fortaleza Mista (alterna 1/2/3)</option>
-            <option value="1">Ponte de Blocos</option>
-            <option value="2">Pista de Anéis</option>
-            <option value="3">Arena Elemental</option>
+            <option value="4" selected data-i18n="base4">Mixed Fortress (alternates 1/2/3)</option>
+            <option value="1" data-i18n="base1">Block Bridge</option>
+            <option value="2" data-i18n="base2">Ring Track</option>
+            <option value="3" data-i18n="base3">Elemental Arena</option>
           </select>
         </label>
-        <button id="btn-pvp-create" class="btn btn-primario" type="button">Criar sala</button>
-        <button id="btn-pvp-deck" class="btn" type="button">Editar baralho PvP</button>
+        <button id="btn-pvp-create" class="btn btn-primario" type="button" data-i18n="pvpCreate">Create room</button>
+        <button id="btn-pvp-deck" class="btn" type="button" data-i18n="pvpDeck">Edit PvP deck</button>
       </div>
       <div class="cartao">
-        <label class="campo">Código da sala (6 caracteres)
+        <label class="campo"><span data-i18n="pvpCode">Room code (6 characters)</span>
           <input id="pvp-code" type="text" maxlength="6" placeholder="Ex.: K7QX2M" autocomplete="off" style="text-transform:uppercase">
         </label>
-        <button id="btn-pvp-join" class="btn btn-primario" type="button">Entrar na sala</button>
+        <button id="btn-pvp-join" class="btn btn-primario" type="button" data-i18n="pvpJoin">Join room</button>
       </div>
       <div id="pvp-stats" class="cartao"></div>
     </div>
     <div id="pvp-waiting" class="cartao hidden">
-      <h3>Sala criada!</h3>
-      <p>Compartilhe este código com o seu rival:</p>
+      <h3 data-i18n="roomCreated">Room created!</h3>
+      <p data-i18n="roomShare">Share this code with your rival:</p>
       <p class="codigo-sala" id="pvp-room-code">------</p>
-      <button id="btn-pvp-copy" class="btn" type="button">Copiar código</button>
-      <button id="btn-pvp-cancel" class="btn btn-perigo" type="button">Cancelar sala</button>
-      <p class="dica">Aguardando o rival entrar…</p>
+      <button id="btn-pvp-copy" class="btn" type="button" data-i18n="roomCopy">Copy code</button>
+      <button id="btn-pvp-cancel" class="btn btn-perigo" type="button" data-i18n="roomCancel">Cancel room</button>
+      <p class="dica" data-i18n="roomWait">Waiting for your rival to join…</p>
     </div>
   </section>
 
   <!-- PARTIDA -->
   <section id="screen-match" class="screen hidden">
     <div class="partida-topo">
-      <button id="btn-match-quit" class="btn btn-voltar" type="button">← Sair</button>
+      <button id="btn-match-quit" class="btn btn-voltar" type="button" data-i18n="quit">← Leave</button>
       <div class="partida-info">
-        <strong id="match-title">Partida</strong>
+        <strong id="match-title" data-i18n="match">Match</strong>
         <span id="match-rule" class="dica"></span>
       </div>
       <div id="match-timer" class="relogio hidden">60s</div>
@@ -115,7 +116,7 @@
 
     <div id="panel-rival" class="painel-lado rival"></div>
 
-    <div class="pista" id="track" aria-label="Pista da corrida">
+    <div class="pista" id="track" aria-label="Race track">
       <div class="pista-linha" id="track-rival"></div>
       <div class="pista-linha" id="track-me"></div>
     </div>
@@ -128,22 +129,22 @@
     <div id="hand" class="mao"></div>
 
     <div class="acoes-partida">
-      <button id="btn-end-turn" class="btn btn-primario" type="button">Encerrar turno</button>
-      <button id="btn-restart-match" class="btn" type="button">Reiniciar partida</button>
-      <button id="btn-forfeit" class="btn btn-perigo hidden" type="button">Desistir</button>
-      <button id="btn-claim" class="btn btn-perigo hidden" type="button">Reivindicar vitória</button>
+      <button id="btn-end-turn" class="btn btn-primario" type="button" data-i18n="endTurn">End turn</button>
+      <button id="btn-restart-match" class="btn" type="button" data-i18n="restartMatch">Restart match</button>
+      <button id="btn-forfeit" class="btn btn-perigo hidden" type="button" data-i18n="forfeit">Forfeit</button>
+      <button id="btn-claim" class="btn btn-perigo hidden" type="button" data-i18n="claim">Claim victory</button>
     </div>
 
     <details class="log-box" open>
-      <summary>Registro da partida</summary>
+      <summary data-i18n="matchLog">Match log</summary>
       <ul id="match-log"></ul>
     </details>
   </section>
 
   <!-- COMO JOGAR -->
   <section id="screen-help" class="screen hidden">
-    <button class="btn btn-voltar" data-nav="home" type="button">← Menu</button>
-    <h2>Como Jogar</h2>
+    <button class="btn btn-voltar" data-nav="home" type="button" data-i18n="menu">← Menu</button>
+    <h2 data-i18n="howtoTitle">How to Play</h2>
     <div class="cartao texto">
       <h3>Objetivo</h3>
       <p>Cruze as <strong>3 fases</strong> primeiro (cada fase pede 6 pontos de avanço; o excedente passa para a fase seguinte) ou reduza a vida do rival de <strong>15 a 0</strong>.</p>
@@ -162,8 +163,8 @@
 
   <!-- BASTIDORES -->
   <section id="screen-backstage" class="screen hidden">
-    <button class="btn btn-voltar" data-nav="home" type="button">← Menu</button>
-    <h2>Bastidores e Produção</h2>
+    <button class="btn btn-voltar" data-nav="home" type="button" data-i18n="menu">← Menu</button>
+    <h2 data-i18n="backstageTitle">Behind the Scenes</h2>
     <div class="cartao texto">
       <h3>A equipe mínima que fez este jogo</h3>
       <p><strong>Game Designer</strong> (regras, cartas e balanceamento), <strong>Programador</strong> (motor puro e servidor autoritativo), <strong>Artista + Arte Técnica</strong> (tema original em SVG/CSS, animações e som sintetizado), <strong>Produtor</strong> (escopo em fases: solo → expansão → PvP → produção pública) e <strong>QA</strong> (testes automatizados, simulações bot×bot e inspeções independentes).</p>
@@ -179,17 +180,17 @@
 <!-- MODAIS -->
 <div id="modal-surprise" class="modal hidden" role="dialog" aria-modal="true">
   <div class="modal-caixa">
-    <h3>🎁 Bloco surpresa!</h3>
-    <p>Você está 1 fase atrás. Escolha um efeito de recuperação:</p>
-    <button class="btn btn-primario" data-surprise="resource" type="button">+2 de recurso neste turno</button>
-    <button class="btn" data-surprise="unblock" type="button">Remover meu bloqueio</button>
-    <button class="btn" data-surprise="damage" type="button">Causar 2 de dano ao rival</button>
+    <h3 data-i18n="surpriseTitle">🎁 Surprise block!</h3>
+    <p data-i18n="surpriseText">You are 1 stage behind. Choose a comeback effect:</p>
+    <button class="btn btn-primario" data-surprise="resource" type="button" data-i18n="surpriseRes">+2 resource this turn</button>
+    <button class="btn" data-surprise="unblock" type="button" data-i18n="surpriseUnblock">Remove my block</button>
+    <button class="btn" data-surprise="damage" type="button" data-i18n="surpriseDmg">Deal 2 damage to your rival</button>
   </div>
 </div>
 
 <div id="modal-result" class="modal hidden" role="dialog" aria-modal="true">
   <div class="modal-caixa">
-    <h3 id="result-title">Fim da partida</h3>
+    <h3 id="result-title" data-i18n="resultTitle">Match over</h3>
     <p id="result-text"></p>
     <p id="result-reward" class="recompensa"></p>
     <div id="result-actions" class="acoes-modal"></div>
@@ -198,20 +199,20 @@
 
 <div id="modal-confirm" class="modal hidden" role="dialog" aria-modal="true">
   <div class="modal-caixa">
-    <h3 id="confirm-title">Confirmar</h3>
+    <h3 id="confirm-title" data-i18n="confirmTitle">Confirm</h3>
     <p id="confirm-text"></p>
     <div class="acoes-modal">
-      <button id="btn-confirm-yes" class="btn btn-perigo" type="button">Sim, apagar tudo</button>
-      <button id="btn-confirm-no" class="btn" type="button">Cancelar</button>
+      <button id="btn-confirm-yes" class="btn btn-perigo" type="button" data-i18n="confirmYes">Yes, erase everything</button>
+      <button id="btn-confirm-no" class="btn" type="button" data-i18n="cancel">Cancel</button>
     </div>
   </div>
 </div>
 
 <div id="gate" class="modal hidden" role="dialog" aria-modal="true">
   <div class="modal-caixa">
-    <h3 id="gate-title">Passe o aparelho</h3>
-    <p id="gate-text">A mão do próximo jogador está escondida.</p>
-    <button id="btn-gate-ok" class="btn btn-primario" type="button">Sou eu — mostrar minha mão</button>
+    <h3 id="gate-title" data-i18n="gateTitle">Pass the device</h3>
+    <p id="gate-text" data-i18n="gateText">The next player's hand is hidden.</p>
+    <button id="btn-gate-ok" class="btn btn-primario" type="button" data-i18n="gateOk">That's me — show my hand</button>
   </div>
 </div>
 
@@ -219,6 +220,38 @@
 <div id="floaters"></div>
 <div id="toast" class="toast hidden"></div>
 
+
+<script>
+/* Idioma EN/PT da versão clássica: partilha a escolha com o jogo de plataforma
+   (cc_plataforma_v1.lang). Predefinido: inglês. Traduz a interface estática
+   principal; textos dinâmicos gerados pelo motor clássico (app.js) ficam em PT. */
+(function () {
+  var KEY = "cc_plataforma_v1";
+  var I18N = {
+    en: { subtitle:"Cross 3 stages or reduce your rival's life to zero", welcome:"A turn-based card race: advance with jumps, boosts and evolving elemental creatures. Win by crossing the <strong>3 stages</strong> (6 progress each) or by reducing your rival's life from <strong>15 to 0</strong>.", career:"🏁 Solo Career", pvp:"⚔️ Online PvP", training:"🤖 PvP Training", local2p:"👥 Two Players (this device)", deck:"🃏 My Deck", howto:"📖 How to Play", backstage:"🎬 Behind the Scenes", menu:"← Menu", careerTitle:"Solo Career", careerHint:"Beat the bases in order to unlock new cards and deck swaps.", resetCareer:"Restart career from scratch", deckTitle:"My Deck", deckSave:"Save deck", deckReset:"Back to the starter deck", pvpTitle:"Online PvP", pvpOffTitle:"Online PvP not enabled yet", pvpName:"Your player name", pvpRule:"Arena rule (when creating a room)", base4:"Mixed Fortress (alternates 1/2/3)", base1:"Block Bridge", base2:"Ring Track", base3:"Elemental Arena", pvpCreate:"Create room", pvpDeck:"Edit PvP deck", pvpCode:"Room code (6 characters)", pvpJoin:"Join room", roomCreated:"Room created!", roomShare:"Share this code with your rival:", roomCopy:"Copy code", roomCancel:"Cancel room", roomWait:"Waiting for your rival to join…", quit:"← Leave", match:"Match", endTurn:"End turn", restartMatch:"Restart match", forfeit:"Forfeit", claim:"Claim victory", matchLog:"Match log", howtoTitle:"How to Play", backstageTitle:"Behind the Scenes", surpriseTitle:"🎁 Surprise block!", surpriseText:"You are 1 stage behind. Choose a comeback effect:", surpriseRes:"+2 resource this turn", surpriseUnblock:"Remove my block", surpriseDmg:"Deal 2 damage to your rival", resultTitle:"Match over", confirmTitle:"Confirm", confirmYes:"Yes, erase everything", cancel:"Cancel", gateTitle:"Pass the device", gateText:"The next player's hand is hidden.", gateOk:"That's me — show my hand", langBtn:"PT", soundAria:"Toggle sound", langAria:"Switch language" },
+    pt: { subtitle:"Cruze 3 fases ou zere a vida do rival", welcome:"Uma corrida de cartas por turnos: avance com saltos, turbos e criaturas elementais que evoluem. Vença cruzando as <strong>3 fases</strong> (6 de avanço cada) ou reduzindo a vida do rival de <strong>15 a 0</strong>.", career:"🏁 Carreira Solo", pvp:"⚔️ PvP Online", training:"🤖 Treinar PvP", local2p:"👥 Dois Jogadores (neste aparelho)", deck:"🃏 Meu Baralho", howto:"📖 Como Jogar", backstage:"🎬 Bastidores e Produção", menu:"← Menu", careerTitle:"Carreira Solo", careerHint:"Vença as bases em ordem para desbloquear cartas novas e trocas de baralho.", resetCareer:"Reiniciar carreira do zero", deckTitle:"Meu Baralho", deckSave:"Salvar baralho", deckReset:"Voltar ao baralho inicial", pvpTitle:"PvP Online", pvpOffTitle:"PvP online ainda não ativado", pvpName:"Seu nome de jogador", pvpRule:"Regra da arena (ao criar sala)", base4:"Fortaleza Mista (alterna 1/2/3)", base1:"Ponte de Blocos", base2:"Pista de Anéis", base3:"Arena Elemental", pvpCreate:"Criar sala", pvpDeck:"Editar baralho PvP", pvpCode:"Código da sala (6 caracteres)", pvpJoin:"Entrar na sala", roomCreated:"Sala criada!", roomShare:"Compartilhe este código com o seu rival:", roomCopy:"Copiar código", roomCancel:"Cancelar sala", roomWait:"Aguardando o rival entrar…", quit:"← Sair", match:"Partida", endTurn:"Encerrar turno", restartMatch:"Reiniciar partida", forfeit:"Desistir", claim:"Reivindicar vitória", matchLog:"Registro da partida", howtoTitle:"Como Jogar", backstageTitle:"Bastidores e Produção", surpriseTitle:"🎁 Bloco surpresa!", surpriseText:"Você está 1 fase atrás. Escolha um efeito de recuperação:", surpriseRes:"+2 de recurso neste turno", surpriseUnblock:"Remover meu bloqueio", surpriseDmg:"Causar 2 de dano ao rival", resultTitle:"Fim da partida", confirmTitle:"Confirmar", confirmYes:"Sim, apagar tudo", cancel:"Cancelar", gateTitle:"Passe o aparelho", gateText:"A mão do próximo jogador está escondida.", gateOk:"Sou eu — mostrar minha mão", langBtn:"EN", soundAria:"Alternar som", langAria:"Alternar idioma" }
+  };
+  function loadSave() { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { return {}; } }
+  var lang = loadSave().lang === "pt" ? "pt" : "en";
+  function apply(l) {
+    lang = l === "pt" ? "pt" : "en";
+    var t = I18N[lang];
+    document.documentElement.lang = lang === "pt" ? "pt-BR" : "en";
+    document.title = lang === "pt" ? "Corrida de Cartas — corrida de cartas 1v1" : "Corrida de Cartas — 1v1 card race";
+    document.querySelectorAll("[data-i18n]").forEach(function (el) { if (t[el.dataset.i18n] != null) el.textContent = t[el.dataset.i18n]; });
+    document.querySelectorAll("[data-i18n-html]").forEach(function (el) { if (t[el.dataset.i18nHtml] != null) el.innerHTML = t[el.dataset.i18nHtml]; });
+    var b = document.getElementById("btn-idioma-cartas");
+    if (b) { b.textContent = t.langBtn; b.setAttribute("aria-label", t.langAria); }
+    var snd = document.getElementById("btn-som");
+    if (snd) snd.setAttribute("aria-label", t.soundAria);
+    var sv = loadSave(); sv.lang = lang;
+    try { localStorage.setItem(KEY, JSON.stringify(sv)); } catch (e) {}
+  }
+  var btn = document.getElementById("btn-idioma-cartas");
+  if (btn) btn.addEventListener("click", function () { apply(lang === "en" ? "pt" : "en"); });
+  apply(lang);
+})();
+</script>
 <script src="config.js"></script>
 <script type="module" src="app.js"></script>
 </body>
