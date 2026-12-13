@@ -59,6 +59,36 @@ function hazardOutcome(rings, shield) {
   if (rings > 0) return { rings: 0, shield: false, heartsDelta: 0 };
   return { rings: 0, shield: false, heartsDelta: -1 };
 }
+function springCanReach(m, p) { // a mola m alcança a plataforma p?
+  const rise = m.y - p.y;
+  if (rise < 40 || rise > springHeight() - 15) return false;
+  const dist = m.x < p.x ? p.x - m.x : m.x > p.x + p.w ? m.x - (p.x + p.w) : 0;
+  return dist <= PHYS.SPEED * airtimeToRise(rise, MECH.SPRING_V) * 0.7;
+}
+
+// ---------------- Chefe final: Golem de Pedra (constantes puras) ----------------
+// Luta justa por desenho: ataques telegrafados, brasas com janela de reação
+// larga, onda do pisão mais baixa que o pulo e atordoamento para sair.
+const BOSS = {
+  W: 84, H: 110, HP: 3,
+  PATROL_MIN: 150, PATROL_MAX: 726, // limites do x (canto esquerdo) na arena
+  SPEED: [55, 75, 95],               // velocidade por fase (hp 3, 2, 1)
+  ATTACK_EVERY: [3.4, 2.8, 2.3],     // pausa entre ataques
+  EMBERS: [2, 3, 3],                 // brasas por cuspe
+  EMBER_GAP: 0.28,                   // espaçamento entre brasas (s)
+  EMBER_GRAV: 1400, EMBER_R: 9,
+  TELEGRAPH_SPIT: 0.45, TELEGRAPH_STOMP: 0.4,
+  STUN: 1.5, INVULN_AFTER: 0.6, BOUNCE: 620,
+  JUMP_V: 720, JUMP_GRAV_MULT: 1.15, // pisão
+  WAVE_SPEED: 260, WAVE_W: 34, WAVE_H: 26,
+  MIN_REACTION: 0.6,
+};
+// Tempo de voo da brasa: nunca abaixo de 0,78s (janela de reação generosa).
+function emberFlightTime(dx) { return Math.max(0.78, Math.min(1.15, Math.abs(dx) / 430)); }
+function emberVelocity(x0, y0, x1, y1) { // arco balístico que pousa no alvo
+  const T = emberFlightTime(x1 - x0);
+  return { vx: (x1 - x0) / T, vy: (y1 - y0 - 0.5 * BOSS.EMBER_GRAV * T * T) / T, T };
+}
 
 // a,b: {x,y,w} (y = topo). need: 'broto' | 'dash' | 'mola' | 'spring' | undefined
 function canReach(a, b, need) {
@@ -308,6 +338,29 @@ const LEVELS = [
     perigos: [], molas: [{ x: 2620, y: 460 }], correntes: [],
     bandeira: { x: 4220, y: 460 }, inicio: { x: 60, y: 420 },
   },
+  // ---------------- CHEFE FINAL ----------------
+  {
+    nome: "Arena do Golem", tema: "golem", par: 180, largura: 960,
+    plataformas: [
+      P(0, 460, 960, 80), P(60, 350, 170), P(730, 330, 170), P(400, 210, 160),
+    ],
+    rota: [0],
+    // anéis com respawn: nunca ficar sem escudo durante a luta
+    aneis: [].concat(ringLine(300, 420, 2), ringLine(626, 420, 2), ringLine(120, 314, 2), ringLine(790, 294, 2), ringLine(460, 174, 2))
+      .map((r) => ({ x: r.x, y: r.y, respawn: 6 })),
+    inimigos: [], espinhos: [],
+    checkpoints: [{ x: 70, y: 460 }],
+    pacotes: [
+      { x: 145, y: 314, give: "gota" }, { x: 815, y: 294, give: "mola" }, { x: 430, y: 420, give: "bandeira" },
+    ],
+    placas: [
+      { x: 210, y: 460, texto: "Pise na cabeça do Golem 3 vezes!" },
+    ],
+    pads: [], barreiras: [], coracoes: [{ x: 480, y: 170 }],
+    perigos: [], molas: [{ x: 480, y: 460 }], correntes: [],
+    boss: { x: 640 },
+    bandeira: { x: 480, y: 460 }, inicio: { x: 50, y: 420 },
+  },
 ];
 
 // ---------------- Validação de completabilidade (pura) ----------------
@@ -343,13 +396,9 @@ function validateLevel(level) {
   }
   // molas: cada uma alcança uma plataforma acima
   for (const m of level.molas || []) {
-    const ok = plats.some((p) => {
-      const rise = m.y - p.y;
-      if (rise < 40 || rise > springHeight() - 15) return false;
-      const dist = m.x < p.x ? p.x - m.x : m.x > p.x + p.w ? m.x - (p.x + p.w) : 0;
-      return dist <= PHYS.SPEED * airtimeToRise(rise, MECH.SPRING_V) * 0.7;
-    });
-    if (!ok) problems.push(`mola em x=${m.x} não alcança plataforma nenhuma`);
+    if (!plats.some((p) => springCanReach(m, p))) {
+      problems.push(`mola em x=${m.x} não alcança plataforma nenhuma`);
+    }
   }
   // perigos (lava/água): checkpoint/início antes e rota sem tocar no perigo
   const spawns = [level.inicio.x].concat((level.checkpoints || []).map((c) => c.x));
@@ -378,11 +427,60 @@ function validateLevel(level) {
   if (!(level.bandeira.x >= last.x && level.bandeira.x <= last.x + last.w)) {
     problems.push("bandeira fora da última plataforma da rota");
   }
+  if (level.boss) problems.push(...validateBoss(level));
+  return problems;
+}
+
+// Validação da luta contra o chefe: cabeça alcançável, ataques desviáveis
+// e recursos com respawn (sem softlock).
+function validateBoss(level) {
+  const problems = [];
+  const B = BOSS;
+  const floor = level.plataformas.find((p) => p.type === "solid" && p.x === 0 && p.x + p.w >= level.largura);
+  if (!floor) { problems.push("arena sem chão completo (risco de queda infinita)"); return problems; }
+  const floorY = floor.y;
+  const headY = floorY - B.H; // topo da cabeça do golem em pé no chão
+  // cabeça alcançável: do chão (pulo), de cada plataforma e da mola
+  if (!(floorY - maxJumpHeight() < headY - 20)) problems.push("cabeça do golem inalcançável do chão");
+  for (const pl of level.plataformas) {
+    if (pl === floor) continue;
+    const reachable = canReach(floor, pl) || (level.molas || []).some((m) => springCanReach(m, pl));
+    if (!reachable) problems.push(`plataforma da arena em x=${pl.x} inalcançável`);
+    if (!(pl.y - maxJumpHeight() < headY)) problems.push(`da plataforma x=${pl.x} não se alcança a cabeça`);
+  }
+  if (!(level.molas || []).length) problems.push("arena sem mola");
+  for (const m of level.molas || []) {
+    if (!(m.y - springHeight() < headY - 40)) problems.push(`mola em x=${m.x} não alcança a cabeça do golem`);
+  }
+  // brasas desviáveis: janela de reação e espaço para fugir do pouso
+  const tMin = emberFlightTime(0);
+  if (tMin < B.MIN_REACTION) problems.push(`brasa sem janela de reação (${tMin.toFixed(2)}s)`);
+  if (PHYS.SPEED * tMin < 120) problems.push("sem espaço para desviar da brasa");
+  // onda do pisão saltável: baixa, mais lenta que o jogador, cruzamento curto
+  if (!(B.WAVE_H < maxJumpHeight() * 0.5)) problems.push("onda do pisão alta demais");
+  if (!(B.WAVE_SPEED < PHYS.SPEED)) problems.push("onda do pisão mais rápida que o jogador");
+  const airtime = jumpRange(0) / PHYS.SPEED;
+  if (!((B.WAVE_W + PHYS.PLAYER_W) / B.WAVE_SPEED < airtime * 0.7)) problems.push("onda do pisão larga/rápida demais para saltar");
+  // pisão telegrafado: aviso total (agachamento + voo) confortável
+  const stompWarn = B.TELEGRAPH_STOMP + 2 * (B.JUMP_V / (PHYS.GRAV * B.JUMP_GRAV_MULT));
+  if (stompWarn < 0.8) problems.push(`pisão com aviso curto demais (${stompWarn.toFixed(2)}s)`);
+  // recursos com respawn: anéis, pacotes úteis e checkpoint na entrada
+  if (level.aneis.filter((r) => r.respawn > 0).length < 4) problems.push("anéis com respawn insuficientes na arena");
+  for (const need of ["gota", "mola", "bandeira"]) {
+    if (!level.pacotes.some((p) => p.give === need)) problems.push(`arena sem pacote de ${need}`);
+  }
+  if (!level.checkpoints.some((c) => c.x < 200)) problems.push("arena sem checkpoint na entrada");
+  // patrulha com margem de fuga dos dois lados
+  if (B.PATROL_MIN < 110 || level.largura - (B.PATROL_MAX + B.W) < 110) problems.push("patrulha do golem sem margem de fuga");
+  // bounce da pisada + atordoamento dão tempo de sair de cima do golem
+  if (!(PHYS.SPEED * B.STUN > B.W + PHYS.PLAYER_W)) problems.push("atordoamento curto demais para sair");
+  if (!((B.BOUNCE * B.BOUNCE) / (2 * PHYS.GRAV) > 50)) problems.push("bounce da pisada fraco demais");
+  if (!(B.SPEED[2] < PHYS.SPEED * 0.4)) problems.push("golem rápido demais na fase 3");
   return problems;
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, MECH, CARDS, DECK, LEVELS, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome };
+  module.exports = { PHYS, MECH, BOSS, CARDS, DECK, LEVELS, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, emberFlightTime, emberVelocity, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome };
 }
 
 /* ============================================================
@@ -426,6 +524,10 @@ if (typeof document !== "undefined") {
     flag: () => { beep(523, 0.12, "triangle", 0.06); setTimeout(() => beep(659, 0.12, "triangle", 0.06), 110); setTimeout(() => beep(784, 0.2, "triangle", 0.06), 220); },
     pack: () => beep(660, 0.1, "sine", 0.05, 990),
     break: () => beep(140, 0.18, "sawtooth", 0.06, 60),
+    bossHit: () => beep(130, 0.25, "sawtooth", 0.07, 55),       // grunhido grave ao pisar
+    bossThud: () => beep(72, 0.3, "sine", 0.1, 40),             // estrondo do pisão
+    spit: () => beep(420, 0.12, "square", 0.04, 180),
+    bossDie: () => { beep(220, 0.5, "sawtooth", 0.07, 40); setTimeout(() => beep(523, 0.14, "triangle", 0.06), 300); setTimeout(() => beep(659, 0.14, "triangle", 0.06), 420); setTimeout(() => beep(784, 0.3, "triangle", 0.06), 540); },
   };
 
   // ---------- estado ----------
@@ -433,11 +535,13 @@ if (typeof document !== "undefined") {
     screen: "menu", levelIdx: 0, level: null,
     player: null, cam: { x: 0, y: 0 }, time: 0, ringsGot: 0,
     hand: [], cardCd: 0, tempPlats: [], particles: [], keys: {}, paused: false,
+    boss: null, finished: false, shake: 0, shakeMag: 0,
   };
+  window.__cc = G; // gancho de testes (harness lê o estado do jogo)
 
   function cloneLevel(idx) {
     const L = JSON.parse(JSON.stringify(LEVELS[idx]));
-    L.aneis.forEach((r) => (r.got = false));
+    L.aneis.forEach((r) => { r.got = false; r.respawnT = 0; r.counted = false; });
     L.inimigos.forEach((e) => { e.dir = 1; e.x0 = e.x; e.dead = false; e.w = 30; e.h = 26; });
     L.pacotes.forEach((p) => (p.cd = 0));
     L.coracoes.forEach((c) => (c.got = false));
@@ -469,6 +573,14 @@ if (typeof document !== "undefined") {
       runT: 0, boostT: 0,
     };
     G.cam.x = 0;
+    G.finished = false; G.shake = 0;
+    G.boss = null;
+    if (G.level.boss) {
+      G.boss = makeBoss(G.level.boss);
+      const fl = G.level.plataformas.find((pl) => pl.x === 0 && pl.x + pl.w >= G.level.largura);
+      G.boss.floorY = fl ? fl.y : 460;
+      G.boss.y = G.boss.floorY - BOSS.H;
+    }
     showScreen("game");
     $("#hud-fase").textContent = `Fase ${idx + 1} · ${G.level.nome}`;
     updateHud();
@@ -577,6 +689,8 @@ if (typeof document !== "undefined") {
   }
 
   function finishLevel() {
+    if (G.finished) return;
+    G.finished = true;
     const L = G.level;
     const total = L.aneis.length;
     const pct = total ? G.ringsGot / total : 1;
@@ -587,15 +701,17 @@ if (typeof document !== "undefined") {
     save.unlocked = Math.max(save.unlocked, Math.min(LEVELS.length, G.levelIdx + 2));
     persist();
     sfx.flag();
-    const last = G.levelIdx === LEVELS.length - 1;
-    $("#fim-titulo").textContent = last ? "Você zerou o jogo! 🏆" : "Fase completa!";
+    const last = G.levelIdx === LEVELS.length - 1;   // chefe vencido = jogo zerado
+    const mundo2done = G.levelIdx === 7;             // Noite Veloz: falta o chefe
+    $("#fim-titulo").textContent = last ? "Você zerou o jogo! 🏆" : mundo2done ? "Mundo 2 completo!" : "Fase completa!";
     // estrelas a aparecer uma a uma (animação CSS)
     $("#fim-estrelas").innerHTML = [0, 1, 2].map((i) =>
       i < stars ? `<span class="estrela-pop" style="animation-delay:${(i * 0.22).toFixed(2)}s">★</span>` : '<span class="estrela-vazia">☆</span>'
     ).join("");
-    confetti(last ? 110 : 42);
+    confetti(last ? 150 : 42);
     $("#fim-detalhe").textContent = `Tempo: ${G.time.toFixed(1)}s · Anéis: ${G.ringsGot}/${total}` +
-      (last ? ` · Estrelas totais: ${Object.values(save.stars).reduce((a, b) => a + b, 0)}/${LEVELS.length * 3}` : "");
+      (last ? ` · Estrelas totais: ${Object.values(save.stars).reduce((a, b) => a + b, 0)}/${LEVELS.length * 3}` :
+        mundo2done ? " · Falta o chefe: a Arena do Golem te espera! 👑" : "");
     $("#btn-proxima").style.display = last ? "none" : "";
     G.screen = "fim";
     showScreen("fim");
@@ -615,6 +731,7 @@ if (typeof document !== "undefined") {
     if (G.screen !== "game" || G.paused) return;
     const p = G.player, L = G.level;
     G.time += dt;
+    if (G.shake > 0) G.shake -= dt;
     if (G.cardCd > 0) G.cardCd -= dt;
     if (p.invuln > 0) p.invuln -= dt;
     if (p.buffer > 0) p.buffer -= dt;
@@ -629,6 +746,10 @@ if (typeof document !== "undefined") {
     }
     G.tempPlats = G.tempPlats.filter((t) => (t.ttl -= dt) > 0);
     L.pacotes.forEach((pk) => { if (pk.cd > 0) pk.cd -= dt; });
+    // anéis com respawn (arena do chefe): voltam passado o tempo
+    for (const r of L.aneis) {
+      if (r.got && r.respawnT > 0) { r.respawnT -= dt; if (r.respawnT <= 0) r.got = false; }
+    }
     // plataformas móveis: posição determinística por tempo; transportam quem está em cima
     for (const m of L._movers) {
       const s = pingpong((G.time + (m.phase || 0) * m.period) / m.period);
@@ -717,7 +838,10 @@ if (typeof document !== "undefined") {
     // anéis
     for (const r of L.aneis) {
       if (!r.got && Math.abs(p.x + p.w / 2 - r.x) < 26 && Math.abs(p.y + p.h / 2 - r.y) < 30) {
-        r.got = true; p.rings += 1; G.ringsGot += 1; sfx.ring(); updateHud();
+        r.got = true; p.rings += 1;
+        if (!r.counted) { r.counted = true; G.ringsGot += 1; } // respawn não infla as estrelas
+        if (r.respawn) r.respawnT = r.respawn;
+        sfx.ring(); updateHud();
         burst(r.x, r.y, "#ffd54d", 6, "spark"); // faísca dourada ao apanhar
       }
     }
@@ -783,9 +907,11 @@ if (typeof document !== "undefined") {
     for (const hz of L.perigos) {
       if (overlap(p, { x: hz.x + 4, y: hz.y + 8, w: hz.w - 8, h: hz.h - 8 })) { hazardHit(hz.tipo); break; }
     }
-    // bandeira final
+    // chefe final (se a fase tiver)
+    updateBoss(dt);
+    // bandeira final (na arena, só depois de o golem cair)
     if (Math.abs(p.x + p.w / 2 - L.bandeira.x) < 30 && Math.abs(p.y + p.h - L.bandeira.y) < 90) {
-      finishLevel(); return;
+      if (!L.boss || (G.boss && G.boss.dead)) { finishLevel(); return; }
     }
     // caiu
     if (p.y > PHYS.WORLD_H) respawn(true);
@@ -809,6 +935,175 @@ if (typeof document !== "undefined") {
     updateHud();
     if (p.hearts <= 0) { gameOver(); return; }
     respawn(false);
+  }
+
+  // ---------- chefe final: Golem de Pedra ----------
+  function makeBoss(cfg) {
+    return {
+      x: cfg.x, y: 460 - BOSS.H, floorY: 460, vx: 0, vy: 0, dir: -1, face: -1,
+      hp: BOSS.HP, state: "anda", t: 0, atkT: 1.6, atkIdx: 0,
+      invulnT: 0, flashT: 0, walkT: 0, embers: [], waves: [],
+      embersLeft: 0, spitTotal: 0, emberT: 0, followSpit: false, dead: false,
+      stompedOnce: false, msg: "", msgT: 0, barW: 1,
+    };
+  }
+  const BOSS_CYCLES = [["cuspe", "pisao"], ["cuspe", "cuspe", "pisao"], ["pisao", "cuspe", "pisao"]];
+
+  function bossChooseAttack(phase) {
+    const b = G.boss, p = G.player;
+    let next = BOSS_CYCLES[phase][b.atkIdx % BOSS_CYCLES[phase].length];
+    b.atkIdx++;
+    if (next === "pisao" && p.y + p.h < 360) next = "cuspe"; // jogador em plataforma: cospe
+    b.vx = 0;
+    if (next === "cuspe") {
+      b.state = "tele-cuspe"; b.t = BOSS.TELEGRAPH_SPIT;
+      b.embersLeft = BOSS.EMBERS[phase]; b.spitTotal = b.embersLeft;
+    } else {
+      b.state = "tele-pisao"; b.t = BOSS.TELEGRAPH_STOMP;
+      b.followSpit = phase === 2; // fase 3: pisão seguido de brasa
+    }
+  }
+
+  function bossSpitOne() {
+    const b = G.boss, p = G.player;
+    const mx = b.x + (b.face > 0 ? BOSS.W - 8 : 8), my = b.y + 36;
+    const idx = b.spitTotal - b.embersLeft;
+    const tx = p.x + p.w / 2 + (idx - (b.spitTotal - 1) / 2) * 52;
+    const ty = p.y + p.h / 2;
+    const v = emberVelocity(mx, my, tx, ty);
+    b.embers.push({ x: mx, y: my, vx: v.vx, vy: v.vy });
+    sfx.spit();
+  }
+
+  function bossStomp() {
+    const b = G.boss, p = G.player;
+    b.hp--; b.stompedOnce = true; b.flashT = 0.35;
+    p.vy = -BOSS.BOUNCE; p.onGround = false; p.standing = null;
+    sfx.bossHit();
+    burst(b.x + BOSS.W / 2, b.y + 4, "#ffd54d", 14, "star");
+    G.shake = 0.22; G.shakeMag = 5;
+    if (b.hp <= 0) {
+      b.dead = true; b.state = "morto"; b.t = 1.6; b.embers = []; b.waves = [];
+      b.msg = "O Golem caiu!"; b.msgT = 2.4;
+      sfx.bossDie();
+      burst(b.x + BOSS.W / 2, b.y + BOSS.H / 2, "#ff8a3d", 26);
+      burst(b.x + BOSS.W / 2, b.y + BOSS.H / 2, "#9a8a8a", 20);
+      G.shake = 0.5; G.shakeMag = 8;
+    } else {
+      b.state = "atordoado"; b.t = BOSS.STUN; b.invulnT = BOSS.STUN + BOSS.INVULN_AFTER;
+      b.msg = b.hp === 2 ? "Isso! Faltam 2 pisadas!" : "Quase! Falta 1 pisada!";
+      b.msgT = 2.2;
+    }
+  }
+
+  function updateBoss(dt) {
+    const b = G.boss, p = G.player;
+    if (!b) return;
+    const phase = BOSS.HP - b.hp; // 0, 1, 2
+    if (b.invulnT > 0) b.invulnT -= dt;
+    if (b.flashT > 0) b.flashT -= dt;
+    if (b.msgT > 0) b.msgT -= dt;
+    b.barW += ((b.hp / BOSS.HP) - b.barW) * Math.min(1, dt * 6);
+    const pcx = p.x + p.w / 2, bcx = b.x + BOSS.W / 2;
+
+    if (b.state === "morto") {
+      b.t -= dt;
+      if (Math.random() < 0.35) burst(b.x + Math.random() * BOSS.W, b.y + Math.random() * BOSS.H, Math.random() < 0.5 ? "#9a8a8a" : "#ff8a3d", 3);
+      if (b.t <= 0) finishLevel();
+      return;
+    }
+    if (b.state === "atordoado") {
+      b.vx = 0;
+      if (b.y < b.floorY - BOSS.H) { // pisado a meio do pisão: pousa atordoado
+        b.vy += PHYS.GRAV * BOSS.JUMP_GRAV_MULT * dt;
+        b.y += b.vy * dt;
+        if (b.y >= b.floorY - BOSS.H) { b.y = b.floorY - BOSS.H; b.vy = 0; }
+      }
+      b.t -= dt;
+      if (b.t <= 0) { b.state = "anda"; b.atkT = Math.min(b.atkT, 0.8); }
+    } else if (b.state === "anda") {
+      b.vx = b.dir * BOSS.SPEED[phase];
+      b.x += b.vx * dt;
+      b.walkT += Math.abs(b.vx) * dt * 0.045;
+      if (b.x < BOSS.PATROL_MIN) { b.x = BOSS.PATROL_MIN; b.dir = 1; }
+      if (b.x > BOSS.PATROL_MAX) { b.x = BOSS.PATROL_MAX; b.dir = -1; }
+      b.face = b.dir;
+      b.atkT -= dt;
+      if (b.atkT <= 0) bossChooseAttack(phase);
+    } else if (b.state === "tele-cuspe") {
+      b.vx = 0; b.face = pcx >= bcx ? 1 : -1;
+      b.t -= dt;
+      if (b.t <= 0) { b.state = "cuspe"; b.emberT = 0; }
+    } else if (b.state === "cuspe") {
+      b.vx = 0;
+      b.emberT -= dt;
+      if (b.emberT <= 0 && b.embersLeft > 0) {
+        bossSpitOne();
+        b.embersLeft--; b.emberT = BOSS.EMBER_GAP;
+        if (b.embersLeft <= 0) { b.state = "anda"; b.atkT = BOSS.ATTACK_EVERY[phase]; }
+      }
+    } else if (b.state === "tele-pisao") {
+      b.vx = 0; b.face = pcx >= bcx ? 1 : -1;
+      b.t -= dt;
+      if (b.t <= 0) { b.state = "pisao-ar"; b.vy = -BOSS.JUMP_V; sfx.jump(); }
+    } else if (b.state === "pisao-ar") {
+      b.vy += PHYS.GRAV * BOSS.JUMP_GRAV_MULT * dt;
+      b.y += b.vy * dt;
+      b.x += b.face * 40 * dt; // deriva leve na direção do jogador
+      if (b.x < BOSS.PATROL_MIN) b.x = BOSS.PATROL_MIN;
+      if (b.x > BOSS.PATROL_MAX) b.x = BOSS.PATROL_MAX;
+      if (b.y >= b.floorY - BOSS.H) {
+        b.y = b.floorY - BOSS.H; b.vy = 0;
+        b.waves.push({ x: b.x - BOSS.WAVE_W, dir: -1 }, { x: b.x + BOSS.W, dir: 1 });
+        sfx.bossThud(); G.shake = 0.3; G.shakeMag = 6;
+        dust(b.x + BOSS.W / 2, b.floorY, 10);
+        b.state = "anda"; b.atkT = BOSS.ATTACK_EVERY[phase];
+        if (b.followSpit) { b.followSpit = false; b.state = "tele-cuspe"; b.t = 0.3; b.embersLeft = 1; b.spitTotal = 1; }
+      }
+    }
+    updateBossProjectiles(dt);
+    bossCollidePlayer();
+  }
+
+  function updateBossProjectiles(dt) {
+    const b = G.boss, p = G.player, L = G.level;
+    // brasas: arco com gravidade; apagam na forma de água
+    b.embers = b.embers.filter((e) => {
+      e.vy += BOSS.EMBER_GRAV * dt; e.x += e.vx * dt; e.y += e.vy * dt;
+      if (Math.random() < 0.6) G.particles.push({ x: e.x, y: e.y, vx: 0, vy: -20, ttl: 0.25, cor: "#ff8a3d", kind: "spark" });
+      for (const s of solids()) {
+        if (e.vy > 0 && e.x > s.x - 4 && e.x < s.x + s.w + 4 && e.y + BOSS.EMBER_R >= s.y && e.y < s.y + 16) {
+          burst(e.x, s.y, "#ff8a3d", 6); return false;
+        }
+      }
+      if (e.y > PHYS.WORLD_H || e.x < -20 || e.x > L.largura + 20) return false;
+      if (Math.abs(p.x + p.w / 2 - e.x) < p.w / 2 + BOSS.EMBER_R && Math.abs(p.y + p.h / 2 - e.y) < p.h / 2 + BOSS.EMBER_R) {
+        if (p.form === "agua") { burst(e.x, e.y, "#7cc4ff", 10); sfx.pack(); } // Gota apaga a brasa
+        else hurt(e.x);
+        return false;
+      }
+      return true;
+    });
+    // ondas do pisão: viajam pelo chão, saltam-se por cima
+    b.waves = b.waves.filter((w) => {
+      w.x += w.dir * BOSS.WAVE_SPEED * dt;
+      if (w.x + BOSS.WAVE_W < 0 || w.x > L.largura) return false;
+      if (overlap(p, { x: w.x, y: b.floorY - BOSS.WAVE_H, w: BOSS.WAVE_W, h: BOSS.WAVE_H })) hurt(w.x + BOSS.WAVE_W / 2);
+      return true;
+    });
+  }
+
+  function bossCollidePlayer() {
+    const b = G.boss, p = G.player;
+    if (b.state === "morto") return;
+    if (!overlap(p, { x: b.x, y: b.y, w: BOSS.W, h: BOSS.H })) return;
+    const headHit = p.vy > 40 && (p.y + p.h) - b.y < 30; // a cair sobre a cabeça
+    if (headHit) {
+      if (b.invulnT <= 0) bossStomp();
+      else { p.vy = -380; p.onGround = false; } // ricochete suave, sem contar nem magoar
+    } else if (b.state !== "atordoado") {
+      hurt(b.x + BOSS.W / 2); // tocar no corpo magoa (atordoado é seguro)
+    }
   }
 
   function interactBarrier(s) {
@@ -835,6 +1130,7 @@ if (typeof document !== "undefined") {
     rio:       { sky: ["#6ec6e8", "#dff6e8"], far: "#7fc98a", mid: "#4c9e5f", plat: "#7a5a3b", platDark: "#5d4128", platTop: "#57b34c", platTopDark: "#3f8f38", sun: "#fff3b0", glow: "rgba(255,240,170,.5)" },
     vulcao:    { sky: ["#2b1a2e", "#7a2e2e"], far: "#4a2436", mid: "#33182a", plat: "#4a3a3a", platDark: "#332626", platTop: "#9a8a8a", platTopDark: "#6e5f5f", sun: "#ff9a5c", glow: "rgba(255,120,60,.5)" },
     noite:     { sky: ["#0b1430", "#27407a"], far: "#22355e", mid: "#16264a", plat: "#4a5a70", platDark: "#35455a", platTop: "#a9c4e4", platTopDark: "#7d9cc4", sun: "#f4f7ff", glow: "rgba(190,215,255,.45)" },
+    golem:     { sky: ["#241a33", "#7a2e3a"], far: "#46304e", mid: "#2e1f38", plat: "#5a4a52", platDark: "#40353d", platTop: "#9a8a7a", platTopDark: "#77675a", sun: "#ff9a5c", glow: "rgba(255,130,70,.5)" },
   };
 
   // caches de desenho: tudo o que é estático é pré-renderizado uma vez
@@ -931,6 +1227,16 @@ if (typeof document !== "undefined") {
           for (let wy = VH - h + 26; wy < VH - 30; wy += 34) if (rnd(wy + x) > 0.45) g.fillRect(x + 10 + rnd(wy) * (w - 24), wy, 7, 10);
           g.fillStyle = th.far;
         }
+      } else if (tema === "golem") { // pilares de pedra com fendas de lava
+        for (let i = 0; i < 5; i++) {
+          const x = 26 + i * 104 + rnd(i * 7) * 18, w = 34 + rnd(i * 3) * 16, h = 150 + rnd(i * 11) * 140;
+          g.fillRect(x, VH - h, w, h);
+          g.fillRect(x - 5, VH - h - 12, w + 10, 12);
+          g.strokeStyle = "rgba(255,122,61,.85)"; g.lineWidth = 2.2;
+          g.beginPath(); g.moveTo(x + w * 0.4, VH - h + 14); g.lineTo(x + w * 0.6, VH - h + 60); g.lineTo(x + w * 0.35, VH - h + 110); g.stroke();
+          g.fillStyle = th.far;
+        }
+        g.fillRect(0, VH - 26, 512, 26);
       } else { // colinas verdes (ponte)
         for (const [cx, r, by] of [[70, 150, 500], [270, 190, 520], [470, 140, 495], [-80, 140, 495], [590, 150, 500]]) {
           g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
@@ -976,6 +1282,14 @@ if (typeof document !== "undefined") {
       } else if (tema === "noite") { // colinas escuras
         for (const [cx, r, by] of [[60, 96, 528], [210, 120, 540], [350, 92, 524], [-40, 92, 524], [460, 96, 528]]) {
           g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
+        }
+      } else if (tema === "golem") { // colunas partidas da arena
+        g.fillRect(0, VH - 24, 384, 24);
+        for (let i = 0; i < 5; i++) {
+          const x = 18 + i * 78 + rnd(i * 9) * 14, h = 34 + rnd(i * 5) * 52;
+          g.fillRect(x, VH - h, 22, h);
+          g.fillRect(x - 3, VH - h - 7, 28, 7);
+          g.beginPath(); g.moveTo(x + 22, VH - h + 6); g.lineTo(x + 34, VH - h + 22); g.lineTo(x + 22, VH - h + 30); g.fill();
         }
       } else if (tema === "arena") { // rochas/cristais baixos
         for (let i = 0; i < 6; i++) {
@@ -1111,7 +1425,7 @@ if (typeof document !== "undefined") {
         ctx.fillStyle = "rgba(120,220,130,.8)";
         ctx.beginPath(); ctx.ellipse(x, y, 4.6, 2.4, t + seed, 0, 7); ctx.fill();
       }
-    } else if (tema === "vulcao") { // brasas a subir e fumo
+    } else if (tema === "vulcao" || tema === "golem") { // brasas a subir e fumo
       for (let i = 0; i < 26; i++) {
         const seed = i * 31.3;
         const x = mod(rnd(seed) * VW + Math.sin(t * 1.2 + seed) * 20, VW);
@@ -1223,7 +1537,9 @@ if (typeof document !== "undefined") {
     const vx0 = G.cam.x - 120, vx1 = G.cam.x + VW + 120; // culling simples por x
     const vis = (x, w) => x + (w || 0) >= vx0 && x <= vx1;
     ctx.save();
-    ctx.translate(-Math.round(G.cam.x), 0);
+    const shX = G.shake > 0 ? (Math.random() - 0.5) * 2 * G.shakeMag : 0;
+    const shY = G.shake > 0 ? (Math.random() - 0.5) * 2 * G.shakeMag : 0;
+    ctx.translate(-Math.round(G.cam.x) + shX, shY);
     // tochas decorativas da fortaleza (atrás das plataformas)
     if (L.tema === "fortaleza") {
       drawTorch(L.inicio.x + 90, 460, t);
@@ -1341,19 +1657,21 @@ if (typeof document !== "undefined") {
       ctx.fill();
       if (c.ativo) { ctx.fillStyle = "#fff"; ctx.font = "bold 11px system-ui"; ctx.fillText("✓", c.x + 10, c.y - 44); }
     }
-    // bandeira final a ondular
+    // bandeira final a ondular (na arena, só aparece quando o golem cai)
     const b = L.bandeira;
-    drawGlow(b.x + 16, b.y - 92, 52, "rgba(255,220,120,.45)", 0.7);
-    ctx.strokeStyle = "#37474f"; ctx.lineWidth = 4.4; ctx.lineCap = "round";
-    ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - 112); ctx.stroke();
-    ctx.fillStyle = "#ffd54d"; ctx.beginPath(); ctx.arc(b.x, b.y - 115, 5, 0, 7); ctx.fill();
-    ctx.fillStyle = "#e2543e";
-    ctx.beginPath();
-    ctx.moveTo(b.x, b.y - 110);
-    ctx.quadraticCurveTo(b.x + 24, b.y - 104 + Math.sin(t * 6) * 4, b.x + 48, b.y - 96 + Math.sin(t * 6 + 1.4) * 5);
-    ctx.quadraticCurveTo(b.x + 24, b.y - 86 + Math.sin(t * 6 + 0.7) * 3, b.x, b.y - 79);
-    ctx.fill();
-    ctx.fillStyle = "#fff"; starGlyph(b.x + 15, b.y - 94, 6.4, Math.sin(t * 6) * 0.12); ctx.fill();
+    if (!L.boss || (G.boss && G.boss.dead)) {
+      drawGlow(b.x + 16, b.y - 92, 52, "rgba(255,220,120,.45)", 0.7);
+      ctx.strokeStyle = "#37474f"; ctx.lineWidth = 4.4; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - 112); ctx.stroke();
+      ctx.fillStyle = "#ffd54d"; ctx.beginPath(); ctx.arc(b.x, b.y - 115, 5, 0, 7); ctx.fill();
+      ctx.fillStyle = "#e2543e";
+      ctx.beginPath();
+      ctx.moveTo(b.x, b.y - 110);
+      ctx.quadraticCurveTo(b.x + 24, b.y - 104 + Math.sin(t * 6) * 4, b.x + 48, b.y - 96 + Math.sin(t * 6 + 1.4) * 5);
+      ctx.quadraticCurveTo(b.x + 24, b.y - 86 + Math.sin(t * 6 + 0.7) * 3, b.x, b.y - 79);
+      ctx.fill();
+      ctx.fillStyle = "#fff"; starGlyph(b.x + 15, b.y - 94, 6.4, Math.sin(t * 6) * 0.12); ctx.fill();
+    }
     // anéis com giro, halo dourado, clarão especular a viajar e faísca ocasional
     for (const r of L.aneis) {
       if (r.got || !vis(r.x - 20, 40)) continue;
@@ -1463,6 +1781,8 @@ if (typeof document !== "undefined") {
         }
       }
     }
+    // chefe final (atrás do jogador, para se ver a pisada)
+    drawBoss(t);
     // fantasmas do dash (atrás do jogador)
     for (const pt of G.particles) {
       if (!pt.ghost) continue;
@@ -1472,6 +1792,7 @@ if (typeof document !== "undefined") {
     }
     ctx.globalAlpha = 1;
     drawPlayer(t);
+    drawBossProjectiles(t); // brasas e ondas por cima, bem visíveis
     // partículas (pontos, faíscas e estrelas)
     for (const pt of G.particles) {
       if (pt.ghost) continue;
@@ -1483,7 +1804,150 @@ if (typeof document !== "undefined") {
     }
     ctx.globalAlpha = 1;
     ctx.restore();
+    drawBossBar(); // barra de vida do chefe (espaço de ecrã)
     ctx.drawImage(vignette(), 0, 0); // vinheta + luz suave por cima de tudo
+  }
+
+  function drawBoss(t) {
+    const b = G.boss;
+    if (!b) return;
+    const cx = b.x + BOSS.W / 2, baseY = b.y + BOSS.H;
+    const morto = b.state === "morto";
+    const stunned = b.state === "atordoado";
+    // sombra no chão
+    ctx.fillStyle = "rgba(15,10,25,.3)";
+    ctx.beginPath(); ctx.ellipse(cx, b.floorY + 4, BOSS.W * 0.52, 7, 0, 0, 7); ctx.fill();
+    const crouch = b.state === "tele-pisao" ? 0.84 : 1;
+    const sink = morto ? (1.6 - Math.max(0, b.t)) * 9 : 0;
+    ctx.save();
+    ctx.translate(cx, baseY + sink); ctx.scale(1, crouch); ctx.translate(-cx, -baseY);
+    if (morto) ctx.globalAlpha = Math.max(0.25, b.t / 1.6);
+    // pernas de pedra a andar
+    const step = b.state === "anda" ? Math.sin(b.walkT) * 6 : 0;
+    ctx.fillStyle = "#4c404e";
+    roundRect(b.x + 10 + step, baseY - 16, 24, 16, 5); ctx.fill();
+    roundRect(b.x + BOSS.W - 34 - step, baseY - 16, 24, 16, 5); ctx.fill();
+    // corpo de pedra (pisca ao ser pisado)
+    const bg = ctx.createLinearGradient(b.x, b.y, b.x, baseY);
+    bg.addColorStop(0, b.flashT > 0 ? "#e8e0e8" : "#8a7f8e");
+    bg.addColorStop(1, b.flashT > 0 ? "#cbbfd0" : "#5a4f5e");
+    ctx.fillStyle = bg; roundRect(b.x + 6, b.y + 26, BOSS.W - 12, BOSS.H - 38, 14); ctx.fill();
+    ctx.strokeStyle = "rgba(20,12,24,.45)"; ctx.lineWidth = 2.4; ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,.14)"; // barriga de pedra clara
+    ctx.beginPath(); ctx.ellipse(cx, b.y + BOSS.H - 34, 20, 15, 0, 0, 7); ctx.fill();
+    // fendas de lava: mais (e mais brilhantes) conforme perde vida
+    const cracks = 3 - b.hp + (morto ? 2 : 0);
+    const crackPaths = [
+      [[-14, 44], [-6, 62], [-16, 80]], [[16, 40], [10, 58], [20, 76]], [[-4, 88], [4, 98], [-2, 106]],
+      [[-24, 58], [-16, 70], [-24, 84]], [[24, 62], [16, 74], [24, 88]],
+    ];
+    ctx.strokeStyle = "#ff7a3d"; ctx.lineWidth = 2.2; ctx.lineCap = "round";
+    for (let i = 0; i < Math.min(cracks, crackPaths.length); i++) {
+      ctx.beginPath();
+      crackPaths[i].forEach(([dx, dy], j) => { const px = cx + dx, py = b.y + dy; j ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+      ctx.stroke();
+    }
+    if (cracks > 0) drawGlow(cx, b.y + 70, 40, "rgba(255,110,50,.35)", 0.3 + cracks * 0.14);
+    // braços de pedra
+    const armSwing = b.state === "anda" ? Math.sin(b.walkT) * 5 : b.state === "tele-pisao" ? -12 : 0;
+    ctx.fillStyle = "#6a5f6e";
+    roundRect(b.x - 8, b.y + 34 + armSwing, 16, 42, 7); ctx.fill();
+    roundRect(b.x + BOSS.W - 8, b.y + 34 - armSwing, 16, 42, 7); ctx.fill();
+    ctx.fillStyle = "#4c404e";
+    ctx.beginPath(); ctx.arc(b.x, b.y + 78 + armSwing, 9, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(b.x + BOSS.W, b.y + 78 - armSwing, 9, 0, 7); ctx.fill();
+    // cabeça
+    const hy = b.y;
+    ctx.fillStyle = b.flashT > 0 ? "#e8e0e8" : "#7d7183";
+    roundRect(b.x + 12, hy, BOSS.W - 24, 34, 10); ctx.fill();
+    ctx.strokeStyle = "rgba(20,12,24,.45)"; ctx.stroke();
+    ctx.fillStyle = "#5a4f5e"; // espinhos de pedra
+    for (const dx of [-16, 0, 16]) { ctx.beginPath(); ctx.moveTo(cx + dx - 6, hy + 3); ctx.lineTo(cx + dx, hy - 9); ctx.lineTo(cx + dx + 6, hy + 3); ctx.fill(); }
+    if (stunned || morto) { // olhos X X
+      ctx.strokeStyle = "#2b1b2e"; ctx.lineWidth = 2.4; ctx.lineCap = "round";
+      for (const ex of [cx - 11, cx + 11]) {
+        ctx.beginPath(); ctx.moveTo(ex - 4, hy + 10); ctx.lineTo(ex + 4, hy + 18); ctx.moveTo(ex + 4, hy + 10); ctx.lineTo(ex - 4, hy + 18); ctx.stroke();
+      }
+    } else { // olhos de lava a olhar para o jogador
+      drawGlow(cx, hy + 14, 30, "rgba(255,140,60,.5)", 0.7);
+      ctx.fillStyle = "#ffb03d";
+      ctx.beginPath(); ctx.arc(cx - 11 + b.face * 2, hy + 14, 4.6, 0, 7); ctx.arc(cx + 11 + b.face * 2, hy + 14, 4.6, 0, 7); ctx.fill();
+      ctx.fillStyle = "#fff3d6";
+      ctx.beginPath(); ctx.arc(cx - 11 + b.face * 2, hy + 14, 1.8, 0, 7); ctx.arc(cx + 11 + b.face * 2, hy + 14, 1.8, 0, 7); ctx.fill();
+      ctx.strokeStyle = "#2b1b2e"; ctx.lineWidth = 2.6; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(cx - 17, hy + 7); ctx.lineTo(cx - 5, hy + 10); ctx.moveTo(cx + 17, hy + 7); ctx.lineTo(cx + 5, hy + 10); ctx.stroke();
+    }
+    // boca: brilha ao preparar o cuspe (telégrafo)
+    const mouthGlow = b.state === "tele-cuspe" ? 1 - b.t / BOSS.TELEGRAPH_SPIT : b.state === "cuspe" ? 1 : 0;
+    ctx.fillStyle = "#241522"; roundRect(cx - 10, hy + 23, 20, 8, 4); ctx.fill();
+    if (mouthGlow > 0) {
+      drawGlow(cx, hy + 27, 16 + mouthGlow * 12, "rgba(255,140,60,.7)", 0.9);
+      ctx.fillStyle = "#ffb03d";
+      ctx.beginPath(); ctx.arc(cx, hy + 27, 3 + mouthGlow * 3.4, 0, 7); ctx.fill();
+    }
+    ctx.restore();
+    if (stunned) { // estrelinhas a girar
+      ctx.fillStyle = "#ffd54d";
+      for (let i = 0; i < 3; i++) {
+        const a = t * 6 + (i * Math.PI * 2) / 3;
+        starGlyph(cx + Math.cos(a) * 22, b.y - 12 + Math.sin(a) * 4, 5, a); ctx.fill();
+      }
+    }
+    if (b.state === "tele-cuspe" || b.state === "tele-pisao") { // aviso «!»
+      const bob = Math.sin(t * 10) * 2;
+      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(cx, b.y - 26 + bob, 11, 0, 7); ctx.fill();
+      ctx.strokeStyle = "#e2543e"; ctx.lineWidth = 2.4; ctx.stroke();
+      ctx.fillStyle = "#e2543e"; ctx.font = "bold 16px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("!", cx, b.y - 20 + bob);
+    }
+  }
+
+  function drawBossProjectiles(t) {
+    const b = G.boss;
+    if (!b) return;
+    for (const w of b.waves) { // onda de pedras e poeira
+      const y = b.floorY;
+      ctx.fillStyle = "rgba(90,74,82,.92)";
+      ctx.beginPath();
+      ctx.moveTo(w.x, y);
+      ctx.quadraticCurveTo(w.x + BOSS.WAVE_W * 0.3, y - BOSS.WAVE_H - Math.sin(t * 18 + w.x * 0.1) * 3, w.x + BOSS.WAVE_W * 0.55, y - BOSS.WAVE_H * 0.7);
+      ctx.quadraticCurveTo(w.x + BOSS.WAVE_W * 0.8, y - BOSS.WAVE_H * 0.4, w.x + BOSS.WAVE_W, y);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "#b8a89a";
+      ctx.beginPath(); ctx.arc(w.x + BOSS.WAVE_W * 0.4, y - BOSS.WAVE_H * 0.75, 4.4, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(217,200,168,.7)";
+      ctx.beginPath(); ctx.arc(w.x + (w.dir > 0 ? 4 : BOSS.WAVE_W - 4), y - 6, 5, 0, 7); ctx.fill();
+    }
+    for (const e of b.embers) { // brasa
+      drawGlow(e.x, e.y, 26, "rgba(255,130,50,.6)", 0.85);
+      ctx.fillStyle = "#f06423"; ctx.beginPath(); ctx.arc(e.x, e.y, BOSS.EMBER_R, 0, 7); ctx.fill();
+      ctx.fillStyle = "#ffd54d"; ctx.beginPath(); ctx.arc(e.x - 2, e.y - 2, 4.4, 0, 7); ctx.fill();
+    }
+  }
+
+  function drawBossBar() {
+    const b = G.boss;
+    if (!b || G.screen !== "game") return;
+    const w = 430, x = (VW - w) / 2, y = 12;
+    ctx.fillStyle = "rgba(20,12,24,.55)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("👑 GOLEM DE PEDRA", VW / 2, y + 13);
+    ctx.fillStyle = "rgba(255,255,255,.2)"; roundRect(x, y + 19, w, 13, 6); ctx.fill();
+    const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+    grad.addColorStop(0, "#ff8a3d"); grad.addColorStop(1, "#e2543e");
+    ctx.fillStyle = grad;
+    if (b.barW > 0.01) { roundRect(x, y + 19, Math.max(12, w * b.barW), 13, 6); ctx.fill(); }
+    ctx.strokeStyle = "rgba(20,12,24,.6)"; ctx.lineWidth = 1.6;
+    for (let i = 1; i < 3; i++) { ctx.beginPath(); ctx.moveTo(x + (w / 3) * i, y + 19); ctx.lineTo(x + (w / 3) * i, y + 32); ctx.stroke(); }
+    // dica inicial / mensagens da luta
+    const msg = b.msgT > 0 ? b.msg : (!b.stompedOnce && !b.dead ? "Use a mola ou as plataformas para subir e pisar na cabeça!" : "");
+    if (msg) {
+      ctx.font = "bold 15px system-ui";
+      const mw = ctx.measureText(msg).width + 28;
+      ctx.fillStyle = "rgba(255,243,214,.94)"; roundRect((VW - mw) / 2, y + 48, mw, 30, 9); ctx.fill();
+      ctx.strokeStyle = "#c9a35f"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = "#5a3a12"; ctx.fillText(msg, VW / 2, y + 68);
+    }
   }
 
   function roundRect(x, y, w, h, r) {
@@ -1834,20 +2298,20 @@ if (typeof document !== "undefined") {
     const el = $("#lista-fases");
     el.innerHTML = "";
     LEVELS.forEach((L, i) => {
-      if (i === 0 || i === 4) { // cabeçalhos dos mundos
+      if (i === 0 || i === 4 || i === 8) { // cabeçalhos dos mundos e do chefe
         const h = document.createElement("div");
-        h.className = "mundo-titulo";
-        h.textContent = i === 0 ? "Mundo 1" : "Mundo 2";
+        h.className = "mundo-titulo" + (i === 8 ? " mundo-chefe" : "");
+        h.textContent = i === 0 ? "Mundo 1" : i === 4 ? "Mundo 2" : "👑 Chefe Final";
         el.appendChild(h);
       }
       const locked = i + 1 > save.unlocked;
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "fase-btn" + (locked ? " trancada" : "");
+      btn.className = "fase-btn" + (locked ? " trancada" : "") + (L.boss ? " chefe" : "");
       btn.disabled = locked;
       const st = save.stars[i] || 0;
       btn.classList.add("tema-" + L.tema);
-      btn.innerHTML = `<span class="fase-info"><span class="fase-mini" aria-hidden="true"></span><strong>${i + 1}. ${L.nome}</strong></span><span class="fase-estrelas">${locked ? "🔒 Vença a fase anterior" : "★".repeat(st) + "☆".repeat(3 - st)}</span>`;
+      btn.innerHTML = `<span class="fase-info"><span class="fase-mini" aria-hidden="true"></span><strong>${i + 1}. ${L.nome}</strong>${L.boss ? '<span class="fase-selo">CHEFE</span>' : ""}</span><span class="fase-estrelas">${locked ? "🔒 Vença a fase anterior" : "★".repeat(st) + "☆".repeat(3 - st)}</span>`;
       btn.addEventListener("click", () => startLevel(i));
       el.appendChild(btn);
     });

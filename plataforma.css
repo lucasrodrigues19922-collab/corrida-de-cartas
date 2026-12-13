@@ -133,6 +133,10 @@ main { max-width: 1020px; margin: 0 auto; padding: 10px 12px 24px; }
 .fase-btn.tema-rio       { --tema1: #7fd4a8; --tema2: #2e8f6e; }
 .fase-btn.tema-vulcao    { --tema1: #ff9a5c; --tema2: #7a2e2e; }
 .fase-btn.tema-noite     { --tema1: #5a7fd4; --tema2: #16264a; }
+.fase-btn.tema-golem     { --tema1: #ff9a5c; --tema2: #3d2745; }
+.fase-btn.chefe { border-color: #e2543e; box-shadow: 0 4px 0 #b03a28, 0 0 0 3px rgba(245,179,1,.45), var(--sombra); }
+.fase-selo { background: #e2543e; color: #fff; font-size: 11px; font-weight: 900; border-radius: 6px; padding: 2px 7px; letter-spacing: .6px; }
+.mundo-titulo.mundo-chefe { color: #b03a28; }
 .mundo-titulo {
   width: min(460px, 94vw); text-align: left; font-weight: 900; font-size: 19px;
   color: var(--destaque); margin: 10px 0 -2px; padding-left: 6px;
