@@ -66,6 +66,68 @@ function springCanReach(m, p) { // a mola m alcança a plataforma p?
   return dist <= PHYS.SPEED * airtimeToRise(rise, MECH.SPRING_V) * 0.7;
 }
 
+// ---------------- Pacote velocidade: rampas, loops, arranque (puro) ----------------
+// Mecânicas genéricas do género de velocidade, desenho original: a física base
+// (PHYS) não muda — rampas/loops são peças de pista novas e o excesso de
+// velocidade (momentum) tem teto e decai suavemente no plano.
+const SONIC = {
+  MOMENTUM_MAX: 540,   // teto de velocidade por momentum (rampas/arranque)
+  MOMENTUM_DECAY: 300, // decaimento do excesso no plano (px/s por segundo)
+  SLOPE_GRAV: 2400,    // gravidade tangencial nas rampas
+  LOOP_R: 80,          // raio padrão do loop
+  LOOP_MIN: 340,       // velocidade mínima para entrar no loop
+  LOOP_GRAV: 300,      // gravidade tangencial no loop (suave, estilo clássico)
+  LOOP_FAIL: 55,       // abaixo disto no loop, cai da pista (sem dano)
+  CHARGE_TIME: 0.7,    // segundos para carregar o arranque ao máximo
+  CHARGE_MIN: 360,     // velocidade do arranque com carga mínima
+  CHARGE_MAX: 560,     // velocidade do arranque com carga máxima
+  BALL_SPEED: 430,     // acima disto a Faísca enrola-se em bolinha de chama
+  LAUNCH_MAX: 300,     // impulso vertical máximo ao pular de uma rampa a subir
+};
+function rampAngle(r) { return Math.atan2(r.y2 - r.y1, r.x2 - r.x1); }
+function rampSurfaceY(r, x) {
+  const t = Math.max(0, Math.min(1, (x - r.x1) / (r.x2 - r.x1)));
+  return r.y1 + t * (r.y2 - r.y1);
+}
+// Aceleração horizontal da gravidade sobre a rampa (descer para a direita acelera).
+function slopeAccel(r) {
+  const len = Math.hypot(r.x2 - r.x1, r.y2 - r.y1);
+  return SONIC.SLOPE_GRAV * ((r.y2 - r.y1) / len);
+}
+// Velocidade ao sair da rampa só por energia (sem input), com teto de momentum.
+function slopeExitSpeed(v0, r) {
+  const v2 = v0 * v0 + 2 * SONIC.SLOPE_GRAV * (r.y2 - r.y1);
+  return v2 <= 0 ? 0 : Math.min(SONIC.MOMENTUM_MAX, Math.sqrt(v2));
+}
+// Impulso vertical extra ao pular de uma rampa que sobe na direção do movimento.
+function launchBoost(vx, r) {
+  const dir = vx >= 0 ? 1 : -1;
+  const risePerX = dir > 0 ? (r.y1 - r.y2) / (r.x2 - r.x1) : (r.y2 - r.y1) / (r.x2 - r.x1);
+  if (risePerX <= 0) return 0;
+  return Math.min(SONIC.LAUNCH_MAX, Math.abs(vx) * risePerX * 0.9);
+}
+function spindashSpeed(charge) { return SONIC.CHARGE_MIN + (SONIC.CHARGE_MAX - SONIC.CHARGE_MIN) * Math.max(0, Math.min(1, charge)); }
+function loopMinEntry(r) {
+  r = r || SONIC.LOOP_R;
+  return Math.sqrt(4 * SONIC.LOOP_GRAV * r + SONIC.LOOP_FAIL * SONIC.LOOP_FAIL) + 20;
+}
+// Simulação paramétrica do loop: θ a partir do fundo, velocidade tangencial s
+// com gravidade tangencial. Completa se der a volta sem cair abaixo de LOOP_FAIL.
+function loopSimulate(v0, r) {
+  r = r || SONIC.LOOP_R;
+  let ang = Math.PI / 2, s = v0, traveled = 0, minSpeed = v0;
+  const dt = 1 / 480;
+  for (let i = 0; i < 480 * 6; i++) {
+    s += -SONIC.LOOP_GRAV * Math.cos(ang) * dt;
+    if (s < SONIC.LOOP_FAIL) return { completed: false, minSpeed, exitSpeed: s };
+    ang += -(s / r) * dt;
+    traveled += (s / r) * dt;
+    minSpeed = Math.min(minSpeed, s);
+    if (traveled >= Math.PI * 2) return { completed: true, minSpeed, exitSpeed: s };
+  }
+  return { completed: false, minSpeed, exitSpeed: s };
+}
+
 // ---------------- Chefe final: Golem de Pedra (constantes puras) ----------------
 // Luta justa por desenho: ataques telegrafados, brasas com janela de reação
 // larga, onda do pisão mais baixa que o pulo e atordoamento para sair.
@@ -141,6 +203,14 @@ function ringArc(x, y, n, span, height) {
   }
   return r;
 }
+function ringLoop(cx, cy, r, n) { // trilha de anéis a acompanhar a volta do loop
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const a = Math.PI * 0.5 - (i / n) * Math.PI * 2;
+    out.push({ x: Math.round(cx + (r - 26) * Math.cos(a)), y: Math.round(cy + (r - 26) * Math.sin(a)) });
+  }
+  return out;
+}
 
 const LEVELS = [
   {
@@ -165,12 +235,15 @@ const LEVELS = [
     plataformas: [
       P(0, 460, 600, 80), P(680, 460, 420, 80), P(1180, 400, 140), P(1400, 340, 140),
       P(1620, 400, 140), P(1840, 460, 500, 80), P(2420, 430, 130), P(2630, 370, 130), P(2840, 460, 560, 80),
+      P(1100, 460, 740, 80),
     ],
     rota: [0, 1, 2, 3, 4, 5, 6, 7, 8],
-    aneis: [].concat(ringArc(600, 430, 5, 200, 60), ringLine(760, 420, 6), ringArc(1320, 380, 5, 220, 60), ringLine(1920, 420, 6), ringArc(2340, 430, 5, 220, 70), ringArc(2560, 400, 5, 220, 60), ringLine(2920, 420, 6)),
+    rotas: { alta: [0, 1, 2, 3, 4, 5, 6, 7, 8], baixa: [0, 1, 9, 5, 6, 7, 8] },
+    rampas: [{ x1: 1080, y1: 460, x2: 1200, y2: 398 }],
+    aneis: [].concat(ringArc(600, 430, 5, 200, 60), ringLine(760, 420, 6), ringArc(1320, 380, 5, 220, 60), ringLine(1920, 420, 6), ringArc(2340, 430, 5, 220, 70), ringArc(2560, 400, 5, 220, 60), ringLine(2920, 420, 6), ringArc(1090, 448, 5, 130, 52)),
     inimigos: [{ x: 2100, y: 434, alcance: 140 }, { x: 3050, y: 434, alcance: 120 }],
     espinhos: [], checkpoints: [{ x: 1900, y: 460 }], pacotes: [{ x: 1455, y: 304, give: null }],
-    placas: [{ x: 150, y: 460, texto: "Pads azuis dão impulso!" }, { x: 1150, y: 460, texto: "Tecla 1, 2 ou 3 usa a carta" }],
+    placas: [{ x: 150, y: 460, texto: "Pads azuis dão impulso!" }, { x: 990, y: 460, texto: "Rampa: suba correndo!" }, { x: 1150, y: 460, texto: "Tecla 1, 2 ou 3 usa a carta" }],
     pads: [{ x: 980, y: 452, w: 70 }, { x: 2020, y: 452, w: 70 }],
     barreiras: [], coracoes: [{ x: 2685, y: 330 }], bandeira: { x: 3300, y: 460 }, inicio: { x: 60, y: 420 },
   },
@@ -320,7 +393,7 @@ const LEVELS = [
     ],
     rota: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     rotaNecessita: { 0: "dash", 5: "spring", 8: "dash" },
-    aneis: [].concat(ringLine(160, 420, 4), ringArc(560, 430, 6, 260, 60), ringLine(1240, 420, 5), ringArc(1850, 420, 6, 320, 50), ringArc(2680, 380, 5, 180, 110), ringLine(3260, 420, 6), ringArc(3690, 430, 6, 240, 60), ringLine(3980, 420, 4)),
+    aneis: [].concat(ringLine(160, 420, 4), ringArc(560, 430, 6, 260, 60), ringLine(1240, 420, 5), ringArc(1850, 420, 6, 320, 50), ringArc(2680, 380, 5, 180, 110), ringLine(3260, 420, 6), ringArc(3680, 432, 6, 250, 84), ringLine(3980, 420, 4), ringArc(1180, 424, 5, 300, 36)),
     inimigos: [{ x: 950, y: 434, alcance: 90 }, { x: 2450, y: 434, alcance: 100 }, { x: 3350, y: 434, alcance: 100 }],
     espinhos: [{ x: 1700, y: 446, w: 70 }],
     checkpoints: [{ x: 1620, y: 460 }, { x: 2360, y: 460 }, { x: 3220, y: 460 }],
@@ -336,6 +409,7 @@ const LEVELS = [
     pads: [{ x: 3300, y: 452, w: 70 }, { x: 3460, y: 452, w: 70 }],
     barreiras: [], coracoes: [{ x: 3040, y: 312 }],
     perigos: [], molas: [{ x: 2620, y: 460 }], correntes: [],
+    rampas: [{ x1: 3680, y1: 460, x2: 3800, y2: 400 }],
     bandeira: { x: 4220, y: 460 }, inicio: { x: 60, y: 420 },
   },
   // ---------------- CHEFE FINAL ----------------
@@ -361,16 +435,143 @@ const LEVELS = [
     boss: { x: 640 },
     bandeira: { x: 480, y: 460 }, inicio: { x: 50, y: 420 },
   },
+  // ---------------- FASE BÓNUS (desbloqueia ao vencer a Fase 2) ----------------
+  {
+    nome: "Colinas Velozes", tema: "colinas", par: 120, largura: 5420,
+    bonus: true, unlockAfter: 1,
+    plataformas: [
+      P(0, 460, 500, 80), P(760, 540, 500, 80), P(1520, 460, 420, 80),
+      P(1940, 540, 900, 80), P(2260, 300, 170), P(2500, 260, 150), P(2720, 180, 150),
+      P(3040, 460, 500, 80), P(3800, 540, 420, 80), P(4240, 330, 150), P(4440, 190, 150),
+      P(4220, 540, 700, 80), P(5120, 460, 300, 80), P(4720, 300, 150),
+    ],
+    rota: [0, 1, 2, 3, 7, 8, 11, 12],
+    rotas: { alta: [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 12], baixa: [0, 1, 2, 3, 7, 8, 11, 12] },
+    rotasNecessita: { alta: { 4: "spring", 7: "spring", 8: "spring" } },
+    rampas: [
+      { x1: 500, y1: 460, x2: 760, y2: 540 }, { x1: 1260, y1: 540, x2: 1520, y2: 460 },
+      { x1: 1940, y1: 460, x2: 2140, y2: 380 }, { x1: 2840, y1: 540, x2: 3040, y2: 460 },
+      { x1: 3540, y1: 460, x2: 3800, y2: 540 }, { x1: 4920, y1: 540, x2: 5120, y2: 460 },
+    ],
+    loops: [{ cx: 1750, cy: 380, r: 80 }, { cx: 3300, cy: 380, r: 80 }],
+    aneis: [].concat(
+      ringLine(180, 420, 4), ringArc(510, 452, 6, 250, 30), ringLine(820, 500, 5),
+      ringArc(1270, 532, 5, 240, 44), ringLoop(1750, 380, 80, 8), ringLine(2050, 500, 5),
+      ringArc(1950, 452, 5, 220, 70), ringLine(2290, 262, 4), ringArc(2440, 262, 5, 300, 90),
+      ringLine(2750, 142, 3), ringLoop(3300, 380, 80, 8), ringArc(3550, 452, 6, 250, 30),
+      ringLine(3860, 500, 4), ringArc(4160, 500, 5, 160, 190), ringArc(4310, 292, 5, 160, 110),
+      ringLine(4280, 500, 5), ringLine(5160, 420, 4)
+    ),
+    inimigos: [{ x: 2300, y: 514, alcance: 120 }, { x: 3460, y: 434, alcance: 50 }],
+    espinhos: [],
+    checkpoints: [{ x: 1560, y: 460 }, { x: 3080, y: 460 }, { x: 3840, y: 540 }, { x: 4260, y: 540 }],
+    pacotes: [
+      { x: 420, y: 420, give: "giro" }, { x: 2330, y: 262, give: null }, { x: 4780, y: 262, give: null },
+    ],
+    placas: [
+      { x: 160, y: 460, texto: "Segure ↓ e toque ESPAÇO: arranque!" },
+      { x: 1585, y: 460, texto: "Ganhe velocidade para fazer o loop!" },
+      { x: 1990, y: 540, texto: "Rota de cima é mais rápida!" },
+      { x: 3060, y: 460, texto: "Pad azul: velocidade pro loop!" },
+      { x: 3870, y: 540, texto: "Molas em cadeia: voe!" },
+    ],
+    pads: [{ x: 3100, y: 452, w: 70 }],
+    barreiras: [], coracoes: [{ x: 2795, y: 142 }],
+    perigos: [], molas: [{ x: 2560, y: 260 }, { x: 4150, y: 540 }, { x: 4300, y: 330 }], correntes: [],
+    bandeira: { x: 5320, y: 460 }, inicio: { x: 60, y: 420 },
+  },
 ];
 
 // ---------------- Validação de completabilidade (pura) ----------------
+// Rampa liga duas plataformas (extremos encostados aos topos)?
+function rampLink(level, a, b) {
+  const near = (x, y, p) => x >= p.x - 46 && x <= p.x + p.w + 46 && Math.abs(y - p.y) <= 26;
+  for (const r of level.rampas || []) {
+    if (near(r.x1, r.y1, a) && near(r.x2, r.y2, b)) return true;
+    if (near(r.x2, r.y2, a) && near(r.x1, r.y1, b)) return true;
+  }
+  return false;
+}
+// Rampa no fim de `a` lança (pulo com impulso) até `b`?
+function rampLaunchReach(level, a, b) {
+  for (const r of level.rampas || []) {
+    const nearA = r.x1 >= a.x - 46 && r.x1 <= a.x + a.w + 46 && Math.abs(r.y1 - a.y) <= 26;
+    if (!nearA || b.x < r.x2 - 46) continue;
+    const vx = 420, vy = PHYS.JUMP + launchBoost(vx, r);
+    const t = airtimeToRise(r.y2 - b.y, vy);
+    if (t > 0 && b.x - r.x2 <= vx * t - 10) return true;
+  }
+  return false;
+}
+function validateSonic(level) {
+  const problems = [];
+  const plats = level.plataformas;
+  for (const r of level.rampas || []) {
+    const ang = Math.abs(rampAngle(r)) * 180 / Math.PI;
+    if (ang > 50) problems.push(`rampa em x=${r.x1} inclinada demais (${ang.toFixed(0)}°)`);
+    if (Math.hypot(r.x2 - r.x1, r.y2 - r.y1) < 80) problems.push(`rampa em x=${r.x1} curta demais`);
+    const endNear = (x, y) => plats.some((p) => x >= p.x - 46 && x <= p.x + p.w + 46 && Math.abs(y - p.y) <= 26) ||
+      (level.rampas || []).some((o) => o !== r && Math.abs(o.x1 - x) < 46 && Math.abs(o.y1 - y) <= 26);
+    if (!endNear(r.x1, r.y1)) problems.push(`rampa em x=${r.x1} sem plataforma no início`);
+    const launchOk = plats.some((p) => p.x > r.x2 - 46 && rampLaunchReach(level, { x: r.x1, y: r.y1, w: 1 }, p));
+    if (!endNear(r.x2, r.y2) && !launchOk) problems.push(`rampa em x=${r.x1} não chega a plataforma nenhuma`);
+    if (Math.abs(slopeAccel(r)) > PHYS.ACCEL_GROUND * 0.8 && slopeExitSpeed(PHYS.SPEED, r) <= 0) {
+      problems.push(`rampa em x=${r.x1} impossível de subir`);
+    }
+    if (slopeExitSpeed(PHYS.SPEED, r) > SONIC.MOMENTUM_MAX + 1) problems.push(`rampa em x=${r.x1} passa do teto de momentum`);
+  }
+  for (const lp of level.loops || []) {
+    const bottom = lp.cy + lp.r;
+    const ground = plats.find((p) => Math.abs(p.y - bottom) <= 6 && p.x <= lp.cx - 30 && p.x + p.w >= lp.cx + 30);
+    if (!ground) { problems.push(`loop em x=${lp.cx} sem chão por baixo (entrar devagar tem de ser seguro)`); continue; }
+    let entry = 0;
+    const pad = (level.pads || []).find((pd) => pd.x < lp.cx && lp.cx - pd.x < 420 && Math.abs(pd.y + 8 - bottom) < 30);
+    if (pad) entry = PHYS.SPEED * 1.7;
+    const rampDown = (level.rampas || []).find((r) => r.x2 <= lp.cx + 10 && lp.cx - r.x2 < 500 && r.y2 > r.y1);
+    if (rampDown) entry = Math.max(entry, slopeExitSpeed(PHYS.SPEED, rampDown));
+    if (lp.cx - ground.x >= 140) entry = Math.max(entry, PHYS.SPEED); // corrida plana chega à velocidade base
+    if (entry < SONIC.LOOP_MIN + 4) problems.push(`loop em x=${lp.cx} sem velocidade de entrada garantida (${entry.toFixed(0)}px/s)`);
+    const sim = loopSimulate(Math.max(entry, SONIC.LOOP_MIN), lp.r);
+    if (!sim.completed) problems.push(`loop em x=${lp.cx} não completa à velocidade de entrada`);
+    if (sim.exitSpeed < 180) problems.push(`loop em x=${lp.cx} sai devagar demais`);
+    if (loopSimulate(SONIC.LOOP_MIN - 60, lp.r).completed) problems.push(`loop em x=${lp.cx} completa devagar demais (limiar sem sentido)`);
+  }
+  if (level.rotas) {
+    for (const [nome, rota] of Object.entries(level.rotas)) {
+      const needs = (level.rotasNecessita && level.rotasNecessita[nome]) || {};
+      for (let i = 0; i < rota.length - 1; i++) {
+        const a = plats[rota[i]], b = plats[rota[i + 1]];
+        const need = needs[i];
+        if (need === "spring") {
+          const m = (level.molas || []).find((mm) => mm.x >= a.x && mm.x <= a.x + a.w + 40 && springCanReach(mm, b));
+          if (!m) problems.push(`rota ${nome}: salto ${i} pede mola que alcance o alvo`);
+        } else if (!bestReach(a, b, need) && !rampLink(level, a, b) && !rampLaunchReach(level, a, b)) {
+          problems.push(`rota ${nome}: salto impossível entre ${i} e ${i + 1}`);
+        }
+      }
+    }
+    if (level.rotas.alta && level.rotas.baixa) {
+      const baixas = level.rotas.baixa.map((i) => plats[i]);
+      for (const i of level.rotas.alta) {
+        const a = plats[i];
+        if (level.rotas.baixa.includes(i)) continue;
+        const under = baixas.some((b) => b.y > a.y && b.x < a.x + a.w && b.x + b.w > a.x);
+        if (!under) problems.push(`rota alta em x=${a.x} sem rota baixa por baixo (queda mortal)`);
+        for (const hz of level.perigos || []) {
+          if (hz.x < a.x + a.w && hz.x + hz.w > a.x) problems.push(`perigo por baixo da rota alta em x=${a.x}`);
+        }
+      }
+    }
+  }
+  return problems;
+}
 function validateLevel(level) {
   const problems = [];
   const plats = level.plataformas;
   const route = level.rota.map((i) => plats[i]);
   for (let i = 0; i < route.length - 1; i++) {
     const need = level.rotaNecessita && level.rotaNecessita[i];
-    if (!bestReach(route[i], route[i + 1], need)) {
+    if (!bestReach(route[i], route[i + 1], need) && !rampLink(level, route[i], route[i + 1]) && !rampLaunchReach(level, route[i], route[i + 1])) {
       problems.push(`salto impossível entre rota ${i} e ${i + 1} (need=${need || "pulo"})`);
     }
     if (need && need !== "spring") {
@@ -427,6 +628,7 @@ function validateLevel(level) {
   if (!(level.bandeira.x >= last.x && level.bandeira.x <= last.x + last.w)) {
     problems.push("bandeira fora da última plataforma da rota");
   }
+  problems.push(...validateSonic(level));
   if (level.boss) problems.push(...validateBoss(level));
   return problems;
 }
@@ -480,7 +682,7 @@ function validateBoss(level) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, MECH, BOSS, CARDS, DECK, LEVELS, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, emberFlightTime, emberVelocity, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome };
+  module.exports = { PHYS, MECH, BOSS, SONIC, CARDS, DECK, LEVELS, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSonic, emberFlightTime, emberVelocity, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach };
 }
 
 /* ============================================================
@@ -528,6 +730,10 @@ if (typeof document !== "undefined") {
     bossThud: () => beep(72, 0.3, "sine", 0.1, 40),             // estrondo do pisão
     spit: () => beep(420, 0.12, "square", 0.04, 180),
     bossDie: () => { beep(220, 0.5, "sawtooth", 0.07, 40); setTimeout(() => beep(523, 0.14, "triangle", 0.06), 300); setTimeout(() => beep(659, 0.14, "triangle", 0.06), 420); setTimeout(() => beep(784, 0.3, "triangle", 0.06), 540); },
+    charge: () => beep(180, 0.1, "square", 0.04, 420),
+    launch: () => beep(240, 0.28, "sawtooth", 0.05, 980),
+    loopStart: () => beep(320, 0.3, "sine", 0.05, 860),
+    loopDone: () => beep(860, 0.18, "sine", 0.05, 1320),
   };
 
   // ---------- estado ----------
@@ -547,6 +753,7 @@ if (typeof document !== "undefined") {
     L.coracoes.forEach((c) => (c.got = false));
     L.checkpoints.forEach((c) => (c.ativo = false));
     L.perigos = L.perigos || []; L.molas = L.molas || []; L.correntes = L.correntes || [];
+    L.rampas = L.rampas || []; L.loops = L.loops || [];
     L.molas.forEach((m) => (m.cd = 0));
     L._movers = L.plataformas.filter((p) => p.type === "movel");
     L._movers.forEach((m) => { m.x0 = m.x; m.y0 = m.y; m.dxStep = 0; m.dyStep = 0; });
@@ -571,6 +778,7 @@ if (typeof document !== "undefined") {
       coyote: 0, buffer: 0, hearts: 3, rings: 0, form: null, formT: 0,
       dashT: 0, invuln: 0, shield: false, spawn: { x: G.level.inicio.x, y: G.level.inicio.y },
       runT: 0, boostT: 0,
+      loop: null, charge: 0, charging: false, tilt: 0, ball: false, spinA: 0, onRamp: null, _prevFeet: null,
     };
     G.cam.x = 0;
     G.finished = false; G.shake = 0;
@@ -582,13 +790,13 @@ if (typeof document !== "undefined") {
       G.boss.y = G.boss.floorY - BOSS.H;
     }
     showScreen("game");
-    $("#hud-fase").textContent = `Fase ${idx + 1} · ${G.level.nome}`;
+    $("#hud-fase").textContent = G.level.bonus ? `★ Bónus · ${G.level.nome}` : `Fase ${idx + 1} · ${G.level.nome}`;
     updateHud();
   }
 
   // ---------- entrada ----------
   window.addEventListener("keydown", (e) => {
-    if (["ArrowLeft", "ArrowRight", "ArrowUp", "Space"].includes(e.code)) e.preventDefault();
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"].includes(e.code)) e.preventDefault();
     G.keys[e.code] = true;
     if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") G.player && (G.player.buffer = PHYS.BUFFER);
     if (e.code === "Digit1") playCard(0);
@@ -609,7 +817,7 @@ if (typeof document !== "undefined") {
     el.addEventListener("pointerup", (e) => { e.preventDefault(); G.keys[code] = false; if (code === "jump" && G.player && G.player.vy < -PHYS.JUMP_CUT) G.player.vy = -PHYS.JUMP_CUT; });
     el.addEventListener("pointerleave", () => { G.keys[code] = false; });
   }
-  bindTouch("#btn-esq", "left"); bindTouch("#btn-dir", "right"); bindTouch("#btn-pulo", "jump");
+  bindTouch("#btn-esq", "left"); bindTouch("#btn-dir", "right"); bindTouch("#btn-pulo", "jump"); bindTouch("#btn-baixo", "down");
 
   function inputDir() {
     let d = 0;
@@ -617,6 +825,7 @@ if (typeof document !== "undefined") {
     if (G.keys.ArrowRight || G.keys.KeyD || G.keys.right) d += 1;
     return d;
   }
+  function inputDown() { return !!(G.keys.ArrowDown || G.keys.KeyS || G.keys.down); }
 
   // ---------- cartas em jogo ----------
   function playCard(i) {
@@ -698,12 +907,12 @@ if (typeof document !== "undefined") {
     if (pct >= 0.7 && G.time <= L.par) stars = 3;
     else if (pct >= 0.4 || G.time <= L.par * 1.5) stars = 2;
     save.stars[G.levelIdx] = Math.max(save.stars[G.levelIdx] || 0, stars);
-    save.unlocked = Math.max(save.unlocked, Math.min(LEVELS.length, G.levelIdx + 2));
+    if (!L.bonus) save.unlocked = Math.max(save.unlocked, Math.min(9, G.levelIdx + 2)); // cadeia 1–9 intacta
     persist();
     sfx.flag();
-    const last = G.levelIdx === LEVELS.length - 1;   // chefe vencido = jogo zerado
+    const last = !!L.boss;                           // chefe vencido = jogo zerado
     const mundo2done = G.levelIdx === 7;             // Noite Veloz: falta o chefe
-    $("#fim-titulo").textContent = last ? "Você zerou o jogo! 🏆" : mundo2done ? "Mundo 2 completo!" : "Fase completa!";
+    $("#fim-titulo").textContent = last ? "Você zerou o jogo! 🏆" : L.bonus ? "Fase bónus completa! ★" : mundo2done ? "Mundo 2 completo!" : "Fase completa!";
     // estrelas a aparecer uma a uma (animação CSS)
     $("#fim-estrelas").innerHTML = [0, 1, 2].map((i) =>
       i < stars ? `<span class="estrela-pop" style="animation-delay:${(i * 0.22).toFixed(2)}s">★</span>` : '<span class="estrela-vazia">☆</span>'
@@ -712,7 +921,7 @@ if (typeof document !== "undefined") {
     $("#fim-detalhe").textContent = `Tempo: ${G.time.toFixed(1)}s · Anéis: ${G.ringsGot}/${total}` +
       (last ? ` · Estrelas totais: ${Object.values(save.stars).reduce((a, b) => a + b, 0)}/${LEVELS.length * 3}` :
         mundo2done ? " · Falta o chefe: a Arena do Golem te espera! 👑" : "");
-    $("#btn-proxima").style.display = last ? "none" : "";
+    $("#btn-proxima").style.display = (last || L.bonus) ? "none" : "";
     G.screen = "fim";
     showScreen("fim");
   }
@@ -737,6 +946,7 @@ if (typeof document !== "undefined") {
     if (p.buffer > 0) p.buffer -= dt;
     if (p.coyote > 0) p.coyote -= dt;
     if (p.boostT > 0) p.boostT -= dt;
+    if (p.loopCd > 0) p.loopCd -= dt;
     if (p.formT > 0) {
       p.formT -= dt;
       if (p.formT <= 0) {
@@ -761,7 +971,28 @@ if (typeof document !== "undefined") {
 
     const dir = inputDir();
     const speed = PHYS.SPEED * (p.boostT > 0 ? 1.7 : 1);
+    if (p.loop) {
+      updateLoop(dt); // na pista do loop: física paramétrica própria
+    } else {
+    // arranque carregado: parado com ↓, toque pulo para carregar, solte ↓ para lançar
+    if (p.charging) {
+      if (!inputDown() && p.onGround) {
+        p.vx = p.face * spindashSpeed(p.charge);
+        p.charging = false; p.charge = 0;
+        sfx.launch(); burst(p.x + p.w / 2, p.y + p.h - 4, "#ffd54d", 12, "spark");
+      } else if (!p.onGround) { p.charging = false; p.charge = 0; }
+      else {
+        p.charge = Math.min(1, p.charge + dt / SONIC.CHARGE_TIME);
+        if (p.buffer > 0) { p.charge = Math.min(1, p.charge + 0.3); p.buffer = 0; sfx.charge(); }
+        if (dir !== 0) p.face = dir;
+        p.vx = 0;
+        if (Math.random() < 0.55) G.particles.push({ x: p.x + p.w / 2 - p.face * 16, y: p.y + p.h - 6, vx: -p.face * (60 + Math.random() * 90), vy: -20 - Math.random() * 50, ttl: 0.3, cor: "#ffd54d", kind: "spark" });
+      }
+    } else if (inputDown() && p.onGround && Math.abs(p.vx) < 80 && p.dashT <= 0) {
+      p.charging = true; p.charge = 0.25; p.vx = 0; p.buffer = 0;
+    }
     if (p.dashT > 0) {
+      p.charging = false;
       p.dashT -= dt;
       p.vx = p.face * PHYS.DASH_SPEED;
       p.vy = 0;
@@ -770,15 +1001,25 @@ if (typeof document !== "undefined") {
     } else {
       // aceleração com arranque/paragem rápidos e viragem instantânea
       // sobre gelo: arranque mole, travagem longa (desliza) e viragem larga
+      // com momentum (acima da velocidade base): o excesso decai suavemente
       const onIce = p.onGround && p.standing && p.standing.surface === "gelo";
       const target = dir * speed;
       const reversing = dir !== 0 && Math.sign(p.vx) === -dir && Math.abs(p.vx) > 30;
+      const excess = Math.abs(p.vx) > speed && (dir === 0 || Math.sign(p.vx) === dir);
       let rate;
-      if (p.onGround && onIce) rate = dir !== 0 ? MECH.ICE_ACCEL * (reversing ? MECH.ICE_TURN : 1) : MECH.ICE_DECEL;
+      if (p.charging) rate = 0;
+      else if (p.onGround && onIce) rate = dir !== 0 ? MECH.ICE_ACCEL * (reversing ? MECH.ICE_TURN : 1) : MECH.ICE_DECEL;
+      else if (p.onGround && excess) rate = SONIC.MOMENTUM_DECAY;
       else if (p.onGround) rate = dir !== 0 ? PHYS.ACCEL_GROUND * (reversing ? PHYS.TURN_MULT : 1) : PHYS.DECEL_GROUND;
+      else if (excess) rate = 140; // no ar, o momentum quase não se perde
       else rate = PHYS.ACCEL_AIR * (reversing ? 1.6 : 1);
       if (reversing && p.onGround && Math.abs(p.vx) > 160) dust(p.x + p.w / 2, p.y + p.h, 3);
       p.vx = approach(p.vx, target, rate * dt);
+      if (p.onGround && p.onRamp && !p.charging) { // gravidade tangencial da rampa
+        const a = slopeAccel(p.onRamp);
+        p.vx += a * dt;
+        if (Math.abs(p.vx) > SONIC.MOMENTUM_MAX && Math.sign(p.vx) === Math.sign(a)) p.vx = Math.sign(p.vx) * SONIC.MOMENTUM_MAX;
+      }
       if (dir !== 0) p.face = dir;
       p.runT += Math.abs(p.vx) * dt * 0.06; // animação sincronizada com a velocidade real
       // rasto de faíscas ao correr depressa / forma de fogo (só visual)
@@ -793,8 +1034,9 @@ if (typeof document !== "undefined") {
     if (p.squash) p.squash *= Math.pow(0.0001, dt); // decai depressa para 0
     if (Math.abs(p.squash || 0) < 0.01) p.squash = 0;
 
-    if (p.buffer > 0 && (p.onGround || p.coyote > 0)) {
-      p.vy = -PHYS.JUMP; p.onGround = false; p.coyote = 0; p.buffer = 0; p.squash = -0.14; sfx.jump();
+    if (!p.charging && p.buffer > 0 && (p.onGround || p.coyote > 0)) {
+      p.vy = -PHYS.JUMP - (p.onRamp ? launchBoost(p.vx, p.onRamp) : 0); // rampa a subir lança
+      p.onGround = false; p.coyote = 0; p.buffer = 0; p.squash = -0.14; sfx.jump();
       dust(p.x + p.w / 2, p.y + p.h, 4);
     }
 
@@ -805,11 +1047,13 @@ if (typeof document !== "undefined") {
     for (const s of solids()) {
       if (!overlap(p, s)) continue;
       if (interactBarrier(s)) continue;
+      if (p.y + p.h <= s.y + 12) continue; // em cima do topo (ou a descer uma rampa): não bloqueia de lado
       if (p.vx > 0) p.x = s.x - p.w; else if (p.vx < 0) p.x = s.x + s.w;
     }
     // eixo Y
     const wasGround = p.onGround;
     const fallSpeed = p.vy;
+    p._prevFeet = p.y + p.h;
     p.y += p.vy * dt;
     p.onGround = false;
     p.standing = null;
@@ -824,12 +1068,37 @@ if (typeof document !== "undefined") {
         if (p.x + p.w > s.x && p.x < s.x + s.w && Math.abs(p.y + p.h - s.y) < 2) { p.standing = s; break; }
       }
     }
+    // rampas: superfície inclinada de sentido único (pousa por cima, atravessa por baixo)
+    p.onRamp = null;
+    if (p.vy >= -40) {
+      for (const r of L.rampas) {
+        const cxp = p.x + p.w / 2;
+        const lo = Math.min(r.x1, r.x2), hi = Math.max(r.x1, r.x2);
+        if (cxp < lo - 6 || cxp > hi + 6) continue;
+        const sy = rampSurfaceY(r, cxp);
+        const feet = p.y + p.h;
+        if (feet >= sy - 20 && feet <= sy + 26 && (p._prevFeet == null || p._prevFeet <= sy + 26)) {
+          p.y = sy - p.h; p.vy = 0; p.onGround = true; p.standing = null; p.onRamp = r;
+          break;
+        }
+      }
+    }
     if (!wasGround && p.onGround) { // aterragem: poeira + squash conforme a queda
       p.squash = Math.min(0.22, fallSpeed / 4200);
       if (fallSpeed > 420) dust(p.x + p.w / 2, p.y + p.h, 6);
     }
     if (wasGround && !p.onGround && p.vy >= 0) p.coyote = PHYS.COYOTE;
     if (p.onGround) p.coyote = PHYS.COYOTE;
+    tryLoopEntry();
+    } // fim do movimento fora do loop
+    // inclinação e forma de bolinha (visual ligado à velocidade real)
+    if (p.loop) p.tilt = p.loop.ang - Math.PI / 2;
+    else {
+      const tiltTarget = p.onRamp ? rampAngle(p.onRamp) : 0;
+      p.tilt += (tiltTarget - p.tilt) * Math.min(1, dt * 14);
+    }
+    p.ball = !!(p.loop || p.charging || (p.onGround && Math.abs(p.vx) > SONIC.BALL_SPEED));
+    if (p.ball) p.spinA = (p.spinA || 0) + (p.loop ? (p.loop.s * dt) / 15 : p.vx * dt * 0.055);
 
     // pads de impulso
     for (const pad of L.pads) {
@@ -924,6 +1193,51 @@ if (typeof document !== "undefined") {
     G.particles = G.particles.filter((pt) => {
       pt.ttl -= dt; pt.x += pt.vx * dt; pt.y += pt.vy * dt; if (!pt.ghost) pt.vy += 500 * dt; return pt.ttl > 0;
     });
+  }
+
+  // ---------- loops: pista circular paramétrica ----------
+  function tryLoopEntry() {
+    const p = G.player;
+    if (!p.onGround || p.loop || (p.loopCd || 0) > 0) return;
+    for (const lp of G.level.loops) {
+      const bottom = lp.cy + lp.r;
+      if (Math.abs(p.y + p.h - bottom) < 10 && Math.abs(p.x + p.w / 2 - lp.cx) < 18 && Math.abs(p.vx) >= SONIC.LOOP_MIN) {
+        p.loop = { cx: lp.cx, cy: lp.cy, r: lp.r, ang: Math.PI / 2, s: Math.abs(p.vx), dir: Math.sign(p.vx), traveled: 0 };
+        p.onGround = false; p.charging = false;
+        sfx.loopStart();
+        burst(p.x + p.w / 2, p.y + p.h, "#ffd54d", 8, "spark");
+        return;
+      }
+    }
+  }
+  function updateLoop(dt) {
+    const p = G.player, lp = p.loop;
+    lp.s += -lp.dir * SONIC.LOOP_GRAV * Math.cos(lp.ang) * dt;
+    if (lp.s < SONIC.LOOP_FAIL) { // devagar demais: cai da pista, sem dano, e continua
+      p.vx = lp.dir * Math.sin(lp.ang) * lp.s;
+      p.vy = -lp.dir * Math.cos(lp.ang) * lp.s;
+      p.loop = null; p.onGround = false; p.tilt = 0; p.loopCd = 0.8;
+      return;
+    }
+    lp.ang += -lp.dir * (lp.s / lp.r) * dt;
+    lp.traveled += (lp.s / lp.r) * dt;
+    if (lp.traveled >= Math.PI * 2) { // volta completa: sai a correr com o momentum
+      p.loop = null;
+      p.x = lp.cx - p.w / 2 + lp.dir * 6;
+      p.y = lp.cy + lp.r - p.h;
+      p.vx = lp.dir * Math.min(lp.s, SONIC.MOMENTUM_MAX);
+      p.vy = 0; p.onGround = true; p.tilt = 0; p.coyote = PHYS.COYOTE; p.loopCd = 0.8; // não reentra já
+      sfx.loopDone();
+      burst(p.x + p.w / 2, p.y + p.h, "#ffd54d", 8, "spark");
+      return;
+    }
+    const px = lp.cx + lp.r * Math.cos(lp.ang), py = lp.cy + lp.r * Math.sin(lp.ang);
+    p.x = px - Math.cos(lp.ang) * (p.h / 2) - p.w / 2;
+    p.y = py - Math.sin(lp.ang) * (p.h / 2) - p.h / 2;
+    p.vx = lp.dir * lp.s * Math.sin(lp.ang);
+    p.vy = -lp.dir * lp.s * Math.cos(lp.ang);
+    p.face = lp.dir;
+    p.onGround = false; p.standing = null; p.onRamp = null;
   }
 
   function hazardHit(tipo) { // lava/água: escudo > anéis > coração, e volta ao checkpoint
@@ -1131,6 +1445,7 @@ if (typeof document !== "undefined") {
     vulcao:    { sky: ["#2b1a2e", "#7a2e2e"], far: "#4a2436", mid: "#33182a", plat: "#4a3a3a", platDark: "#332626", platTop: "#9a8a8a", platTopDark: "#6e5f5f", sun: "#ff9a5c", glow: "rgba(255,120,60,.5)" },
     noite:     { sky: ["#0b1430", "#27407a"], far: "#22355e", mid: "#16264a", plat: "#4a5a70", platDark: "#35455a", platTop: "#a9c4e4", platTopDark: "#7d9cc4", sun: "#f4f7ff", glow: "rgba(190,215,255,.45)" },
     golem:     { sky: ["#241a33", "#7a2e3a"], far: "#46304e", mid: "#2e1f38", plat: "#5a4a52", platDark: "#40353d", platTop: "#9a8a7a", platTopDark: "#77675a", sun: "#ff9a5c", glow: "rgba(255,130,70,.5)" },
+    colinas:   { sky: ["#4db2f0", "#dff7ff"], far: "#9ad98f", mid: "#5cb85c", plat: "#a06a3b", platDark: "#7d4f27", platTop: "#4ecb4e", platTopDark: "#37a53b", sun: "#fff3b0", glow: "rgba(255,240,170,.55)" },
   };
 
   // caches de desenho: tudo o que é estático é pré-renderizado uma vez
@@ -1227,6 +1542,21 @@ if (typeof document !== "undefined") {
           for (let wy = VH - h + 26; wy < VH - 30; wy += 34) if (rnd(wy + x) > 0.45) g.fillRect(x + 10 + rnd(wy) * (w - 24), wy, 7, 10);
           g.fillStyle = th.far;
         }
+      } else if (tema === "colinas") { // colinas onduladas com cachoeiras
+        for (const [cx, r, by] of [[60, 170, 510], [260, 210, 530], [470, 160, 505], [-90, 160, 505], [600, 170, 510]]) {
+          g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
+        }
+        for (const wx of [150, 392]) { // cachoeiras a descer das colinas
+          const grd = g.createLinearGradient(0, 330, 0, VH);
+          grd.addColorStop(0, "rgba(200,240,255,.95)"); grd.addColorStop(1, "rgba(120,200,250,.75)");
+          g.fillStyle = grd;
+          g.beginPath(); g.moveTo(wx, 340); g.lineTo(wx + 16, 340); g.lineTo(wx + 20, VH); g.lineTo(wx - 4, VH); g.closePath(); g.fill();
+          g.fillStyle = "rgba(255,255,255,.85)";
+          g.beginPath(); g.ellipse(wx + 8, VH - 6, 22, 6, 0, 0, 7); g.fill();
+          g.fillStyle = th.far;
+        }
+        g.fillStyle = "rgba(255,255,255,.6)"; // flores nas colinas
+        for (let i = 0; i < 30; i++) { g.beginPath(); g.arc(rnd(i * 17) * 512, 420 + rnd(i * 11) * 90, 2.4, 0, 7); g.fill(); }
       } else if (tema === "golem") { // pilares de pedra com fendas de lava
         for (let i = 0; i < 5; i++) {
           const x = 26 + i * 104 + rnd(i * 7) * 18, w = 34 + rnd(i * 3) * 16, h = 150 + rnd(i * 11) * 140;
@@ -1282,6 +1612,31 @@ if (typeof document !== "undefined") {
       } else if (tema === "noite") { // colinas escuras
         for (const [cx, r, by] of [[60, 96, 528], [210, 120, 540], [350, 92, 524], [-40, 92, 524], [460, 96, 528]]) {
           g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
+        }
+      } else if (tema === "colinas") { // colinas próximas com palmeiras e flores
+        for (const [cx, r, by] of [[60, 96, 528], [210, 120, 540], [350, 92, 524], [-40, 92, 524], [460, 96, 528]]) {
+          g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
+        }
+        for (let i = 0; i < 3; i++) { // palmeiras genéricas
+          const x = 60 + i * 130 + rnd(i * 23) * 26, y = VH - 44 - rnd(i * 5) * 16;
+          g.strokeStyle = "#8a5a2b"; g.lineWidth = 6; g.lineCap = "round";
+          g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + 8, y - 34, x + 18, y - 52); g.stroke();
+          g.strokeStyle = "#2f9e44"; g.lineWidth = 4.4;
+          for (let k = 0; k < 5; k++) {
+            const a = -2.6 + k * 0.62;
+            g.beginPath(); g.moveTo(x + 18, y - 52);
+            g.quadraticCurveTo(x + 18 + Math.cos(a) * 22, y - 52 + Math.sin(a) * 16 - 6, x + 18 + Math.cos(a) * 36, y - 52 + Math.sin(a) * 24 + 8);
+            g.stroke();
+          }
+          g.fillStyle = "#6b4a26";
+          g.beginPath(); g.arc(x + 15, y - 48, 3.4, 0, 7); g.arc(x + 21, y - 48, 3.4, 0, 7); g.fill();
+          g.fillStyle = th.mid;
+        }
+        const coresFlor = ["#ff8fb2", "#ffd54d", "#ffffff", "#c39bd3"];
+        for (let i = 0; i < 22; i++) {
+          g.fillStyle = coresFlor[i % 4];
+          const fx = rnd(i * 29) * 384, fy = VH - 14 - rnd(i * 7) * 34;
+          g.beginPath(); g.arc(fx, fy, 2.6, 0, 7); g.fill();
         }
       } else if (tema === "golem") { // colunas partidas da arena
         g.fillRect(0, VH - 24, 384, 24);
@@ -1606,6 +1961,9 @@ if (typeof document !== "undefined") {
     }
     // plataformas
     for (const s of solids()) { if (vis(s.x, s.w)) drawPlat(s, th, t, L.tema); }
+    // rampas e loops (peças de pista do pacote velocidade)
+    for (const r of L.rampas) { if (vis(Math.min(r.x1, r.x2) - 12, Math.abs(r.x2 - r.x1) + 24)) drawRamp(r, th); }
+    for (const lp of L.loops) { if (vis(lp.cx - lp.r - 24, lp.r * 2 + 48)) drawLoopTrack(lp, th, t); }
     // molas (springs): base com espiral que comprime ao lançar
     for (const m of L.molas) {
       if (!vis(m.x - 20, 40)) continue;
@@ -1956,6 +2314,46 @@ if (typeof document !== "undefined") {
     ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
   }
 
+  function drawRamp(r, th) {
+    const base = Math.max(r.y1, r.y2) + 56;
+    ctx.fillStyle = th.plat;
+    ctx.beginPath();
+    ctx.moveTo(r.x1, r.y1); ctx.lineTo(r.x2, r.y2); ctx.lineTo(r.x2, base); ctx.lineTo(r.x1, base);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "rgba(0,0,0,.16)"; // sombra da face lateral
+    ctx.beginPath();
+    ctx.moveTo(r.x1, r.y1 + 14); ctx.lineTo(r.x2, r.y2 + 14); ctx.lineTo(r.x2, base); ctx.lineTo(r.x1, base);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = th.platTop; ctx.lineWidth = 10; ctx.lineCap = "round"; // relva na superfície
+    ctx.beginPath(); ctx.moveTo(r.x1, r.y1 - 2); ctx.lineTo(r.x2, r.y2 - 2); ctx.stroke();
+    ctx.strokeStyle = th.platTopDark; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(r.x1, r.y1 + 3); ctx.lineTo(r.x2, r.y2 + 3); ctx.stroke();
+    ctx.strokeStyle = "rgba(255,255,255,.75)"; ctx.lineWidth = 3.4; // setas de velocidade na rampa
+    const dirS = r.y2 > r.y1 ? 1 : -1;
+    for (let i = 1; i <= 3; i++) {
+      const t = i / 4, x = r.x1 + (r.x2 - r.x1) * t, y = rampSurfaceY(r, x);
+      ctx.beginPath();
+      ctx.moveTo(x - 7 * dirS, y - 12); ctx.lineTo(x + 5 * dirS, y - 8); ctx.lineTo(x - 7 * dirS, y - 4);
+      ctx.stroke();
+    }
+  }
+  function drawLoopTrack(lp, th, t) {
+    const bottom = lp.cy + lp.r;
+    ctx.fillStyle = th.platDark; // apoios laterais
+    ctx.fillRect(lp.cx - lp.r * 0.78 - 5, lp.cy + lp.r * 0.55, 11, bottom - (lp.cy + lp.r * 0.55) + 4);
+    ctx.fillRect(lp.cx + lp.r * 0.78 - 6, lp.cy + lp.r * 0.55, 11, bottom - (lp.cy + lp.r * 0.55) + 4);
+    // pista circular com abertura em baixo (devagar, passa-se por baixo)
+    ctx.lineCap = "round";
+    ctx.strokeStyle = th.platDark; ctx.lineWidth = 17;
+    ctx.beginPath(); ctx.arc(lp.cx, lp.cy, lp.r, Math.PI * 0.37, Math.PI * 0.63, true); ctx.stroke();
+    ctx.strokeStyle = th.plat; ctx.lineWidth = 11;
+    ctx.beginPath(); ctx.arc(lp.cx, lp.cy, lp.r, Math.PI * 0.37, Math.PI * 0.63, true); ctx.stroke();
+    ctx.strokeStyle = th.platTop; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(lp.cx, lp.cy, lp.r - 6, Math.PI * 0.37, Math.PI * 0.63, true); ctx.stroke();
+    ctx.fillStyle = "#ffd54d"; // estrela no topo do loop
+    starGlyph(lp.cx, lp.cy - lp.r - 12 + Math.sin(t * 3) * 2, 7, Math.sin(t * 2) * 0.2); ctx.fill();
+  }
+
   function drawPlat(s, th, t, tema) {
     if (s.type === "movel") { // plataforma móvel de madeira com setas de direção
       ctx.fillStyle = "rgba(20,20,40,.22)";
@@ -2114,13 +2512,57 @@ if (typeof document !== "undefined") {
     const lean = Math.max(-0.12, Math.min(0.12, p.vx * 0.00026));
     const R = p.w * 0.52;
     // sombra no chão (ajuda a pousar)
-    ctx.fillStyle = "rgba(20,20,40,.22)";
-    ctx.beginPath(); ctx.ellipse(cx, p.y + p.h + 3, R * 0.85, 4.6, 0, 0, 7); ctx.fill();
+    if (!p.loop) {
+      ctx.fillStyle = "rgba(20,20,40,.22)";
+      ctx.beginPath(); ctx.ellipse(cx, p.y + p.h + 3, R * 0.85, 4.6, 0, 0, 7); ctx.fill();
+    }
     ctx.save();
-    ctx.translate(cx, p.y + p.h);
-    ctx.rotate(lean);
-    ctx.scale(1 + sq * 0.7, 1 - sq);
-    ctx.translate(-cx, -(p.y + p.h));
+    if (p.loop) { // no loop roda à volta do centro, cabeça para o centro da pista
+      ctx.translate(cx, cy);
+      ctx.rotate(p.tilt || 0);
+      ctx.translate(-cx, -cy);
+    } else {
+      ctx.translate(cx, p.y + p.h);
+      ctx.rotate(lean + (p.tilt || 0));
+      ctx.scale(1 + sq * 0.7, 1 - sq);
+      ctx.translate(-cx, -(p.y + p.h));
+    }
+    if (p.ball) { // bolinha de chama a girar (alta velocidade / loop / arranque)
+      const ballGrad = cached("ball_" + (p.form || "base") + "_" + p.w, () => {
+        const g = ctx.createRadialGradient(-6, -9, 4, 0, 0, p.w * 0.8);
+        g.addColorStop(0, "#fff7d6"); g.addColorStop(0.35, c1); g.addColorStop(1, c2);
+        return g;
+      });
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.fillStyle = ballGrad;
+      ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "rgba(120,50,10,.35)"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.rotate(p.spinA || 0);
+      ctx.strokeStyle = c2; ctx.lineWidth = 4.4; ctx.lineCap = "round";
+      for (let i = 0; i < 3; i++) {
+        const a = (i * Math.PI * 2) / 3;
+        ctx.beginPath(); ctx.arc(0, 0, R * 0.62, a, a + 1.5); ctx.stroke();
+      }
+      ctx.fillStyle = "#ffd54d";
+      for (let i = 0; i < 3; i++) {
+        const a = (i * Math.PI * 2) / 3 + 0.85;
+        ctx.beginPath(); ctx.arc(Math.cos(a) * R * 0.82, Math.sin(a) * R * 0.82, 3.2, 0, 7); ctx.fill();
+      }
+      ctx.restore();
+      if (p.shield) {
+        ctx.strokeStyle = "rgba(245,179,1,.95)"; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(cx, cy, R * 1.22, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.restore();
+      if (p.charging) { // medidor do arranque
+        ctx.fillStyle = "rgba(0,0,0,.35)"; roundRect(cx - 27, p.y - 20, 54, 9, 4); ctx.fill();
+        ctx.fillStyle = p.charge < 0.6 ? "#ffd54d" : "#e2543e";
+        roundRect(cx - 25, p.y - 18, 50 * p.charge, 5, 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      return;
+    }
     // pés com sapatinhos (ritmo ligado à velocidade real)
     const running = p.onGround && Math.abs(p.vx) > 10;
     const step = running ? Math.sin(p.runT) * 8 : 0;
@@ -2294,27 +2736,39 @@ if (typeof document !== "undefined") {
     }
   }
 
+  function levelUnlocked(i) {
+    const L = LEVELS[i];
+    if (L.bonus) return save.unlocked > (L.unlockAfter || 1) + 1 || !!save.stars[L.unlockAfter || 1];
+    return i + 1 <= save.unlocked;
+  }
+
   function renderFases() {
     const el = $("#lista-fases");
     el.innerHTML = "";
-    LEVELS.forEach((L, i) => {
+    const order = [0, 1, 9, 2, 3, 4, 5, 6, 7, 8]; // bónus (9) logo após a Fase 2, no Mundo 1
+    for (const i of order) {
+      const L = LEVELS[i];
       if (i === 0 || i === 4 || i === 8) { // cabeçalhos dos mundos e do chefe
         const h = document.createElement("div");
         h.className = "mundo-titulo" + (i === 8 ? " mundo-chefe" : "");
         h.textContent = i === 0 ? "Mundo 1" : i === 4 ? "Mundo 2" : "👑 Chefe Final";
         el.appendChild(h);
       }
-      const locked = i + 1 > save.unlocked;
+      const locked = !levelUnlocked(i);
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "fase-btn" + (locked ? " trancada" : "") + (L.boss ? " chefe" : "");
+      btn.dataset.level = i;
+      btn.className = "fase-btn" + (locked ? " trancada" : "") + (L.boss ? " chefe" : "") + (L.bonus ? " bonus" : "");
       btn.disabled = locked;
       const st = save.stars[i] || 0;
       btn.classList.add("tema-" + L.tema);
-      btn.innerHTML = `<span class="fase-info"><span class="fase-mini" aria-hidden="true"></span><strong>${i + 1}. ${L.nome}</strong>${L.boss ? '<span class="fase-selo">CHEFE</span>' : ""}</span><span class="fase-estrelas">${locked ? "🔒 Vença a fase anterior" : "★".repeat(st) + "☆".repeat(3 - st)}</span>`;
+      const titulo = L.bonus ? `★ Bónus — ${L.nome}` : `${i + 1}. ${L.nome}`;
+      const selo = L.boss ? '<span class="fase-selo">CHEFE</span>' : L.bonus ? '<span class="fase-selo selo-bonus">BÓNUS</span>' : "";
+      const direita = locked ? (L.bonus ? "🔒 Vença a Fase 2" : "🔒 Vença a fase anterior") : "★".repeat(st) + "☆".repeat(3 - st);
+      btn.innerHTML = `<span class="fase-info"><span class="fase-mini" aria-hidden="true"></span><strong>${titulo}</strong>${selo}</span><span class="fase-estrelas">${direita}</span>`;
       btn.addEventListener("click", () => startLevel(i));
       el.appendChild(btn);
-    });
+    }
   }
 
   function togglePause() {
@@ -2324,7 +2778,7 @@ if (typeof document !== "undefined") {
   }
 
   // botões
-  $("#btn-jogar").addEventListener("click", () => startLevel(Math.min(save.unlocked - 1, LEVELS.length - 1)));
+  $("#btn-jogar").addEventListener("click", () => startLevel(Math.min(save.unlocked - 1, 8)));
   $("#btn-fases").addEventListener("click", () => showScreen("fases"));
   $("#btn-ajuda").addEventListener("click", () => showScreen("ajuda"));
   $("#btn-som").addEventListener("click", () => { save.mute = !save.mute; persist(); $("#btn-som").textContent = save.mute ? "🔇" : "🔊"; });

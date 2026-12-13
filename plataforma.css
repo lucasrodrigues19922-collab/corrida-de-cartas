@@ -134,6 +134,9 @@ main { max-width: 1020px; margin: 0 auto; padding: 10px 12px 24px; }
 .fase-btn.tema-vulcao    { --tema1: #ff9a5c; --tema2: #7a2e2e; }
 .fase-btn.tema-noite     { --tema1: #5a7fd4; --tema2: #16264a; }
 .fase-btn.tema-golem     { --tema1: #ff9a5c; --tema2: #3d2745; }
+.fase-btn.tema-colinas   { --tema1: #7ee787; --tema2: #2f9e44; }
+.fase-btn.bonus { border-color: #f5b301; box-shadow: 0 4px 0 #c98a00, 0 0 0 3px rgba(245,179,1,.4), var(--sombra); }
+.fase-selo.selo-bonus { background: #f5b301; color: #5a3a12; }
 .fase-btn.chefe { border-color: #e2543e; box-shadow: 0 4px 0 #b03a28, 0 0 0 3px rgba(245,179,1,.45), var(--sombra); }
 .fase-selo { background: #e2543e; color: #fff; font-size: 11px; font-weight: 900; border-radius: 6px; padding: 2px 7px; letter-spacing: .6px; }
 .mundo-titulo.mundo-chefe { color: #b03a28; }
