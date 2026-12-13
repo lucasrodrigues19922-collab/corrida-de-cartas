@@ -253,7 +253,7 @@ const I18N = {
       "Evolução quebra o bloco rachado": "Evolution breaks the cracked block",
       "Gota apaga as chamas": "Droplet douses the flames",
       "Gelo escorrega! Freie cedo": "Ice is slippery! Brake early",
-      "Suba pelos blocos": "Climb the blocks",
+      "Segure o pulo e suba": "Hold jump and climb",
       "Segure o pulo no buraco": "Hold jump over the pit",
       "Suba na plataforma móvel": "Ride the moving platform",
       "Gota ignora a correnteza": "Droplet ignores the current",
@@ -332,7 +332,7 @@ const I18N = {
       "Evolução quebra o bloco rachado": "Evolução quebra o bloco rachado",
       "Gota apaga as chamas": "Gota apaga as chamas",
       "Gelo escorrega! Freie cedo": "Gelo escorrega! Freie cedo",
-      "Suba pelos blocos": "Suba pelos blocos",
+      "Segure o pulo e suba": "Segure o pulo e suba",
       "Segure o pulo no buraco": "Segure o pulo no buraco",
       "Suba na plataforma móvel": "Suba na plataforma móvel",
       "Gota ignora a correnteza": "Gota ignora a correnteza",
@@ -478,22 +478,22 @@ const LEVELS = [
   {
     nome: "Neve Escorregadia", tema: "neve", par: 110, largura: 3600,
     plataformas: [
-      P(0, 460, 700, 80), P(760, 460, 560, 80, "solid", "gelo"), P(1380, 460, 260, 80),
-      P(1700, 400, 150), P(1910, 340, 150), P(2120, 400, 260, "solid", "gelo"),
+      P(0, 460, 700, 80), P(760, 460, 560, 80, "solid", "gelo"), P(1380, 460, 1060, 80),
+      P(1680, 420, 230), P(1950, 375, 230), P(2220, 405, 230, "solid", "gelo"),
       P(2440, 460, 700, 80, "solid", "gelo"), P(3230, 460, 370, 80),
     ],
     rota: [0, 1, 2, 3, 4, 5, 6, 7],
-    aneis: [].concat(ringLine(200, 420, 4), ringArc(700, 430, 4, 120, 40), ringLine(900, 420, 5), ringArc(1640, 430, 5, 200, 60), ringLine(2160, 360, 4), ringLine(2600, 420, 6), ringArc(3140, 430, 5, 180, 50), ringLine(3300, 420, 4)),
+    aneis: [].concat(ringLine(200, 420, 4), ringArc(700, 430, 4, 120, 40), ringLine(900, 420, 5), ringArc(1640, 430, 5, 200, 60), ringLine(2260, 365, 4), ringLine(2600, 420, 6), ringArc(3140, 430, 5, 180, 50), ringLine(3300, 420, 4)),
     inimigos: [{ x: 1050, y: 434, alcance: 120 }, { x: 3350, y: 434, alcance: 90 }],
-    espinhos: [{ x: 1520, y: 446, w: 56 }],
-    checkpoints: [{ x: 1420, y: 460 }, { x: 2480, y: 460 }],
-    pacotes: [{ x: 1985, y: 300, give: null }],
+    espinhos: [{ x: 1570, y: 446, w: 56 }],
+    checkpoints: [{ x: 1420, y: 460 }, { x: 1980, y: 375 }, { x: 2480, y: 460 }],
+    pacotes: [{ x: 2040, y: 335, give: null }],
     placas: [
       { x: 180, y: 460, texto: "Gelo escorrega! Freie cedo" },
-      { x: 1700, y: 460, texto: "Suba pelos blocos" },
+      { x: 1660, y: 460, texto: "Segure o pulo e suba" },
       { x: 2500, y: 460, texto: "Segure o pulo no buraco" },
     ],
-    pads: [], barreiras: [], coracoes: [{ x: 2250, y: 360 }],
+    pads: [], barreiras: [], coracoes: [{ x: 1600, y: 420 }, { x: 2300, y: 365 }],
     perigos: [], molas: [], correntes: [],
     bandeira: { x: 3520, y: 460 }, inicio: { x: 60, y: 420 },
   },
@@ -1382,7 +1382,7 @@ if (typeof document !== "undefined") {
     // chefe final (se a fase tiver)
     updateBoss(dt);
     // bandeira final (na arena, só depois de o golem cair)
-    if (Math.abs(p.x + p.w / 2 - L.bandeira.x) < 30 && Math.abs(p.y + p.h - L.bandeira.y) < 90) {
+    if (Math.abs(p.x + p.w / 2 - L.bandeira.x) < 30 && Math.abs(p.y + p.h - L.bandeira.y) < 170) {
       if (!L.boss || (G.boss && G.boss.dead)) { finishLevel(); return; }
     }
     // caiu
