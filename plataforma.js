@@ -540,7 +540,19 @@ function keyName(lang, i) { return (I18N[normalizeLang(lang)].keyNames || [])[i]
 
 
 // ---------------- Construção das fases ----------------
-function P(x, y, w, h, type, surface) { return { x, y, w, h: h || 22, type: type || "solid", surface: surface || null }; }
+function P(x, y, w, h, type, surface) {
+  // Defesa: P(x,y,w,"solid","gelo") (altura omitida) deslocava os argumentos —
+  // h="solid" tornava a plataforma não-sólida e fazia o canvas lançar ao desenhar.
+  if (typeof h === "string") { surface = type; type = h; h = 22; }
+  if (!Number.isFinite(h) || h <= 0) h = 22;
+  if (!Number.isFinite(x)) x = 0;
+  if (!Number.isFinite(y)) y = 0;
+  if (!Number.isFinite(w) || w <= 0) w = 22;
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1 };
+  if (!TIPOS[type]) type = "solid";
+  if (surface !== "gelo") surface = null;
+  return { x, y, w, h, type, surface };
+}
 function MV(x, y, w, dx, dy, period) { return { x, y, w, h: 20, type: "movel", surface: null, dx: dx || 0, dy: dy || 0, period: period || 3.4, phase: 0 }; }
 function ringLine(x, y, n, dx) { const r = []; for (let i = 0; i < n; i++) r.push({ x: x + i * (dx || 34), y }); return r; }
 function ringArc(x, y, n, span, height) {
@@ -652,7 +664,7 @@ const LEVELS = [
     nome: "Neve Escorregadia", tema: "neve", par: 110, largura: 3600,
     plataformas: [
       P(0, 460, 700, 80), P(760, 460, 560, 80, "solid", "gelo"), P(1380, 460, 1060, 80),
-      P(1680, 420, 230), P(1950, 375, 230), P(2220, 405, 230, "solid", "gelo"),
+      P(1680, 420, 230), P(1950, 375, 230), P(2220, 405, 250, 22, "solid", "gelo"),
       P(2440, 460, 700, 80, "solid", "gelo"), P(3230, 460, 370, 80),
     ],
     rota: [0, 1, 2, 3, 4, 5, 6, 7],
@@ -1046,6 +1058,20 @@ function validateSonic(level) {
 function validateLevel(level) {
   const problems = [];
   const plats = level.plataformas;
+  // geometria sã: valores não-finitos quebram colisão e fazem o canvas lançar
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1 };
+  for (const s of plats) {
+    if (![s.x, s.y, s.w, s.h].every(Number.isFinite) || s.w <= 0 || s.h <= 0) {
+      problems.push(`plataforma x=${s.x} com geometria não-finita (h=${JSON.stringify(s.h)})`);
+    }
+    if (!TIPOS[s.type]) problems.push(`plataforma x=${s.x} com tipo inválido ${JSON.stringify(s.type)}`);
+    if (s.surface !== null && s.surface !== "gelo") problems.push(`plataforma x=${s.x} com superfície inválida ${JSON.stringify(s.surface)}`);
+  }
+  for (const c of level.checkpoints || []) {
+    if (!Number.isFinite(c.x) || !Number.isFinite(c.y)) problems.push("checkpoint com geometria não-finita");
+  }
+  if (!Number.isFinite(level.bandeira.x) || !Number.isFinite(level.bandeira.y)) problems.push("bandeira com geometria não-finita");
+  if (!Number.isFinite(level.inicio.x) || !Number.isFinite(level.inicio.y)) problems.push("início com geometria não-finita");
   const route = level.rota.map((i) => plats[i]);
   for (let i = 0; i < route.length - 1; i++) {
     const need = level.rotaNecessita && level.rotaNecessita[i];
@@ -1483,7 +1509,12 @@ if (typeof document !== "undefined") {
       sfx.hurt(); updateHud();
       if (p.hearts <= 0) { gameOver(); return; }
     }
+    // ponto de retorno sempre válido (nunca propagar NaN para a posição)
+    if (!p.spawn || !Number.isFinite(p.spawn.x) || !Number.isFinite(p.spawn.y)) {
+      p.spawn = { x: G.level.inicio.x, y: G.level.inicio.y };
+    }
     p.x = p.spawn.x; p.y = p.spawn.y; p.vx = 0; p.vy = 0; p.invuln = 1.5;
+    p.loop = null; p.onGround = false; p.standing = null;
     G.cam.x = Math.max(0, p.x - VW / 2);
   }
 
@@ -2741,6 +2772,13 @@ if (typeof document !== "undefined") {
     const shX = G.shake > 0 ? (Math.random() - 0.5) * 2 * G.shakeMag : 0;
     const shY = G.shake > 0 ? (Math.random() - 0.5) * 2 * G.shakeMag : 0;
     ctx.translate(-Math.round(G.cam.x) + shX, shY);
+    // isolamento por secção: um erro a desenhar uma entidade nunca apaga o
+    // resto do frame (nem a Faísca) — recupera a transformação e continua
+    const seg = (fn) => {
+      try { fn(); } catch (e) {
+        try { ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.globalAlpha = 1; ctx.translate(-Math.round(G.cam.x) + shX, shY); } catch (_) {}
+      }
+    };
     // tochas decorativas da fortaleza (atrás das plataformas)
     if (L.tema === "fortaleza") {
       drawTorch(L.inicio.x + 90, 460, t);
@@ -2749,7 +2787,7 @@ if (typeof document !== "undefined") {
     }
     // placas de madeira com texto (fonte encolhe para caber, sem depender de glifos)
     ctx.textAlign = "center";
-    for (const s of L.placas) {
+    seg(() => { for (const s of L.placas) {
       if (!vis(s.x - 96, 192)) continue;
       let fs = 15;
       ctx.font = "bold " + fs + "px system-ui, sans-serif";
@@ -2762,9 +2800,9 @@ if (typeof document !== "undefined") {
       ctx.fillStyle = "#8a5a2b";
       ctx.beginPath(); ctx.arc(s.x - 82, s.y - 63, 2.4, 0, 7); ctx.arc(s.x + 82, s.y - 63, 2.4, 0, 7); ctx.fill();
       ctx.fillStyle = "#5a3a12"; ctx.fillText(stxt, s.x, s.y - 57);
-    }
+    } });
     // perigos: lava e água animadas (atrás das plataformas)
-    for (const hz of L.perigos) {
+    seg(() => { for (const hz of L.perigos) {
       if (!vis(hz.x, hz.w)) continue;
       if (hz.tipo === "lava") {
         const grd = ctx.createLinearGradient(0, hz.y, 0, hz.y + hz.h);
@@ -2792,9 +2830,9 @@ if (typeof document !== "undefined") {
         for (let x = hz.x; x <= hz.x + hz.w; x += 20) { const y = hz.y + 8 + Math.sin(t * 2.6 + x * 0.07) * 4; x === hz.x ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
         ctx.stroke();
       }
-    }
+    } });
     // correntes: zona translúcida com setas a correr na direção do empurrão
-    for (const c of L.correntes) {
+    seg(() => { for (const c of L.correntes) {
       if (!vis(c.x, c.w)) continue;
       ctx.fillStyle = "rgba(90,180,255,.16)";
       roundRect(c.x, c.y, c.w, c.h, 12); ctx.fill();
@@ -2805,9 +2843,9 @@ if (typeof document !== "undefined") {
       for (let x = c.x + 16 + (dirS > 0 ? off : 44 - off); x < c.x + c.w - 8; x += 44) {
         ctx.fillText(dirS > 0 ? "»" : "«", x, c.y + c.h / 2 + 7);
       }
-    }
+    } });
     // zonas de nado: água profunda translúcida com superfície ondulante
-    for (const z of L.nados) {
+    seg(() => { for (const z of L.nados) {
       if (!vis(z.x, z.w)) continue;
       const grd = ctx.createLinearGradient(0, z.y, 0, z.y + z.h);
       grd.addColorStop(0, "rgba(90,190,245,.55)"); grd.addColorStop(1, "rgba(25,100,180,.72)");
@@ -2825,14 +2863,14 @@ if (typeof document !== "undefined") {
         const by = z.y + 20 + mod(rnd(i * 7 + z.x) * 90 + t * 16, Math.max(30, z.h - 30));
         ctx.beginPath(); ctx.arc(bx, by, 2.6, 0, 7); ctx.fill();
       }
-    }
+    } });
     // plataformas
-    for (const s of solids()) { if (vis(s.x, s.w)) drawPlat(s, th, t, L.tema); }
+    for (const s of solids()) { if (vis(s.x, s.w)) seg(() => drawPlat(s, th, t, L.tema)); }
     // rampas e loops (peças de pista do pacote velocidade)
-    for (const r of L.rampas) { if (vis(Math.min(r.x1, r.x2) - 12, Math.abs(r.x2 - r.x1) + 24)) drawRamp(r, th); }
-    for (const lp of L.loops) { if (vis(lp.cx - lp.r - 24, lp.r * 2 + 48)) drawLoopTrack(lp, th, t); }
+    seg(() => { for (const r of L.rampas) { if (vis(Math.min(r.x1, r.x2) - 12, Math.abs(r.x2 - r.x1) + 24)) drawRamp(r, th); } });
+    seg(() => { for (const lp of L.loops) { if (vis(lp.cx - lp.r - 24, lp.r * 2 + 48)) drawLoopTrack(lp, th, t); } });
     // molas (springs): base com espiral que comprime ao lançar
-    for (const m of L.molas) {
+    seg(() => { for (const m of L.molas) {
       if (!vis(m.x - 20, 40)) continue;
       const comp = m.cd > 0.22 ? 0.45 : 1; // comprimida logo após o lançamento
       const topY = m.y - 16 * comp;
@@ -2844,9 +2882,9 @@ if (typeof document !== "undefined") {
       ctx.stroke();
       ctx.fillStyle = "#e2543e"; roundRect(m.x - 16, topY - 4, 32, 7, 3); ctx.fill();
       ctx.fillStyle = "#ffd54d"; roundRect(m.x - 16, topY - 4, 32, 3, 2); ctx.fill();
-    }
+    } });
     // pads de impulso com brilho e setas a correr
-    for (const pad of L.pads) {
+    seg(() => { for (const pad of L.pads) {
       if (!vis(pad.x, pad.w)) continue;
       drawGlow(pad.x + pad.w / 2, pad.y + 4, 46, "rgba(90,180,255,.45)", 0.7 + Math.sin(t * 6) * 0.2);
       ctx.fillStyle = "#2b7fd4"; roundRect(pad.x, pad.y, pad.w, 11, 5); ctx.fill();
@@ -2854,35 +2892,40 @@ if (typeof document !== "undefined") {
       ctx.fillStyle = "#fff"; ctx.font = "bold 12px system-ui";
       const off = mod(t * 46, 22);
       for (let x = pad.x + 6 + off; x < pad.x + pad.w - 8; x += 22) ctx.fillText("»", x, pad.y + 10);
-    }
+    } });
     // espinhos metálicos
     for (const s of L.espinhos) {
       if (!vis(s.x, s.w)) continue;
-      ctx.fillStyle = "#90a4ae"; ctx.fillRect(s.x, s.y + 12, s.w, 4);
-      for (let x = s.x; x < s.x + s.w; x += 14) {
-        const grd = ctx.createLinearGradient(x, s.y, x + 14, s.y + 14);
-        grd.addColorStop(0, "#eceff1"); grd.addColorStop(1, "#90a4ae");
-        ctx.fillStyle = grd;
-        ctx.beginPath(); ctx.moveTo(x, s.y + 14); ctx.lineTo(x + 7, s.y); ctx.lineTo(x + 14, s.y + 14); ctx.fill();
-      }
+      seg(() => {
+        ctx.fillStyle = "#90a4ae"; ctx.fillRect(s.x, s.y + 12, s.w, 4);
+        for (let x = s.x; x < s.x + s.w; x += 14) {
+          const grd = ctx.createLinearGradient(x, s.y, x + 14, s.y + 14);
+          grd.addColorStop(0, "#eceff1"); grd.addColorStop(1, "#90a4ae");
+          ctx.fillStyle = grd;
+          ctx.beginPath(); ctx.moveTo(x, s.y + 14); ctx.lineTo(x + 7, s.y); ctx.lineTo(x + 14, s.y + 14); ctx.fill();
+        }
+      });
     }
     // checkpoints: bandeirinha que acende com brilho
     for (const c of L.checkpoints) {
       if (!vis(c.x - 6, 44)) continue;
-      if (c.ativo) drawGlow(c.x + 12, c.y - 46, 40, "rgba(120,255,150,.5)", 0.75);
-      ctx.strokeStyle = "#5d4037"; ctx.lineWidth = 3.4; ctx.lineCap = "round";
-      ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(c.x, c.y - 58); ctx.stroke();
-      ctx.fillStyle = "#ffd54d"; ctx.beginPath(); ctx.arc(c.x, c.y - 60, 3.4, 0, 7); ctx.fill();
-      const wave = Math.sin(t * 7 + c.x) * 2.4;
-      ctx.fillStyle = c.ativo ? "#43c94f" : "#b9c2cc";
-      ctx.beginPath();
-      ctx.moveTo(c.x, c.y - 57);
-      ctx.quadraticCurveTo(c.x + 15, c.y - 52 + wave, c.x + 28, c.y - 47);
-      ctx.quadraticCurveTo(c.x + 14, c.y - 42 + wave, c.x, c.y - 37);
-      ctx.fill();
-      if (c.ativo) { ctx.fillStyle = "#fff"; ctx.font = "bold 11px system-ui"; ctx.fillText("✓", c.x + 10, c.y - 44); }
+      seg(() => {
+        if (c.ativo) drawGlow(c.x + 12, c.y - 46, 40, "rgba(120,255,150,.5)", 0.75);
+        ctx.strokeStyle = "#5d4037"; ctx.lineWidth = 3.4; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(c.x, c.y - 58); ctx.stroke();
+        ctx.fillStyle = "#ffd54d"; ctx.beginPath(); ctx.arc(c.x, c.y - 60, 3.4, 0, 7); ctx.fill();
+        const wave = Math.sin(t * 7 + c.x) * 2.4;
+        ctx.fillStyle = c.ativo ? "#43c94f" : "#b9c2cc";
+        ctx.beginPath();
+        ctx.moveTo(c.x, c.y - 57);
+        ctx.quadraticCurveTo(c.x + 15, c.y - 52 + wave, c.x + 28, c.y - 47);
+        ctx.quadraticCurveTo(c.x + 14, c.y - 42 + wave, c.x, c.y - 37);
+        ctx.fill();
+        if (c.ativo) { ctx.fillStyle = "#fff"; ctx.font = "bold 11px system-ui"; ctx.fillText("✓", c.x + 10, c.y - 44); }
+      });
     }
     // bandeira final a ondular (na arena, só aparece quando o golem cai)
+    seg(() => {
     const b = L.bandeira;
     if (!L.boss || (G.boss && G.boss.dead)) {
       drawGlow(b.x + 16, b.y - 92, 52, "rgba(255,220,120,.45)", 0.7);
@@ -2897,8 +2940,9 @@ if (typeof document !== "undefined") {
       ctx.fill();
       ctx.fillStyle = "#fff"; starGlyph(b.x + 15, b.y - 94, 6.4, Math.sin(t * 6) * 0.12); ctx.fill();
     }
+    });
     // anéis com giro, halo dourado, clarão especular a viajar e faísca ocasional
-    for (const r of L.aneis) {
+    seg(() => { for (const r of L.aneis) {
       if (r.got || !vis(r.x - 20, 40)) continue;
       const bob = Math.sin(t * 3 + r.x * 0.05) * 3;
       const spin = Math.abs(Math.cos(t * 3.4 + r.x * 0.09));
@@ -2925,9 +2969,9 @@ if (typeof document !== "undefined") {
         starGlyph(r.x + rx * 0.72, cy - 10, ss, t * 3 + r.x);
         ctx.fill();
       }
-    }
+    } });
     // corações a pulsar
-    for (const c of L.coracoes) {
+    seg(() => { for (const c of L.coracoes) {
       if (c.got || !vis(c.x - 16, 32)) continue;
       const pul = 1 + Math.sin(t * 4.4) * 0.12;
       drawGlow(c.x, c.y, 30, "rgba(255,110,110,.5)", 0.7);
@@ -2943,9 +2987,9 @@ if (typeof document !== "undefined") {
       ctx.fillStyle = "rgba(255,255,255,.55)";
       ctx.beginPath(); ctx.ellipse(-4.5, -6, 3, 2, -0.5, 0, 7); ctx.fill();
       ctx.restore();
-    }
+    } });
     // pacotes de cartas a flutuar com brilho e ícone da carta
-    for (const pk of L.pacotes) {
+    seg(() => { for (const pk of L.pacotes) {
       if (pk.cd > 0 || !vis(pk.x - 22, 44)) continue;
       const bob = Math.sin(t * 2.4 + pk.x * 0.05) * 4;
       const cor = pk.give ? CARDS[pk.give].cor : "#ffffff";
@@ -2957,9 +3001,9 @@ if (typeof document !== "undefined") {
       drawCardGlyph(pk.give || "?", pk.x, pk.y + 4 + bob, 1.05, pk.give ? cor : "#999");
       const sp = Math.abs(Math.sin(t * 2.8 + pk.x));
       if (sp > 0.75) { ctx.fillStyle = "rgba(255,255,255,.9)"; starGlyph(pk.x + 13, pk.y - 14 + bob, 4, t * 2); ctx.fill(); }
-    }
+    } });
     // inimigos com cara, pés e animação de pisado
-    for (const e of L.inimigos) {
+    seg(() => { for (const e of L.inimigos) {
       if (!vis(e.x - 6, e.w + 12)) continue;
       if (e.dead && !(e.dying > 0)) continue;
       if (e.tipo === "peixe") { // peixe saltador (submerso: só a barbatana)
@@ -3043,32 +3087,50 @@ if (typeof document !== "undefined") {
           starGlyph(cxE + Math.cos(a) * 13, e.y - 6 + Math.sin(a) * 3.4, 4.2, a); ctx.fill();
         }
       }
-    }
+    } });
     // chefe final (atrás do jogador, para se ver a pisada)
-    drawBoss(t);
-    drawSerpent(t);
+    seg(() => drawBoss(t));
+    seg(() => drawSerpent(t));
     // fantasmas do dash (atrás do jogador)
-    for (const pt of G.particles) {
-      if (!pt.ghost) continue;
-      ctx.globalAlpha = Math.max(0, pt.ttl * 1.8);
-      ctx.fillStyle = pt.cor;
-      ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2); ctx.fill();
+    seg(() => {
+      for (const pt of G.particles) {
+        if (!pt.ghost) continue;
+        ctx.globalAlpha = Math.max(0, pt.ttl * 1.8);
+        ctx.fillStyle = pt.cor;
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    });
+    // o jogador desenha-se sempre: se o desenho detalhado falhar, cai para
+    // uma Faísca simples mas visível (nunca desaparece do ecrã)
+    try { drawPlayer(t); } catch (e) {
+      try {
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.globalAlpha = 1;
+        ctx.translate(-Math.round(G.cam.x) + shX, shY);
+        const p = G.player;
+        if (p) {
+          ctx.fillStyle = "#f57c00";
+          ctx.beginPath(); ctx.arc(p.x + p.w / 2, p.y + p.h / 2, p.w * 0.52, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = "#fff";
+          ctx.beginPath(); ctx.arc(p.x + p.w / 2 - 5, p.y + p.h / 2 - 3, 3.4, 0, 7); ctx.arc(p.x + p.w / 2 + 5, p.y + p.h / 2 - 3, 3.4, 0, 7); ctx.fill();
+        }
+      } catch (_) {}
     }
-    ctx.globalAlpha = 1;
-    drawPlayer(t);
-    drawBossProjectiles(t); // brasas e ondas por cima, bem visíveis
-    drawSerpentJets(t);
+    seg(() => drawBossProjectiles(t)); // brasas e ondas por cima, bem visíveis
+    seg(() => drawSerpentJets(t));
     // partículas (pontos, faíscas e estrelas)
-    for (const pt of G.particles) {
-      if (pt.ghost) continue;
-      ctx.fillStyle = pt.cor;
-      ctx.globalAlpha = Math.max(0, Math.min(1, pt.ttl * 2.2));
-      if (pt.kind === "spark") { ctx.beginPath(); ctx.arc(pt.x, pt.y, 2.4, 0, 7); ctx.fill(); }
-      else if (pt.kind === "star") { starGlyph(pt.x, pt.y, 5, pt.ttl * 9); ctx.fill(); }
-      else { ctx.beginPath(); ctx.arc(pt.x, pt.y, 3.2, 0, 7); ctx.fill(); }
-    }
-    ctx.globalAlpha = 1;
-    ctx.restore();
+    seg(() => {
+      for (const pt of G.particles) {
+        if (pt.ghost) continue;
+        ctx.fillStyle = pt.cor;
+        ctx.globalAlpha = Math.max(0, Math.min(1, pt.ttl * 2.2));
+        if (pt.kind === "spark") { ctx.beginPath(); ctx.arc(pt.x, pt.y, 2.4, 0, 7); ctx.fill(); }
+        else if (pt.kind === "star") { starGlyph(pt.x, pt.y, 5, pt.ttl * 9); ctx.fill(); }
+        else { ctx.beginPath(); ctx.arc(pt.x, pt.y, 3.2, 0, 7); ctx.fill(); }
+      }
+      ctx.globalAlpha = 1;
+    });
+    try { ctx.restore(); } catch (_) {}
     drawBossBar(); // barra de vida do chefe (espaço de ecrã)
     ctx.drawImage(vignette(), 0, 0); // vinheta + luz suave por cima de tudo
   }
@@ -3901,33 +3963,82 @@ if (typeof document !== "undefined") {
   $("#btn-continuar").addEventListener("click", togglePause);
   $("#btn-sair").addEventListener("click", () => { G.paused = false; $("#pausa").style.display = "none"; showScreen("menu"); });
 
+  // versão da build: comparada com version.json (sem cache) no arranque —
+  // se o servidor tiver uma versão mais nova, recarrega uma única vez
+  // (guarda em sessionStorage contra ciclos), para nunca ficar preso numa
+  // build antiga em cache no telemóvel
+  const BUILD_VERSION = "14";
+  function checkVersion() {
+    try {
+      if (typeof fetch !== "function") return;
+      fetch("version.json", { cache: "no-store" })
+        .then((r) => (r && r.ok ? r.json() : null))
+        .then((v) => {
+          if (!v || String(v.version) === BUILD_VERSION) return;
+          try {
+            if (sessionStorage.getItem("cc_reloaded_for") === String(v.version)) return;
+            sessionStorage.setItem("cc_reloaded_for", String(v.version));
+          } catch (_) {}
+          try { location.reload(); } catch (_) {}
+        })
+        .catch(() => {});
+    } catch (_) {}
+  }
+
   // laço principal: física em passos fixos (estável a 60/120Hz e em frames lentos)
   const STEP = 1 / 120;
   let last = performance.now(), acc = 0, lastHudTenth = -1;
+  // watchdog: se o desenho falhar repetidamente ou o tempo parar de avançar
+  // com o jogo a correr, força um respawn seguro em vez de congelar
+  let drawFailStreak = 0, lastTimeAdvance = performance.now(), lastGTime = -1;
   function loop(now) {
+    let drawFailed = false;
     try {
       let frameDt = (now - last) / 1000;
       last = now;
+      if (!(frameDt >= 0)) frameDt = 0;
       if (frameDt > 0.1) frameDt = 0.1; // evita saltos após pausa/aba lenta
       acc += frameDt;
       let steps = 0;
       while (acc >= STEP && steps < 14) { update(STEP); acc -= STEP; steps++; }
       if (steps === 14) acc = 0;
-      // vigilância: jogador em posição inválida volta ao ponto de retorno
+      // vigilância: jogador/câmara em estado inválido volta ao ponto de retorno
       if (G.player && (!isFinite(G.player.x) || !isFinite(G.player.y) || !isFinite(G.player.vx) || !isFinite(G.player.vy))) respawn(false);
-      draw();
+      if (!isFinite(G.cam.x)) G.cam.x = G.player ? Math.max(0, G.player.x - VW / 2) : 0;
+      try { draw(); } catch (e) {
+        drawFailed = true;
+        try { ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.globalAlpha = 1; } catch (_) {}
+      }
+    } catch (e) {
+      // um erro num frame nunca mata o jogo: recupera no frame seguinte
+      drawFailed = true;
+      try { ctx.globalAlpha = 1; ctx.restore(); } catch (_) {}
+      try { if (G.player && (!isFinite(G.player.x) || !isFinite(G.player.y))) respawn(false); } catch (_) {}
+      acc = 0;
+    }
+    // o relógio do HUD atualiza sempre, mesmo se o desenho falhar
+    try {
       if (G.screen === "game") {
         const tenth = Math.floor(G.time * 10);
         if (tenth !== lastHudTenth) { lastHudTenth = tenth; $("#hud-tempo").textContent = G.time.toFixed(1) + "s"; }
       }
-    } catch (e) {
-      // um erro num frame nunca mata o jogo: recupera no frame seguinte
-      try { ctx.globalAlpha = 1; ctx.restore(); } catch (_) {}
-      try { if (G.player && (!isFinite(G.player.x) || !isFinite(G.player.y))) respawn(false); } catch (_) {}
-    }
+    } catch (_) {}
+    // watchdog de congelamento
+    try {
+      if (G.screen === "game" && !G.paused && G.player) {
+        if (G.time !== lastGTime) { lastGTime = G.time; lastTimeAdvance = now; }
+        drawFailStreak = drawFailed ? drawFailStreak + 1 : 0;
+        if (drawFailStreak > 20 || now - lastTimeAdvance > 1500) {
+          respawn(false);
+          acc = 0; drawFailStreak = 0; lastTimeAdvance = now; lastGTime = G.time;
+          G.particles.length = 0;
+        }
+      } else { drawFailStreak = 0; lastTimeAdvance = now; lastGTime = G.time; }
+    } catch (_) {}
     requestAnimationFrame(loop);
   }
   applyLanguage(LANG);
   showScreen("menu");
   requestAnimationFrame(loop);
+  checkVersion();
 }
