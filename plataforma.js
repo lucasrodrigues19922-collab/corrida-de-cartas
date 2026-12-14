@@ -274,24 +274,39 @@ function emberlingHop(dx) {
   return { vx: dx / T, vy: -vy, grav: (vy * vy) / (2 * FIRE.EMBERLING_HOP_H), T };
 }
 // Fénix Menor: voa em arco, rasante telegrafado, pousa com escudo de chamas
-// (Gota/Chuva apaga → corpo pisável), 5 pisadas; acelera a cada 2 pisadas.
+// (Gota/Chuva apaga → corpo pisável), 5 pisadas. Afinação de justiça v16
+// (feedback humano em controlos táteis): janelas mais largas, UMA só
+// aceleração, brasas com vão seguro sobre as crostas e ferramenta garantida
+// a cada pouso — desafio mantido, punições injustas removidas.
 const PHX = {
   HP: 5, W: 76, H: 64,
   PERCH_Y: 236,                 // topo do corpo pousada (poleiro a 300)
   FLY_TIME: 2.6,                // arco de voo entre ataques
-  TELEGRAPH: 0.7,               // aviso do rasante (sombra + grito visual)
-  SWOOP_SPEED: [500, 580, 660], // por fase (0,1,2)
+  TELEGRAPH: 0.9,               // aviso do rasante (sombra + grito visual)
+  SWOOP_SPEED: [470, 570],      // por fase (0,1): uma aceleração, teto 570
   SWOOP_TOP: 388,               // topo do corpo no rasante (saltável por cima)
-  PERCH_TIME: [3.2, 3.0, 2.8],  // tempo pousada com escudo
-  EXPOSED_TIME: 2.2,            // janela pisável após apagar o escudo
-  EMBERS: [0, 2, 3],            // brasas por voo, por fase
-  EMBER_GAP: 0.55,
+  PERCH_TIME: [3.6, 3.6],       // tempo pousada com escudo (reagir com a carta)
+  EXPOSED_TIME: 3.4,            // janela pisável após apagar o escudo
+  EMBERS: [0, 2],               // brasas por voo, por fase (salva curta)
+  EMBER_GAP: 0.8,
   EMBER_GRAV: 1400, EMBER_R: 9,
   BOUNCE: 620, INVULN_AFTER: 1.0,
-  MIN_REACTION: 0.6,
+  MIN_REACTION: 0.7,
+  STOMP_MARGIN: 8,              // margem lateral extra da pisada exposta
+  CYCLE_PACK_Y: 262,            // pacote garantido junto ao poleiro (faixas livres)
+  CYCLE_PACK_X: [408, 552],
 };
-function phxPhase(hp) { return Math.min(2, Math.floor((PHX.HP - hp) / 2)); } // acelera a cada 2 pisadas
-function phxEmberFlightTime(dx) { return Math.max(0.78, Math.min(1.15, Math.abs(dx) / 430)); }
+function phxPhase(hp) { return hp <= 3 ? 1 : 0; } // acelera só à 2ª pisada (sem 2ª aceleração)
+function phxEmberFlightTime(dx) { return Math.max(0.9, Math.min(1.25, Math.abs(dx) / 430)); }
+// Vão seguro das brasas: o alvo nunca cai dentro das zonas das crostas —
+// ficar sobre uma crosta é sempre seguro durante a chuva de brasas.
+function phxEmberTargetX(tx, zones) {
+  let x = tx;
+  for (const z of zones) {
+    if (x > z[0] && x < z[1]) x = (x - z[0] < z[1] - x) ? z[0] : z[1];
+  }
+  return x;
+}
 function phxEmberVelocity(x0, y0, x1, y1) {
   const T = phxEmberFlightTime(x1 - x0);
   return { vx: (x1 - x0) / T, vy: (y1 - y0 - 0.5 * PHX.EMBER_GRAV * T * T) / T, T };
@@ -462,10 +477,10 @@ const I18N = {
       serpentDown: "The Serpent retreats!", serpentThree: "Yes! 3 stomps to go!", serpentTwo: "2 stomps to go!", serpentOne: "Almost! 1 stomp to go!",
       phoenixName: "🔥 LESSER PHOENIX", phoenixHint: "Douse her flame shield with Droplet or Rain, then stomp her!",
       phoenixDown: "The Phoenix falls!", phoenixFour: "Yes! 4 stomps to go!", phoenixThree: "3 stomps to go!", phoenixTwo: "2 stomps to go!", phoenixOne: "Almost! 1 stomp to go!",
-      phoenixShield: "Her shield is out — stomp now!",
+      phoenixShield: "Her shield is out — stomp now!", phoenixShieldUp: "Her shield is up — douse it with Droplet or Rain!",
       detailNextPhase: " · Next: Phase {n} · {name}!",
       help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
-      help9: "<strong>9.</strong> In <strong>Phase 3</strong>: cross lava lakes on <strong>crusts</strong> (temporary ones <strong>sink</strong> — keep moving!), ride <strong>heat platforms</strong> up on thermal jets and cross <strong>flame curtains</strong> while they are out — or douse them with <strong>Rain</strong>, which also crusts the lava under you. The <strong>Lesser Phoenix</strong> perches behind a flame shield: douse it with <strong>Droplet</strong> or <strong>Rain</strong> and stomp her 5 times!",
+      help9: "<strong>9.</strong> In <strong>Phase 3</strong>: cross lava lakes on <strong>crusts</strong> (temporary ones <strong>sink</strong> — keep moving!), ride <strong>heat platforms</strong> up on thermal jets and cross <strong>flame curtains</strong> while they are out — or douse them with <strong>Rain</strong>, which also crusts the lava under you. The <strong>Lesser Phoenix</strong> perches behind a flame shield: a <strong>Droplet</strong> or <strong>Rain</strong> pack appears by the perch every cycle — douse the shield and stomp her 5 times!",
     },
     levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena"],
     phases: ["The Awakening", "Primordial Waters", "Flames of the Ether", "Winds of the Heights", "Crystals of Silence", "Roots of the World", "Moon Tides", "Forge of Stars", "Mirrors of the Veil", "Sands of Time", "Choir of Angels", "Threshold of the One", "Celestial Phase"],
@@ -531,6 +546,7 @@ const I18N = {
       "Chuva apaga as chamas": "Rain douses the flames",
       "Cuidado com a brasa viva!": "Watch out for the living ember!",
       "Pise na Fénix 5 vezes!": "Stomp the Phoenix 5 times!",
+      "Apaga o escudo com Gota ou Chuva — depois pisa!": "Douse the shield with Drop or Rain — then stomp!",
       "Gota ou Chuva apaga o escudo": "Droplet or Rain douses her shield"
 },
   },
@@ -578,10 +594,10 @@ const I18N = {
       serpentDown: "A Serpente recuou!", serpentThree: "Isso! Faltam 3 pisadas!", serpentTwo: "Faltam 2 pisadas!", serpentOne: "Quase! Falta 1 pisada!",
       phoenixName: "🔥 FÉNIX MENOR", phoenixHint: "Apague o escudo de chamas com Gota ou Chuva e pise nela!",
       phoenixDown: "A Fénix caiu!", phoenixFour: "Isso! Faltam 4 pisadas!", phoenixThree: "Faltam 3 pisadas!", phoenixTwo: "Faltam 2 pisadas!", phoenixOne: "Quase! Falta 1 pisada!",
-      phoenixShield: "O escudo apagou — pise agora!",
+      phoenixShield: "O escudo apagou — pise agora!", phoenixShieldUp: "Escudo aceso — apague com Gota ou Chuva!",
       detailNextPhase: " · A seguir: Fase {n} · {name}!",
       help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong> e a Chave 2 desbloqueia a <strong>Chuva</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
-      help9: "<strong>9.</strong> Na <strong>Fase 3</strong>: atravesse os lagos de lava pelas <strong>crostas</strong> (as temporárias <strong>afundam</strong> — não pare!), suba nas <strong>plataformas de calor</strong> com o jato térmico e atravesse as <strong>cortinas de chamas</strong> enquanto estiverem apagadas — ou apague-as com a <strong>Chuva</strong>, que também cria crosta na lava sob você. A <strong>Fénix Menor</strong> pousa atrás de um escudo de chamas: apague-o com <strong>Gota</strong> ou <strong>Chuva</strong> e pise nela 5 vezes!",
+      help9: "<strong>9.</strong> Na <strong>Fase 3</strong>: atravesse os lagos de lava pelas <strong>crostas</strong> (as temporárias <strong>afundam</strong> — não pare!), suba nas <strong>plataformas de calor</strong> com o jato térmico e atravesse as <strong>cortinas de chamas</strong> enquanto estiverem apagadas — ou apague-as com a <strong>Chuva</strong>, que também cria crosta na lava sob você. A <strong>Fénix Menor</strong> pousa atrás de um escudo de chamas: a cada ciclo aparece um pacote de <strong>Gota</strong> ou <strong>Chuva</strong> junto ao poleiro — apague o escudo e pise nela 5 vezes!",
     },
     levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix"],
     phases: ["O Despertar", "Águas Primordiais", "Chamas do Éter", "Ventos do Alto", "Cristais do Silêncio", "Raízes do Mundo", "Marés da Lua", "Forja das Estrelas", "Espelhos do Véu", "Areias do Tempo", "Coro dos Anjos", "Limiar do Uno", "Fase Celestial"],
@@ -647,6 +663,7 @@ const I18N = {
       "Chuva apaga as chamas": "Chuva apaga as chamas",
       "Cuidado com a brasa viva!": "Cuidado com a brasa viva!",
       "Pise na Fénix 5 vezes!": "Pise na Fénix 5 vezes!",
+      "Apaga o escudo com Gota ou Chuva — depois pisa!": "Apaga o escudo com Gota ou Chuva — depois pisa!",
       "Gota ou Chuva apaga o escudo": "Gota ou Chuva apaga o escudo"
 },
   },
@@ -1244,7 +1261,7 @@ const LEVELS = [
     nome: "Arena da Fénix", tema: "fenix", par: 210, largura: 960,
     plataformas: [
       P(330, 460, 300, 80), CR(90, 430, 130), CR(740, 430, 130),
-      P(120, 330, 120), P(720, 330, 120), P(400, 300, 160),
+      P(120, 330, 120), P(720, 330, 120), P(380, 300, 200),
     ],
     rota: [0],
     aneis: [].concat(ringLine(380, 420, 2), ringLine(560, 420, 2), ringLine(130, 392, 2), ringLine(780, 392, 2), ringLine(160, 292, 2), ringLine(760, 292, 2), ringLine(460, 262, 2))
@@ -1255,7 +1272,7 @@ const LEVELS = [
       { x: 360, y: 420, give: "gota" }, { x: 600, y: 420, give: "chuva" }, { x: 480, y: 262, give: "bandeira" },
     ],
     placas: [
-      { x: 480, y: 460, texto: "Pise na Fénix 5 vezes!" },
+      { x: 480, y: 460, texto: "Apaga o escudo com Gota ou Chuva — depois pisa!" },
     ],
     pads: [], barreiras: [], coracoes: [{ x: 780, y: 292 }],
     perigos: [
@@ -1528,21 +1545,43 @@ function validatePhoenix(level) {
   if (perch.w < PHX.W + PHYS.PLAYER_W) problems.push("poleiro sem espaço para pousar ao lado da fénix");
   // rasante: telegrafado, saltável por cima e com janela de reação
   if (PHX.TELEGRAPH < PHX.MIN_REACTION) problems.push(`rasante com aviso curto demais (${PHX.TELEGRAPH}s)`);
+  if (PHX.MIN_REACTION < 0.7) problems.push("reação mínima do rasante abaixo de 0,7s");
   if (!(island.y - maxJumpHeight() < PHX.SWOOP_TOP - 10)) problems.push("rasante não saltável por cima da ilha");
   const airtime = jumpRange(0) / PHYS.SPEED;
-  const crossT = (PHX.W + PHYS.PLAYER_W) / PHX.SWOOP_SPEED[2];
+  const topSpeed = PHX.SWOOP_SPEED[PHX.SWOOP_SPEED.length - 1];
+  const crossT = (PHX.W + PHYS.PLAYER_W) / topSpeed;
   if (!(crossT < airtime * 0.7)) problems.push("rasante rápido demais para saltar");
-  if (PHX.SWOOP_SPEED[2] > 700) problems.push("rasante rápido demais na fase 3");
-  // brasas: janela de reação e espaço para fugir do pouso
+  if (topSpeed > 600) problems.push("rasante rápido demais na fase 3");
+  // uma só aceleração (à 2ª pisada), sem segunda à 4ª
+  if (!(PHX.SWOOP_SPEED.length === 2 && PHX.SWOOP_SPEED[0] < PHX.SWOOP_SPEED[1])) problems.push("fénix deve acelerar uma só vez");
+  if (!(phxPhase(5) === 0 && phxPhase(4) === 0 && phxPhase(3) === 1 && phxPhase(2) === 1 && phxPhase(1) === 1)) problems.push("aceleração única à 2ª pisada");
+  // brasas: voo >= 0,9s, salva curta e vão seguro sobre as crostas
   const tMin = phxEmberFlightTime(0);
-  if (tMin < PHX.MIN_REACTION) problems.push(`brasa da fénix sem janela de reação (${tMin.toFixed(2)}s)`);
+  if (tMin < 0.9) problems.push(`brasa da fénix sem janela de reação (${tMin.toFixed(2)}s)`);
   if (PHYS.SPEED * tMin < 120) problems.push("sem espaço para desviar da brasa da fénix");
+  if (Math.max(...PHX.EMBERS) > 2) problems.push("brasas demais por salva");
+  const emberZones = crusts.map((c) => [c.x - 18, c.x + c.w + 18]);
+  for (let tx = 0; tx <= level.largura; tx += 30) {
+    const x = phxEmberTargetX(tx, emberZones);
+    if (emberZones.some(([z0, z1]) => x > z0 && x < z1)) problems.push(`brasa pode cair sobre a crosta (alvo ${tx})`);
+  }
   // janelas da luta: escudo apagável e tempo de pisar
-  if (!(PHX.EXPOSED_TIME >= 1.2)) problems.push("janela exposta da fénix curta demais");
+  if (!(PHX.EXPOSED_TIME >= 3.0)) problems.push("janela exposta da fénix curta demais");
   if (!(PHYS.SPEED * PHX.EXPOSED_TIME > PHX.W + PHYS.PLAYER_W)) problems.push("janela exposta sem tempo de chegar e pisar");
-  if (Math.min(...PHX.PERCH_TIME) < 2.0) problems.push("pouso com escudo curto demais para apagar");
+  if (Math.min(...PHX.PERCH_TIME) < 3.0) problems.push("pouso com escudo curto demais para apagar");
   if (!((PHX.BOUNCE * PHX.BOUNCE) / (2 * PHYS.GRAV) > 50)) problems.push("bounce da pisada na fénix fraco demais");
-  if (!(PHX.SWOOP_SPEED[0] < PHX.SWOOP_SPEED[1] && PHX.SWOOP_SPEED[1] < PHX.SWOOP_SPEED[2])) problems.push("fénix não acelera entre fases");
+  if (PHX.STOMP_MARGIN < 8) problems.push("margem lateral da pisada pequena demais");
+  // ferramenta garantida por ciclo: pacote Gota/Chuva junto ao poleiro,
+  // apanhável a partir da faixa livre sem tocar no escudo
+  const shieldX0 = 480 - PHX.W / 2 - 12, shieldX1 = shieldX0 + PHX.W + 24;
+  const half = PHYS.PLAYER_W / 2;
+  for (const px of PHX.CYCLE_PACK_X) {
+    if (px < perch.x || px > perch.x + perch.w) problems.push(`pacote de ciclo fora do poleiro (x=${px})`);
+    const safeL = px - 30 < shieldX0 - half && px + 30 > perch.x + half;
+    const safeR = px + 30 > shieldX1 + half && px - 30 < perch.x + perch.w - half;
+    if (!(safeL || safeR)) problems.push(`pacote de ciclo inalcançável sem tocar no escudo (x=${px})`);
+  }
+  if (level.aneis.filter((r) => r.respawn > 0 && r.y < 320).length < 2) problems.push("anéis perto do poleiro insuficientes");
   // recursos com respawn: anéis, Gota e Chuva (apagam o escudo), checkpoint na ilha
   if (level.aneis.filter((r) => r.respawn > 0).length < 4) problems.push("anéis com respawn insuficientes na arena da fénix");
   for (const need of ["gota", "chuva"]) {
@@ -1640,7 +1679,7 @@ function validateBoss(level) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity };
+  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX };
 }
 
 /* ============================================================
@@ -2248,13 +2287,18 @@ if (typeof document !== "undefined") {
       }
     }
     // pacotes de cartas
-    for (const pk of L.pacotes) {
+    for (let i = L.pacotes.length - 1; i >= 0; i--) {
+      const pk = L.pacotes[i];
       if (pk.cd <= 0 && Math.abs(p.x + p.w / 2 - pk.x) < 30 && Math.abs(p.y + p.h / 2 - pk.y) < 36) {
         pk.cd = 4; sfx.pack(); burst(pk.x, pk.y, "#ffffff", 8);
         if (pk.give) {
           if (!G.hand.includes(pk.give)) { if (G.hand.length < 3) G.hand.push(pk.give); else G.hand[0] = pk.give; }
         } else fillHand();
         renderHand();
+        if (pk.cycle) { // pacote garantido da Fénix: consumido, volta no próximo pouso
+          L.pacotes.splice(i, 1);
+          if (G.phoenix && G.phoenix.cyclePack === pk) G.phoenix.cyclePack = null;
+        }
       }
     }
     // checkpoints (ativam mesmo a passar a saltar por cima da bandeirinha)
@@ -2725,7 +2769,7 @@ if (typeof document !== "undefined") {
     return {
       hp: PHX.HP, state: "voa", t: 2.0, x: 480, y: 130, vx: 0, vy: 0, face: -1,
       shield: false, embers: [], emberT: 0, embersLeft: 0,
-      invulnT: 0, flashT: 0, flap: 0, swoopDir: 1,
+      invulnT: 0, flashT: 0, flap: 0, swoopDir: 1, cycle: 0, cyclePack: null,
       msgKey: "phoenixHint", msgT: 3.6, barW: 1, dead: false, stompedOnce: false,
     };
   }
@@ -2734,7 +2778,7 @@ if (typeof document !== "undefined") {
     const ph = G.phoenix;
     if (!ph || !ph.shield || ph.state !== "pousa") return;
     ph.shield = false; ph.state = "exposta"; ph.t = PHX.EXPOSED_TIME;
-    ph.msgKey = "phoenixShield"; ph.msgT = 1.6;
+    ph.msgKey = "phoenixShield"; ph.msgT = 2.0;
     sfx.pack();
     burst(ph.x, ph.y + PHX.H / 2, "#7cc4ff", 18);
     burst(ph.x, ph.y + PHX.H / 2, "#d8e8f0", 10);
@@ -2763,7 +2807,10 @@ if (typeof document !== "undefined") {
   function phoenixSpit() {
     const ph = G.phoenix, p = G.player;
     const spread = (Math.random() - 0.5) * 80;
-    const v = phxEmberVelocity(ph.x, ph.y + PHX.H - 8, p.x + p.w / 2 + spread, p.y + p.h / 2);
+    // vão seguro: a brasa nunca mira o topo de uma crosta
+    const zones = (G.level._crusts || []).map((c) => [c.x - 18, c.x + c.w + 18]);
+    const tx = phxEmberTargetX(p.x + p.w / 2 + spread, zones);
+    const v = phxEmberVelocity(ph.x, ph.y + PHX.H - 8, tx, p.y + p.h / 2);
     ph.embers.push({ x: ph.x, y: ph.y + PHX.H - 8, vx: v.vx, vy: v.vy });
     sfx.spit();
   }
@@ -2818,6 +2865,22 @@ if (typeof document !== "undefined") {
       if (ph.t <= 0) {
         ph.state = "pousa"; ph.t = PHX.PERCH_TIME[phase]; ph.shield = true;
         ph.x = 480; ph.y = PHX.PERCH_Y; ph.face = pcx < 480 ? -1 : 1;
+        ph.msgKey = "phoenixShieldUp"; ph.msgT = 1.8;
+        // ferramenta garantida: pacote Gota/Chuva (alternar) junto ao poleiro,
+        // do lado do jogador — nunca sem a carta certa por azar da mão
+        ph.cycle++;
+        if (ph.cyclePack) {
+          const old = G.level.pacotes.indexOf(ph.cyclePack);
+          if (old >= 0) G.level.pacotes.splice(old, 1);
+        }
+        ph.cyclePack = {
+          x: pcx < 480 ? PHX.CYCLE_PACK_X[0] : PHX.CYCLE_PACK_X[1],
+          y: PHX.CYCLE_PACK_Y, give: ph.cycle % 2 ? "gota" : "chuva", cd: 0, cycle: true,
+        };
+        G.level.pacotes.push(ph.cyclePack);
+        burst(ph.cyclePack.x, ph.cyclePack.y, "#7cc4ff", 8, "spark");
+        // anéis perto do poleiro voltam a cada ciclo (escudo por anéis)
+        for (const r of G.level.aneis) if (r.respawn > 0 && r.y < 320) { r.got = false; r.respawnT = 0; }
         sfx.spit();
       }
     } else if (ph.state === "pousa") { // pousada com escudo de chamas
@@ -2847,18 +2910,32 @@ if (typeof document !== "undefined") {
       }
       return true;
     });
-    // contacto com o corpo/escudo
+    // contacto com o corpo/escudo (justiça v16: aterrar ao lado nunca é
+    // punido de imediato — o escudo empurra para a faixa livre do poleiro)
     const box = phoenixBox(ph);
     const shieldBox = { x: box.x - 12, y: box.y - 12, w: box.w + 24, h: box.h + 24 };
+    const perchTop = PHX.PERCH_Y + PHX.H;
     if (ph.shield && ph.state === "pousa" && overlap(p, shieldBox)) {
       if (p.form === "agua") { dousePhoenix(); p.vy = -380; p.onGround = false; }
-      else hurt(ph.x);
-    } else if (overlap(p, box)) {
-      const headHit = p.vy > 40 && (p.y + p.h) - box.y < 30;
-      if (ph.state === "exposta" && headHit) {
+      else if (p.onGround && Math.abs(p.y + p.h - perchTop) < 8) {
+        p.x = pcx < ph.x ? shieldBox.x - p.w : shieldBox.x + shieldBox.w;
+        p.vx = 0;
+      } else hurt(ph.x);
+    } else if (ph.state === "sobe" && overlap(p, box)) {
+      p.vy = -380; p.onGround = false; // a subir para o poleiro não magoa: ricochete
+    } else if (ph.state === "exposta" && overlap(p, { x: box.x - PHX.STOMP_MARGIN, y: box.y - 6, w: box.w + PHX.STOMP_MARGIN * 2, h: box.h + 6 })) {
+      const headHit = p.vy > 40 && (p.y + p.h) - box.y < 34;
+      if (headHit) {
         if (ph.invulnT <= 0) phoenixStomp();
         else { p.vy = -380; p.onGround = false; }
-      } else if (headHit && ph.state !== "pousa") {
+      } else if (p.onGround) {
+        // aterrou ao lado durante a janela: sem dano, empurrado para a faixa
+        p.x = pcx < ph.x ? box.x - PHX.STOMP_MARGIN - p.w : box.x + box.w + PHX.STOMP_MARGIN;
+        p.vx = 0;
+      } else { p.vy = -380; p.onGround = false; } // toque lateral no ar: ricochete suave
+    } else if (overlap(p, box)) {
+      const headHit = p.vy > 40 && (p.y + p.h) - box.y < 30;
+      if (headHit && ph.state !== "pousa") {
         p.vy = -380; p.onGround = false; // ricochete na cabeça em voo/rasante, sem contar
       } else hurt(ph.x);
     }
@@ -3545,17 +3622,30 @@ if (typeof document !== "undefined") {
     ctx.textAlign = "center";
     seg(() => { for (const s of L.placas) {
       if (!vis(s.x - 96, 192)) continue;
+      const stxt = signText(LANG, s.texto);
       let fs = 15;
       ctx.font = "bold " + fs + "px system-ui, sans-serif";
-      const stxt = signText(LANG, s.texto);
-      while (fs > 10 && ctx.measureText(stxt).width > 168) { fs -= 1; ctx.font = "bold " + fs + "px system-ui, sans-serif"; }
-      ctx.fillStyle = "rgba(0,0,0,.18)"; roundRect(s.x - 90, s.y - 80, 184, 42, 9); ctx.fill();
+      while (fs > 12 && ctx.measureText(stxt).width > 168) { fs -= 1; ctx.font = "bold " + fs + "px system-ui, sans-serif"; }
+      let lines = [stxt];
+      if (ctx.measureText(stxt).width > 168) { // placa longa: duas linhas equilibradas
+        fs = 12; ctx.font = "bold " + fs + "px system-ui, sans-serif";
+        const words = stxt.split(" ");
+        let best = 1, bestDiff = Infinity;
+        for (let i = 1; i < words.length; i++) {
+          const d = Math.abs(ctx.measureText(words.slice(0, i).join(" ")).width - ctx.measureText(words.slice(i).join(" ")).width);
+          if (d < bestDiff) { bestDiff = d; best = i; }
+        }
+        lines = [words.slice(0, best).join(" "), words.slice(best).join(" ")];
+      }
+      const bh = lines.length > 1 ? 58 : 42;
+      ctx.fillStyle = "rgba(0,0,0,.18)"; roundRect(s.x - 90, s.y - 38 - bh, 184, bh, 9); ctx.fill();
       ctx.fillStyle = "#8a5a2b"; ctx.fillRect(s.x - 3, s.y - 42, 6, 42);
-      ctx.fillStyle = "#fff3d6"; roundRect(s.x - 92, s.y - 84, 184, 42, 9); ctx.fill();
+      ctx.fillStyle = "#fff3d6"; roundRect(s.x - 92, s.y - 42 - bh, 184, bh, 9); ctx.fill();
       ctx.strokeStyle = "#c9a35f"; ctx.lineWidth = 2; ctx.stroke();
       ctx.fillStyle = "#8a5a2b";
-      ctx.beginPath(); ctx.arc(s.x - 82, s.y - 63, 2.4, 0, 7); ctx.arc(s.x + 82, s.y - 63, 2.4, 0, 7); ctx.fill();
-      ctx.fillStyle = "#5a3a12"; ctx.fillText(stxt, s.x, s.y - 57);
+      ctx.beginPath(); ctx.arc(s.x - 82, s.y - 42 - bh / 2, 2.4, 0, 7); ctx.arc(s.x + 82, s.y - 42 - bh / 2, 2.4, 0, 7); ctx.fill();
+      ctx.fillStyle = "#5a3a12";
+      lines.forEach((ln, i) => ctx.fillText(ln, s.x, s.y - 42 - bh / 2 + (lines.length > 1 ? (i === 0 ? -3 : 13) : 6)));
     } });
     // perigos: lava e água animadas (atrás das plataformas)
     seg(() => { for (const hz of L.perigos) {
@@ -4293,6 +4383,22 @@ if (typeof document !== "undefined") {
         ctx.fillStyle = "#ffb03d";
         ctx.beginPath(); ctx.arc(cx + Math.cos(a) * 52, cy + Math.sin(a) * 52, 4.4, 0, 7); ctx.fill();
       }
+      // ensino visual: ícone pulsante da ferramenta (Gota/Chuva alternam)
+      const iconY = cy - 86 + Math.sin(t * 3) * 3;
+      ctx.fillStyle = "rgba(20,40,70,.55)";
+      ctx.beginPath(); ctx.arc(cx, iconY, 20, 0, 7); ctx.fill();
+      ctx.strokeStyle = "rgba(124,196,255,.9)"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(cx, iconY, 20, 0, 7); ctx.stroke();
+      drawCardGlyph(Math.floor(t / 1.2) % 2 ? "chuva" : "gota", cx, iconY, 1.5 + Math.sin(t * 5) * 0.18, "#7cc4ff");
+    }
+    // exposta: pisca azul/branco, seta «pisa agora» e anel com o tempo da janela
+    if (ph.state === "exposta") {
+      ctx.fillStyle = Math.floor(t * 6) % 2 === 0 ? "rgba(255,255,255,.45)" : "rgba(124,196,255,.4)";
+      ctx.beginPath(); ctx.ellipse(cx, cy, PHX.W / 2 + 4, PHX.H / 2 + 4, 0, 0, 7); ctx.fill();
+      ctx.strokeStyle = "rgba(124,196,255,.9)"; ctx.lineWidth = 4; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.arc(cx, cy, 56, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, ph.t / PHX.EXPOSED_TIME)); ctx.stroke();
+      ctx.fillStyle = "#7cc4ff"; ctx.font = "bold 30px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("▼", cx, cy - 72 + Math.abs(Math.sin(t * 5)) * 8);
     }
   }
   function drawPhoenixEmbers(t) {
@@ -4997,7 +5103,7 @@ if (typeof document !== "undefined") {
   // se o servidor tiver uma versão mais nova, recarrega uma única vez
   // (guarda em sessionStorage contra ciclos), para nunca ficar preso numa
   // build antiga em cache no telemóvel
-  const BUILD_VERSION = "15";
+  const BUILD_VERSION = "16";
   function checkVersion() {
     try {
       if (typeof fetch !== "function") return;
