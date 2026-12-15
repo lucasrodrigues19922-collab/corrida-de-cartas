@@ -278,6 +278,11 @@ footer { text-align: center; color: #6b5a44; padding: 12px; font-size: 14px; }
 .fase-btn.tema-abismo    { --tema1: #7fd8ff; --tema2: #150a33; }
 .fase-btn.tema-catedral  { --tema1: #b8f1ff; --tema2: #3a1c74; }
 .fase-btn.tema-guardiao  { --tema1: #c9b8ff; --tema2: #2c1660; }
+.fase-btn.tema-sementes  { --tema1: #a8e063; --tema2: #3f8f38; }
+.fase-btn.tema-estacoes  { --tema1: #ffd54d; --tema2: #57a03c; }
+.fase-btn.tema-raizes    { --tema1: #4da35a; --tema2: #24443a; }
+.fase-btn.tema-coracao   { --tema1: #ff8fc7; --tema2: #4c5a45; }
+.fase-btn.tema-arvore    { --tema1: #ff8fc7; --tema2: #2c4a3d; }
 .chaves-linha { color: #b8860b; font-weight: 800; }
 .jornada-intro { max-width: 560px; margin: 6px auto 4px; color: #5d4a33; font-size: 16px; line-height: 1.45; }
 .jornada-layout { display: flex; gap: 14px; justify-content: center; align-items: flex-start; max-width: 640px; margin: 12px auto; }

@@ -523,6 +523,106 @@ function guardBeamSegments(kind) { // feixes da arena: horizontais baixos ou ver
     : [{ x1: 120, y1: 430, x2: 430, y2: 430 }, { x1: 530, y1: 430, x2: 840, y2: 430 }];
 }
 
+// ---------------- Fase 6: raízes, estações e Árvore Anciã (puro) ----------------
+// Vinhas que crescem (sobem como elevador orgânico ou estendem-se como ponte),
+// totens de estação que ciclam primavera→verão→outono→inverno e trocam as
+// plataformas de estação, e a semente saltadora. A carta Florescer faz as
+// vinhas próximas crescerem já e cria uma ponte de vinha temporária.
+const NATURE = {
+  SEASONS: ["primavera", "verao", "outono", "inverno"],
+  VINE_DORMANT: 1.2,      // vinha recolhida (sólida na base, contorno do destino)
+  VINE_WARN: 1.0,         // aviso de crescimento (>= 1s)
+  VINE_GROW: 1.8,         // crescimento até ao topo/extensão total
+  VINE_HOLD: 2.2,         // vinha crescida (tempo de sair)
+  VINE_RETRACT_WARN: 0.8, // aviso de recolhimento (folhas murcham)
+  VINE_RETRACT: 2.0,      // recolhimento lento (dá tempo de voltar)
+  VINE_MAX_SPEED: 140,    // teto de velocidade de crescimento/recolhimento
+  VINE_MIN_W: 120,        // largura mínima segura de uma vinha
+  VINE_STUB_MIN: 40,      // toco sempre sólido das vinhas que estendem
+  TOTEM_CD: 0.8,          // arrefecimento do totem de estação
+  BLOOM_TIME: 5,          // duração do efeito da carta Florescer (s)
+  BLOOM_RANGE: 270,       // distância a que Florescer acorda vinhas/totens/botões
+  BLOOM_BRIDGE_W: 170,    // ponte de vinha temporária da carta
+  BLOOM_BRIDGE_TTL: 6,    // vida da ponte de vinha
+  SEED_HOP_H: 64,         // altura do salto da semente
+  SEED_HOP_T: 0.6,        // tempo no ar por salto
+  SEED_PAUSE: 0.4,        // pausa entre saltos
+  MIN_REACTION: 1.0,
+};
+function vinePeriod() {
+  return NATURE.VINE_DORMANT + NATURE.VINE_WARN + NATURE.VINE_GROW + NATURE.VINE_HOLD + NATURE.VINE_RETRACT_WARN + NATURE.VINE_RETRACT;
+}
+function vineCycleU(v, t) {
+  const per = vinePeriod();
+  return (((t + (v.phase || 0) * per) % per) + per) % per;
+}
+function vineStateAt(v, t) { // "dormant" | "warn" | "grow" | "hold" | "retractWarn" | "retract"
+  const u = vineCycleU(v, t);
+  const a = NATURE.VINE_DORMANT, b = a + NATURE.VINE_WARN, c = b + NATURE.VINE_GROW, d = c + NATURE.VINE_HOLD, e = d + NATURE.VINE_RETRACT_WARN;
+  return u < a ? "dormant" : u < b ? "warn" : u < c ? "grow" : u < d ? "hold" : u < e ? "retractWarn" : "retract";
+}
+function vineHoldStart() { return NATURE.VINE_DORMANT + NATURE.VINE_WARN + NATURE.VINE_GROW; }
+function vineGrow01(v, t) { // 0 recolhida → 1 crescida
+  const u = vineCycleU(v, t);
+  const a = NATURE.VINE_DORMANT + NATURE.VINE_WARN, b = a + NATURE.VINE_GROW;
+  const d = b + NATURE.VINE_HOLD + NATURE.VINE_RETRACT_WARN;
+  if (u < a) return 0;
+  if (u < b) return (u - a) / NATURE.VINE_GROW;
+  if (u < d) return 1;
+  return Math.max(0, 1 - (u - d) / NATURE.VINE_RETRACT);
+}
+function vineRectAt(v, s) { // retângulo da vinha com crescimento s (0..1)
+  const g = Math.max(0, Math.min(1, s));
+  if (v.mode === "out") return { x: v.x, y: v.y, w: (v.stubW || 48) + (v.w - (v.stubW || 48)) * g, type: v.type };
+  return { x: v.x, y: (v.baseY != null ? v.baseY : v.y) - ((v.baseY != null ? v.baseY : v.y) - v.y) * g, w: v.w, type: v.type };
+}
+function vineSpeed(v) { // maior velocidade do ciclo (crescer ou recolher)
+  const dist = v.mode === "out" ? v.w - (v.stubW || 48) : (v.baseY != null ? v.baseY : v.y) - v.y;
+  return Math.max(dist / NATURE.VINE_GROW, dist / NATURE.VINE_RETRACT);
+}
+function vineCrossTime(v) { return (v.mode === "out" ? v.w : v.w) / PHYS.SPEED + 0.35; }
+function nextSeason(s) { // ciclo das estações (sempre para a frente)
+  const i = NATURE.SEASONS.indexOf(s);
+  return NATURE.SEASONS[(i + 1 + NATURE.SEASONS.length) % NATURE.SEASONS.length];
+}
+// Salto balístico da semente: pousa à mesma altura, ápice no meio do voo.
+function seedHop(dx) {
+  const T = NATURE.SEED_HOP_T;
+  const vy = (4 * NATURE.SEED_HOP_H) / T;
+  return { vx: dx / T, vy: -vy, grav: (vy * vy) / (2 * NATURE.SEED_HOP_H), T };
+}
+// Árvore Anciã: tronco fechado; acender os 2 botões laterais (6s cada) abre o
+// coração florido durante 3,6s para a pisada. As estações ciclam na luta
+// (primavera = respiro; verão = ondas de pólen; outono = raízes; inverno =
+// ondas lentas) com telegrafia >= 1s e uma só aceleração (à 2ª pisada).
+const TREE = {
+  HP: 5, W: 100, H: 112,
+  BODY_Y: 188,                  // topo do tronco (copa central a 300)
+  CORE: { x: 451, y: 222, w: 58, h: 48 }, // coração florido pisável quando aberto
+  BUDS: [{ x: 180, y: 286 }, { x: 780, y: 286 }], // botões laterais
+  BUD_TIME: 6,                  // tempo florido de cada botão (s)
+  OPEN_TIME: 3.6,               // janela do coração aberto (>= 3,4s)
+  ROOT_WARN: 1.0,               // telegrafia das raízes (>= 1s)
+  ROOT_ON: 0.9,                 // raízes erguidas
+  ROOT_H: 34,                   // altura das raízes (saltável)
+  ROOT_SLOTS: [150, 300, 480, 660, 810], // pontos de erupção no chão
+  ROOT_MAX: [2, 2],             // raízes por erupção, por fase
+  PUFF_WARN: 1.0,               // telegrafia da onda de pólen (>= 1s)
+  PUFF_SPEED: [240, 270],       // velocidade da onda por fase (vencível a correr)
+  PUFF_W: 36, PUFF_H: 30,       // onda baixa e saltável
+  SEASON_TIME: [6.5, 5.5],      // duração de cada estação por fase (uma aceleração)
+  ATTACK_EVERY: [3.4, 2.7],     // pausa entre ataques por fase
+  BOUNCE: 620, INVULN_AFTER: 1.0,
+  MIN_REACTION: 1.0,
+  STOMP_MARGIN: 10,             // margem lateral extra da pisada no coração
+  CYCLE_PACK_Y: 262,            // pacote de Florescer garantido junto ao coração
+  CYCLE_PACK_X: [360, 600],
+};
+function treePhase(hp) { return hp <= 3 ? 1 : 0; } // acelera só à 2ª pisada
+function treeSeasonAttack(season) { // ataque de cada estação (primavera = respiro)
+  return season === "verao" ? "pollen" : season === "outono" ? "roots" : season === "inverno" ? "pollen" : null;
+}
+
 // ---------------- Jornada ao Pleroma: fases, chaves e save (puro) ----------------
 // 12 fases (4 níveis + chefe = 1 Chave) + Fase Celestial (Selo da 13ª Fita).
 // A Fase 1 é o jogo original (9 níveis + bónus); as seguintes têm 5 níveis.
@@ -532,7 +632,7 @@ const PHASES = [
   { key: 3,  nome: "Chamas do Éter",     levels: [15, 16, 17, 18, 19], bonus: [], cor: "#ff8a3d" },
   { key: 4,  nome: "Ventos do Alto",     levels: [20, 21, 22, 23, 24], bonus: [], cor: "#7ec8f7" },
   { key: 5,  nome: "Cristais do Silêncio", levels: [25, 26, 27, 28, 29], bonus: [], cor: "#b39ddb" },
-  { key: 6,  nome: "Raízes do Mundo",    levels: [], bonus: [], cor: "#57b34c" },
+  { key: 6,  nome: "Raízes do Mundo",    levels: [30, 31, 32, 33, 34], bonus: [], cor: "#57b34c" },
   { key: 7,  nome: "Marés da Lua",       levels: [], bonus: [], cor: "#5a7fd4" },
   { key: 8,  nome: "Forja das Estrelas", levels: [], bonus: [], cor: "#f5b301" },
   { key: 9,  nome: "Espelhos do Véu",    levels: [], bonus: [], cor: "#9b59d0" },
@@ -616,7 +716,8 @@ function canReach(a, b, need) {
 // Transições com plataformas móveis: vale o melhor extremo do vaivém.
 function bestReach(a, b, need) {
   const rects = (p) => p.type === "movel" ? [0, 0.5, 1].map((s) => moverRectAt(p, s))
-    : p.type === "calor" ? [0, 0.5, 1].map((s) => heatRectAt(p, s)) : [p];
+    : p.type === "calor" ? [0, 0.5, 1].map((s) => heatRectAt(p, s))
+    : p.type === "vinhaG" ? [0, 0.5, 1].map((s) => vineRectAt(p, s)) : [p];
   for (const ra of rects(a)) for (const rb of rects(b)) if (canReach(ra, rb, need)) return true;
   return false;
 }
@@ -635,11 +736,12 @@ const CARDS = {
   chuva:    { nome: "Chuva",          desc: "Apaga chamas e cria crosta na lava",  cor: "#5aa8e8" },
   vendaval: { nome: "Vendaval",       desc: "Dash de ar e planar: segure o pulo",  cor: "#7ec8f7" },
   lume:     { nome: "Lume",           desc: "Luz intensa: vê no escuro e acende cristais", cor: "#b39ddb" },
+  florescer: { nome: "Florescer",     desc: "Faz crescer vinhas e pontes de folhas", cor: "#57b34c" },
 };
 // Baralho base (8 cartas originais) + cartas desbloqueadas por chaves.
 const DECK = ["mola", "giro", "anel", "brasa", "gota", "broto", "evolucao", "bandeira"];
-const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume"]);
-const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4 }; // nº de chaves necessário
+const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume", "florescer"]);
+const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4, florescer: 5 }; // nº de chaves necessário
 function availableDeck(keysCount) {
   return ALL_CARDS.filter((id) => (CARD_UNLOCK[id] || 0) <= (keysCount || 0));
 }
@@ -699,13 +801,20 @@ const I18N = {
       guardianDown: "The Guardian shatters!", guardianFour: "Yes! 4 stomps to go!", guardianThree: "3 stomps to go!", guardianTwo: "2 stomps to go!", guardianOne: "Almost! 1 stomp to go!",
       guardianOpen: "The core is open — stomp it now!", guardianClosed: "The core closed — light both crystals again!",
       guardianCrystal: "Crystal lit! Light the other one!",
+      treeName: "🌳 ANCIENT TREE", treeHint: "Bloom both side buds, then stomp the open heart!",
+      treeDown: "The Ancient Tree rests!", treeFour: "Yes! 4 stomps to go!", treeThree: "3 stomps to go!", treeTwo: "2 stomps to go!", treeOne: "Almost! 1 stomp to go!",
+      treeOpen: "The heart bloomed — stomp it now!", treeClosed: "The heart closed — bloom both buds again!",
+      treeBud: "Bud bloomed! Bloom the other one!",
+      treeSpring: "Spring: the tree rests…", treeSummer: "Summer: pollen waves — jump them!",
+      treeAutumn: "Autumn: roots erupt — watch the cracks!", treeWinter: "Winter: slow pollen — jump it!",
       detailNextPhase: " · Next: Phase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
+      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>, Key 5 unlocks <strong>Bloom</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
       help10: "<strong>10.</strong> In <strong>Phase 4</strong>: <strong>wind gusts</strong> warn you before they blow — wait on a safe ledge or run against them. <strong>Updrafts</strong> lift you: jump inside one and float up. <strong>Cloud platforms</strong> hold you (temporary ones fade — keep moving, there is always ground below). The <strong>Gale</strong> card is an air dash: use it mid-jump, then <strong>hold jump to glide</strong> across long gaps. The <strong>Storm Eagle</strong> perches behind a wind shield: a <strong>Gale</strong> or <strong>Speed Spin</strong> pack appears by the perch every cycle — dash through the shield and stomp her 5 times!",
       help9: "<strong>9.</strong> In <strong>Phase 3</strong>: cross lava lakes on <strong>crusts</strong> (temporary ones <strong>sink</strong> — keep moving!), ride <strong>heat platforms</strong> up on thermal jets and cross <strong>flame curtains</strong> while they are out — or douse them with <strong>Rain</strong>, which also crusts the lava under you. The <strong>Lesser Phoenix</strong> perches behind a flame shield: a <strong>Droplet</strong> or <strong>Rain</strong> pack appears by the perch every cycle — douse the shield and stomp her 5 times!",
       help11: "<strong>11.</strong> In <strong>Phase 5</strong>: in the <strong>dark zones</strong> you only see a circle of light around you — follow the glowing <strong>rings and light crystals</strong> (there is always safe ground below). Touch <strong>crystal switches</strong> to swap crystal platforms in pairs and open crystal doors. Cross <strong>light beams</strong> while they are off; <strong>mirrors</strong> bend beams onto target crystals that open the way. Stomp <strong>crystal echoes</strong> and they split into slow fragments. The <strong>Glow</strong> card lights up the dark and switches on nearby crystals. The <strong>Crystal Guardian</strong> opens its core only while both side crystals are lit — a <strong>Glow</strong> pack appears by the core every cycle: light both crystals and stomp the core 5 times!",
+      help12: "<strong>12.</strong> In <strong>Phase 6</strong>: <strong>growing vines</strong> warn you before they grow — stand on one and ride it up, or wait for a vine bridge to stretch out (there is always safe ground below). Touch <strong>season totems</strong> to cycle spring → summer → autumn → winter: each season grows its own platforms (winter ones are <strong>icy</strong> — brake early!). Stomp <strong>seedlings</strong> as they hop. The <strong>Bloom</strong> card makes nearby vines grow at once and grows a leaf bridge under you. The <strong>Ancient Tree</strong> opens its heart only while both side buds are bloomed — a <strong>Bloom</strong> pack appears by the heart every cycle: bloom both buds and stomp the heart 5 times! Watch the seasons: jump the <strong>pollen waves</strong> and dodge the <strong>roots</strong> where the ground cracks.",
     },
-    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena"],
+    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena", "Seed Valley", "Season Grove", "Root River", "Heart of the Forest", "Ancient Tree Arena"],
     phases: ["The Awakening", "Primordial Waters", "Flames of the Ether", "Winds of the Heights", "Crystals of Silence", "Roots of the World", "Moon Tides", "Forge of Stars", "Mirrors of the Veil", "Sands of Time", "Choir of Angels", "Threshold of the One", "Celestial Phase"],
     keyNames: ["Earth", "Water", "Fire", "Air", "Light", "Life", "Moon", "Star", "Veil", "Time", "Sound", "One"],
     cards: {
@@ -721,6 +830,7 @@ const I18N = {
       chuva: { name: "Rain", desc: "Douses flames and crusts lava" },
       vendaval: { name: "Gale", desc: "Air dash + glide: hold jump to float" },
       lume: { name: "Glow", desc: "Intense light: see in the dark, light crystals" },
+      florescer: { name: "Bloom", desc: "Grows vines and leaf bridges at once" },
     },
     signs: {
       "Seta direita ou D anda": "Right arrow or D to move",
@@ -794,7 +904,18 @@ const I18N = {
       "Siga os anéis: há chão seguro no escuro": "Follow the rings: safe ground in the dark",
       "Interruptores em cadeia: um abre o próximo": "Chained switches: one opens the next",
       "Pise no núcleo do Guardião 5 vezes!": "Stomp the Guardian's core 5 times!",
-      "Acende os 2 cristais e pise no núcleo aberto!": "Light both crystals and stomp the open core!"
+      "Acende os 2 cristais e pise no núcleo aberto!": "Light both crystals and stomp the open core!",
+      "Vinha cresce: suba nela!": "Vines grow: ride them up!",
+      "Toque no totem para mudar a estação!": "Touch the totem to change the season!",
+      "Florescer faz a vinha crescer já": "Bloom makes vines grow at once",
+      "Cuidado com a semente saltadora!": "Watch out for the hopping seedling!",
+      "Ponte de vinha: espere crescer!": "Vine bridge: wait for it to grow!",
+      "Inverno: plataforma de gelo, freia cedo!": "Winter: icy platform — brake early!",
+      "Cada estação tem a sua plataforma": "Every season has its own platform",
+      "Raízes por baixo: há chão seguro": "Roots below: safe ground underneath",
+      "Tudo junto: vinha, estação e sementes!": "All together: vines, seasons and seedlings!",
+      "Pise no coração da Árvore 5 vezes!": "Stomp the Tree's heart 5 times!",
+      "Faz florir os 2 botões e pisa no coração aberto!": "Bloom both buds and stomp the open heart!"
 },
   },
   pt: {
@@ -849,13 +970,20 @@ const I18N = {
       guardianDown: "O Guardião estilhaçou!", guardianFour: "Isso! Faltam 4 pisadas!", guardianThree: "Faltam 3 pisadas!", guardianTwo: "Faltam 2 pisadas!", guardianOne: "Quase! Falta 1 pisada!",
       guardianOpen: "O núcleo abriu — pise agora!", guardianClosed: "O núcleo fechou — acenda os 2 cristais outra vez!",
       guardianCrystal: "Cristal aceso! Acenda o outro!",
+      treeName: "🌳 ÁRVORE ANCIÃ", treeHint: "Faça florir os 2 botões laterais e pise no coração aberto!",
+      treeDown: "A Árvore Anciã descansa!", treeFour: "Isso! Faltam 4 pisadas!", treeThree: "Faltam 3 pisadas!", treeTwo: "Faltam 2 pisadas!", treeOne: "Quase! Falta 1 pisada!",
+      treeOpen: "O coração floresceu — pise agora!", treeClosed: "O coração fechou — faça florir os 2 botões outra vez!",
+      treeBud: "Botão florido! Faça florir o outro!",
+      treeSpring: "Primavera: a árvore descansa…", treeSummer: "Verão: ondas de pólen — pule por cima!",
+      treeAutumn: "Outono: raízes a erupir — olhe as fendas!", treeWinter: "Inverno: pólen lento — pule por cima!",
       detailNextPhase: " · A seguir: Fase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong> e a Chave 4 desbloqueia o <strong>Lume</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
+      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong>, a Chave 4 desbloqueia o <strong>Lume</strong> e a Chave 5 desbloqueia o <strong>Florescer</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
       help10: "<strong>10.</strong> Na <strong>Fase 4</strong>: as <strong>rajadas de vento</strong> avisam antes de soprar — espere numa borda segura ou corra contra elas. As <strong>térmicas</strong> sobem você: pule dentro de uma e flutue para cima. As <strong>plataformas de nuvem</strong> seguram você (as temporárias somem — não pare muito, há sempre chão por baixo). A carta <strong>Vendaval</strong> é um dash de ar: use no meio do pulo e <strong>segure o pulo para planar</strong> sobre vãos longos. A <strong>Águia da Tempestade</strong> pousa atrás de um escudo de vento: a cada ciclo aparece um pacote de <strong>Vendaval</strong> ou <strong>Giro Rápido</strong> junto ao poleiro — atravesse o escudo com o dash e pise nela 5 vezes!",
       help9: "<strong>9.</strong> Na <strong>Fase 3</strong>: atravesse os lagos de lava pelas <strong>crostas</strong> (as temporárias <strong>afundam</strong> — não pare!), suba nas <strong>plataformas de calor</strong> com o jato térmico e atravesse as <strong>cortinas de chamas</strong> enquanto estiverem apagadas — ou apague-as com a <strong>Chuva</strong>, que também cria crosta na lava sob você. A <strong>Fénix Menor</strong> pousa atrás de um escudo de chamas: a cada ciclo aparece um pacote de <strong>Gota</strong> ou <strong>Chuva</strong> junto ao poleiro — apague o escudo e pise nela 5 vezes!",
       help11: "<strong>11.</strong> Na <strong>Fase 5</strong>: nas <strong>zonas escuras</strong> você só vê um círculo de luz à sua volta — siga os <strong>anéis e cristais de luz</strong> brilhantes (há sempre chão seguro por baixo). Toque nos <strong>interruptores de cristal</strong> para trocar as plataformas de cristal em pares e abrir portas de cristal. Atravesse os <strong>feixes de luz</strong> enquanto estiverem apagados; os <strong>espelhos</strong> desviam os feixes para cristais-alvo que abrem caminho. Pise nos <strong>ecos de cristal</strong> e eles se partem em fragmentos lentos. A carta <strong>Lume</strong> ilumina o escuro e acende os cristais próximos. O <strong>Guardião de Cristal</strong> só abre o núcleo com os dois cristais laterais acesos — a cada ciclo aparece um pacote de <strong>Lume</strong> junto ao núcleo: acenda os dois cristais e pise no núcleo 5 vezes!",
+      help12: "<strong>12.</strong> Na <strong>Fase 6</strong>: as <strong>vinhas que crescem</strong> avisam antes de crescer — fique em pé numa e suba com ela, ou espere uma ponte de vinha estender-se (há sempre chão seguro por baixo). Toque nos <strong>totens de estação</strong> para ciclar primavera → verão → outono → inverno: cada estação faz crescer as suas plataformas (as de inverno são de <strong>gelo</strong> — freia cedo!). Pise nas <strong>sementes</strong> enquanto saltam. A carta <strong>Florescer</strong> faz as vinhas próximas crescerem já e cria uma ponte de folhas sob você. A <strong>Árvore Anciã</strong> só abre o coração com os dois botões laterais floridos — a cada ciclo aparece um pacote de <strong>Florescer</strong> junto ao coração: faça florir os dois botões e pise no coração 5 vezes! Olhe as estações: pule as <strong>ondas de pólen</strong> e desvie das <strong>raízes</strong> onde o chão racha.",
     },
-    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião"],
+    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião", "Vale das Sementes", "Bosque das Estações", "Rio das Raízes", "Coração da Floresta", "Arena da Árvore Anciã"],
     phases: ["O Despertar", "Águas Primordiais", "Chamas do Éter", "Ventos do Alto", "Cristais do Silêncio", "Raízes do Mundo", "Marés da Lua", "Forja das Estrelas", "Espelhos do Véu", "Areias do Tempo", "Coro dos Anjos", "Limiar do Uno", "Fase Celestial"],
     keyNames: ["Terra", "Água", "Fogo", "Ar", "Luz", "Vida", "Lua", "Estrela", "Véu", "Tempo", "Som", "Uno"],
     cards: {
@@ -871,6 +999,7 @@ const I18N = {
       chuva: { name: "Chuva", desc: "Apaga chamas e cria crosta na lava" },
       vendaval: { name: "Vendaval", desc: "Dash de ar e planar: segure o pulo" },
       lume: { name: "Lume", desc: "Luz intensa: vê no escuro e acende cristais" },
+      florescer: { name: "Florescer", desc: "Faz crescer vinhas e pontes de folhas" },
     },
     signs: {
       "Seta direita ou D anda": "Seta direita ou D anda",
@@ -944,7 +1073,18 @@ const I18N = {
       "Siga os anéis: há chão seguro no escuro": "Siga os anéis: há chão seguro no escuro",
       "Interruptores em cadeia: um abre o próximo": "Interruptores em cadeia: um abre o próximo",
       "Pise no núcleo do Guardião 5 vezes!": "Pise no núcleo do Guardião 5 vezes!",
-      "Acende os 2 cristais e pise no núcleo aberto!": "Acende os 2 cristais e pise no núcleo aberto!"
+      "Acende os 2 cristais e pise no núcleo aberto!": "Acende os 2 cristais e pise no núcleo aberto!",
+      "Vinha cresce: suba nela!": "Vinha cresce: suba nela!",
+      "Toque no totem para mudar a estação!": "Toque no totem para mudar a estação!",
+      "Florescer faz a vinha crescer já": "Florescer faz a vinha crescer já",
+      "Cuidado com a semente saltadora!": "Cuidado com a semente saltadora!",
+      "Ponte de vinha: espere crescer!": "Ponte de vinha: espere crescer!",
+      "Inverno: plataforma de gelo, freia cedo!": "Inverno: plataforma de gelo, freia cedo!",
+      "Cada estação tem a sua plataforma": "Cada estação tem a sua plataforma",
+      "Raízes por baixo: há chão seguro": "Raízes por baixo: há chão seguro",
+      "Tudo junto: vinha, estação e sementes!": "Tudo junto: vinha, estação e sementes!",
+      "Pise no coração da Árvore 5 vezes!": "Pise no coração da Árvore 5 vezes!",
+      "Faz florir os 2 botões e pisa no coração aberto!": "Faz florir os 2 botões e pisa no coração aberto!"
 },
   },
 };
@@ -992,6 +1132,13 @@ function NUT(x, y, w) { return { x, y, w, h: 18, type: "nuvem", surface: null, t
 function CRYS(x, y, w, group, activeWhen) { return { x, y, w, h: 20, type: "cristal", surface: null, group, activeWhen: !!activeWhen }; }
 // Porta de cristal: bloqueia até o grupo acender (interruptor ou cristal-alvo).
 function DOOR(x, y, w, h, group) { return { x, y, w, h, type: "porta", surface: null, group }; }
+// Fase 6: vinha que sobe de baseY até y (elevador orgânico) e vinha que se
+// estende de stubW até w (ponte). phase desloca o ciclo (0..1).
+function VG(x, y, w, baseY, phase) { return { x, y, w, h: 20, type: "vinhaG", surface: null, mode: "up", baseY, phase: phase || 0 }; }
+function VO(x, y, w, stubW, phase) { return { x, y, w, h: 20, type: "vinhaG", surface: null, mode: "out", stubW: stubW || 48, phase: phase || 0 }; }
+// Plataforma de estação: sólida só quando o grupo está na sua estação
+// (totens ciclam primavera→verão→outono→inverno); inverno = superfície gelada.
+function EST(x, y, w, group, season) { return { x, y, w, h: 22, type: "estacao", surface: season === "inverno" ? "gelo" : null, group, season }; }
 function ringLine(x, y, n, dx) { const r = []; for (let i = 0; i < n; i++) r.push({ x: x + i * (dx || 34), y }); return r; }
 function ringArc(x, y, n, span, height) {
   const r = [];
@@ -1901,6 +2048,190 @@ const LEVELS = [
     boss5: { x: 480 },
     bandeira: { x: 480, y: 460 }, inicio: { x: 360, y: 420 },
   },
+  // ---------------- FASE 6: RAÍZES DO MUNDO ----------------
+  {
+    nome: "Vale das Sementes", tema: "sementes", par: 260, largura: 4800,
+    plataformas: [
+      P(0, 460, 900, 80), P(960, 392, 150, 20), P(1180, 460, 520, 80),
+      VG(1780, 300, 150, 460, 0.1), P(2020, 330, 150, 20), P(2240, 392, 150, 20),
+      P(2460, 460, 560, 80),
+      EST(3100, 430, 150, "s1", "primavera"), EST(3100, 330, 150, "s1", "verao"),
+      P(3330, 460, 470, 80),
+      VG(3880, 320, 150, 460, 0.55), P(4120, 350, 150, 20), P(4340, 460, 460, 80),
+      P(1720, 540, 360, 40), P(3030, 540, 380, 40), P(3820, 540, 360, 40),
+      P(1660, 492, 110, 20), P(3020, 492, 100, 20), P(3810, 492, 110, 20),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12],
+    aneis: [].concat(ringLine(150, 420, 4), ringArc(1830, 360, 4, 160, 60), ringLine(2560, 420, 4), ringArc(3130, 390, 4, 160, 40), ringLine(4400, 420, 4)),
+    inimigos: [
+      { x: 1350, y: 434, alcance: 120, tipo: "semente" }, { x: 2600, y: 434, alcance: 140, tipo: "semente" },
+      { x: 3500, y: 434, alcance: 100 },
+    ],
+    espinhos: [],
+    checkpoints: [{ x: 850, y: 460 }, { x: 1250, y: 460 }, { x: 2500, y: 460 }, { x: 3400, y: 460 }, { x: 4400, y: 460 }],
+    pacotes: [
+      { x: 1300, y: 420, give: "florescer" }, { x: 2550, y: 420, give: "florescer" },
+      { x: 3900, y: 420, give: "florescer" }, { x: 4450, y: 420, give: "mola" },
+    ],
+    placas: [
+      { x: 120, y: 460, texto: "Vinha cresce: suba nela!" },
+      { x: 1240, y: 460, texto: "Cuidado com a semente saltadora!" },
+      { x: 2820, y: 460, texto: "Toque no totem para mudar a estação!" },
+      { x: 3700, y: 460, texto: "Florescer faz a vinha crescer já" },
+    ],
+    dicas: [{ x: 1855, y: 390 }, { x: 2900, y: 390 }, { x: 3955, y: 390 }],
+    pads: [], barreiras: [], coracoes: [{ x: 3175, y: 292 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [{ x: 2900, y: 460, group: "s1" }],
+    bandeira: { x: 4720, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Bosque das Estações", tema: "estacoes", par: 275, largura: 5000,
+    plataformas: [
+      P(0, 460, 860, 80), VO(930, 392, 260, 48, 0.15), P(1260, 392, 150, 20),
+      P(1480, 460, 540, 80),
+      EST(2100, 430, 150, "e1", "primavera"), EST(2100, 330, 150, "e1", "verao"), EST(2100, 380, 150, "e1", "outono"),
+      P(2330, 460, 480, 80),
+      VG(2890, 300, 150, 460, 0.4), P(3130, 330, 150, 20),
+      P(3350, 460, 520, 80),
+      EST(3950, 430, 260, "e2", "inverno"), EST(3950, 330, 150, "e2", "primavera"),
+      P(4300, 460, 700, 80),
+      P(870, 540, 420, 40), P(2030, 540, 380, 40), P(2830, 540, 360, 40), P(3880, 540, 460, 40),
+      P(2020, 492, 100, 20), P(2820, 492, 110, 20), P(3870, 492, 100, 20), P(3920, 392, 100, 20),
+    ],
+    rota: [0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 13],
+    aneis: [].concat(ringLine(150, 420, 4), ringArc(960, 350, 4, 220, 30), ringLine(2400, 420, 4), ringArc(2940, 360, 4, 160, 60), ringLine(4400, 420, 4)),
+    inimigos: [
+      { x: 1600, y: 434, alcance: 130, tipo: "semente" }, { x: 3450, y: 434, alcance: 150, tipo: "semente" },
+      { x: 2500, y: 434, alcance: 100 },
+    ],
+    espinhos: [{ x: 4500, y: 446, w: 90 }],
+    checkpoints: [{ x: 800, y: 460 }, { x: 1520, y: 460 }, { x: 2380, y: 460 }, { x: 3400, y: 460 }, { x: 4350, y: 460 }],
+    pacotes: [
+      { x: 700, y: 420, give: "florescer" }, { x: 2450, y: 420, give: "florescer" },
+      { x: 3500, y: 420, give: "florescer" }, { x: 4400, y: 420, give: "mola" },
+    ],
+    placas: [
+      { x: 120, y: 460, texto: "Ponte de vinha: espere crescer!" },
+      { x: 1880, y: 460, texto: "Cada estação tem a sua plataforma" },
+      { x: 3700, y: 460, texto: "Inverno: plataforma de gelo, freia cedo!" },
+    ],
+    dicas: [{ x: 1060, y: 330 }, { x: 1920, y: 390 }, { x: 3780, y: 390 }],
+    pads: [], barreiras: [], coracoes: [{ x: 2175, y: 292 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [{ x: 1920, y: 460, group: "e1" }, { x: 3780, y: 460, group: "e2" }],
+    bandeira: { x: 4920, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Rio das Raízes", tema: "raizes", par: 290, largura: 5100,
+    plataformas: [
+      P(0, 460, 820, 80), VG(900, 310, 150, 460, 0.3), P(1140, 340, 150, 20),
+      VO(1360, 340, 280, 48, 0.6),
+      P(1710, 460, 500, 80),
+      EST(2290, 430, 150, "r1", "primavera"), EST(2290, 330, 260, "r1", "inverno"),
+      P(2630, 460, 480, 80),
+      VG(3190, 290, 150, 460, 0.15), P(3430, 320, 150, 20), P(3650, 392, 150, 20),
+      P(3870, 460, 1230, 80),
+      P(840, 540, 360, 40), P(1300, 540, 420, 40), P(2220, 540, 420, 40), P(3130, 540, 360, 40),
+      P(830, 492, 110, 20), P(1290, 492, 100, 20), P(1340, 430, 100, 20),
+      P(2210, 492, 100, 20), P(2240, 392, 100, 20), P(3120, 492, 110, 20),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11],
+    aneis: [].concat(ringLine(150, 420, 4), ringArc(930, 370, 4, 160, 60), ringArc(1390, 300, 4, 240, 30), ringLine(2700, 420, 4), ringArc(3220, 350, 4, 160, 60), ringLine(4600, 420, 4)),
+    inimigos: [
+      { x: 1800, y: 434, alcance: 140, tipo: "semente" }, { x: 4000, y: 434, alcance: 150, tipo: "semente" },
+      { x: 2750, y: 434, alcance: 110 }, { x: 4600, y: 434, alcance: 130, tipo: "semente" },
+    ],
+    espinhos: [{ x: 4300, y: 446, w: 100 }],
+    checkpoints: [{ x: 760, y: 460 }, { x: 1760, y: 460 }, { x: 2680, y: 460 }, { x: 3920, y: 460 }],
+    pacotes: [
+      { x: 600, y: 420, give: "florescer" }, { x: 1850, y: 420, give: "florescer" },
+      { x: 2800, y: 420, give: "florescer" }, { x: 4050, y: 420, give: "florescer" },
+    ],
+    placas: [
+      { x: 120, y: 460, texto: "Raízes por baixo: há chão seguro" },
+      { x: 1200, y: 340, texto: "Ponte de vinha: espere crescer!" },
+      { x: 2050, y: 460, texto: "Inverno: plataforma de gelo, freia cedo!" },
+      { x: 3050, y: 460, texto: "Florescer faz a vinha crescer já" },
+    ],
+    dicas: [{ x: 975, y: 380 }, { x: 1500, y: 280 }, { x: 3265, y: 360 }],
+    pads: [], barreiras: [], coracoes: [{ x: 2420, y: 292 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [{ x: 2120, y: 460, group: "r1" }],
+    bandeira: { x: 5020, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Coração da Floresta", tema: "coracao", par: 305, largura: 5300,
+    plataformas: [
+      P(0, 460, 840, 80),
+      EST(920, 430, 150, "h1", "primavera"), EST(920, 330, 150, "h1", "verao"),
+      P(1150, 460, 460, 80),
+      VG(1690, 300, 150, 460, 0.5), P(1930, 330, 150, 20), VO(2150, 330, 270, 48, 0.2),
+      P(2490, 460, 520, 80),
+      EST(3090, 430, 260, "h2", "inverno"), EST(3090, 330, 150, "h2", "outono"),
+      P(3440, 460, 480, 80),
+      VG(4000, 290, 150, 460, 0.7), P(4240, 320, 150, 20), P(4460, 392, 150, 20),
+      P(4680, 460, 620, 80),
+      P(850, 540, 380, 40), P(1630, 540, 360, 40), P(2090, 540, 420, 40), P(3020, 540, 460, 40), P(3940, 540, 360, 40),
+      P(850, 492, 100, 20), P(880, 392, 100, 20), P(1620, 492, 110, 20),
+      P(2080, 492, 100, 20), P(2130, 430, 100, 20), P(3010, 492, 100, 20), P(3040, 392, 100, 20), P(3930, 492, 110, 20),
+    ],
+    rota: [0, 1, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14],
+    aneis: [].concat(ringLine(150, 420, 4), ringArc(950, 390, 4, 160, 40), ringArc(1720, 360, 4, 160, 60), ringArc(2180, 290, 4, 240, 30), ringLine(3550, 420, 4), ringArc(4030, 350, 4, 160, 60), ringLine(4900, 420, 4)),
+    inimigos: [
+      { x: 1250, y: 434, alcance: 140, tipo: "semente" }, { x: 2600, y: 434, alcance: 150, tipo: "semente" },
+      { x: 3550, y: 434, alcance: 110 }, { x: 4800, y: 434, alcance: 140, tipo: "semente" },
+    ],
+    espinhos: [{ x: 4900, y: 446, w: 100 }],
+    checkpoints: [{ x: 780, y: 460 }, { x: 1200, y: 460 }, { x: 2540, y: 460 }, { x: 3490, y: 460 }, { x: 4730, y: 460 }],
+    pacotes: [
+      { x: 500, y: 420, give: "florescer" }, { x: 1300, y: 420, give: "florescer" },
+      { x: 2650, y: 420, give: "florescer" }, { x: 3600, y: 420, give: "florescer" }, { x: 4780, y: 420, give: "mola" },
+    ],
+    placas: [
+      { x: 120, y: 460, texto: "Tudo junto: vinha, estação e sementes!" },
+      { x: 700, y: 460, texto: "Toque no totem para mudar a estação!" },
+      { x: 2850, y: 460, texto: "Inverno: plataforma de gelo, freia cedo!" },
+      { x: 3850, y: 460, texto: "Florescer faz a vinha crescer já" },
+    ],
+    dicas: [{ x: 740, y: 390 }, { x: 1765, y: 380 }, { x: 2920, y: 390 }],
+    pads: [], barreiras: [], coracoes: [{ x: 995, y: 292 }, { x: 3165, y: 292 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [{ x: 740, y: 460, group: "h1" }, { x: 2920, y: 460, group: "h2" }],
+    bandeira: { x: 5220, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  // ---------------- CHEFE DA FASE 6: ÁRVORE ANCIÃ ----------------
+  {
+    nome: "Arena da Árvore Anciã", tema: "arvore", par: 320, largura: 960,
+    plataformas: [
+      P(0, 460, 960, 80),
+      P(96, 330, 168, 22), P(696, 330, 168, 22),
+      P(340, 300, 280, 22),
+      P(300, 392, 110, 20), P(550, 392, 110, 20),
+    ],
+    rota: [0],
+    aneis: [].concat(ringLine(380, 420, 2), ringLine(560, 420, 2), ringLine(160, 292, 2), ringLine(760, 292, 2), ringLine(460, 262, 2), ringLine(330, 354, 2), ringLine(600, 354, 2))
+      .map((r) => ({ x: r.x, y: r.y, respawn: 6 })),
+    inimigos: [], espinhos: [],
+    checkpoints: [{ x: 350, y: 460 }],
+    pacotes: [
+      { x: 360, y: 420, give: "florescer" }, { x: 600, y: 420, give: "florescer" }, { x: 330, y: 354, give: "bandeira" },
+    ],
+    placas: [
+      { x: 480, y: 460, texto: "Faz florir os 2 botões e pisa no coração aberto!" },
+    ],
+    dicas: [{ x: 180, y: 240 }, { x: 780, y: 240 }, { x: 480, y: 150 }],
+    pads: [], barreiras: [], coracoes: [{ x: 780, y: 292 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [],
+    boss6: { x: 480 },
+    bandeira: { x: 480, y: 460 }, inicio: { x: 360, y: 420 },
+  },
 ];
 
 // ---------------- Validação de completabilidade (pura) ----------------
@@ -1990,7 +2321,7 @@ function validateLevel(level) {
   const problems = [];
   const plats = level.plataformas;
   // geometria sã: valores não-finitos quebram colisão e fazem o canvas lançar
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, vinhaG: 1, estacao: 1 };
   for (const s of plats) {
     if (![s.x, s.y, s.w, s.h].every(Number.isFinite) || s.w <= 0 || s.h <= 0) {
       problems.push(`plataforma x=${s.x} com geometria não-finita (h=${JSON.stringify(s.h)})`);
@@ -2274,6 +2605,84 @@ function validateLevel(level) {
   if (level.boss2) problems.push(...validateSerpent(level));
   if (level.boss3) problems.push(...validatePhoenix(level));
   if (level.boss4) problems.push(...validateEagle(level));
+  // Fase 6: vinhas que crescem, plataformas de estação, totens e sementes.
+  // Toda a travessia tem chão de recuperação por baixo e as plataformas de
+  // estação são alcançáveis nos dois sentidos (o totem cicla as 4 estações).
+  const vines = plats.filter((s) => s.type === "vinhaG");
+  const estPlats = plats.filter((s) => s.type === "estacao");
+  const totens = level.totens || [];
+  if (vines.length || estPlats.length || totens.length) {
+    const recoveryBelow = (x0, x1, yTop) => plats.some((pl) => pl.type === "solid" && pl.y >= yTop + 40 && pl.y <= 560 && pl.x <= x0 + 30 && pl.x + pl.w >= x1 - 30);
+    const routeIdx = (level.rota || []).map((ri) => plats[ri]);
+    const routeBeforeAfter = (pl) => { // plataformas da rota antes/depois (por x)
+      let before = null, after = null;
+      for (const rp of routeIdx) { if (rp.x + rp.w <= pl.x + 4) before = rp; if (!after && rp.x >= pl.x + pl.w - 4) after = rp; }
+      return { before, after };
+    };
+    for (const v of vines) {
+      if (![v.x, v.y, v.w].every(Number.isFinite)) { problems.push("vinha com geometria inválida"); continue; }
+      if (v.w < NATURE.VINE_MIN_W) problems.push(`vinha em x=${v.x} estreita demais (${v.w}px)`);
+      if (vineSpeed(v) > NATURE.VINE_MAX_SPEED) problems.push(`vinha em x=${v.x} cresce depressa demais (${vineSpeed(v).toFixed(0)}px/s)`);
+      if (v.mode === "out") {
+        if ((v.stubW || 48) < NATURE.VINE_STUB_MIN) problems.push(`vinha-ponte em x=${v.x} com toco curto demais`);
+        if (v.w - (v.stubW || 48) < 80) problems.push(`vinha-ponte em x=${v.x} estende pouco`);
+      } else if (!Number.isFinite(v.baseY) || v.baseY <= v.y) problems.push(`vinha em x=${v.x} sem subida válida`);
+      const { before, after } = routeBeforeAfter(v);
+      if (before && !bestReach(before, v)) problems.push(`vinha em x=${v.x} inalcançável a partir da rota`);
+      if (after && !bestReach(v, after)) problems.push(`vinha em x=${v.x} não chega à rota seguinte`);
+      if (!recoveryBelow(v.x, v.x + v.w, v.y)) problems.push(`vinha em x=${v.x} sem chão de recuperação por baixo`);
+    }
+    if (vines.length) {
+      const first = vines.reduce((a, b) => (a.x <= b.x ? a : b));
+      const taught = (level.placas || []).some((s) => Math.abs(s.x - first.x) <= 520) || (level.dicas || []).some((d) => Math.abs(d.x - first.x) <= 320);
+      if (!taught) problems.push("primeira vinha sem ensino (placa/dica)");
+    }
+    const groups = new Map();
+    for (const e of estPlats) {
+      if (!groups.has(e.group)) groups.set(e.group, []);
+      groups.get(e.group).push(e);
+    }
+    for (const [g, list] of groups) {
+      const seasons = new Set(list.map((e) => e.season));
+      if (seasons.size < 2) problems.push(`grupo de estação ${g} com menos de 2 estações`);
+      const totem = totens.find((t) => t.group === g);
+      if (!totem) { problems.push(`grupo de estação ${g} sem totem`); continue; }
+      if (totem.x > Math.min(...list.map((e) => e.x)) + 40) problems.push(`totem ${g} depois das plataformas`);
+      for (const e of list) {
+        if (!NATURE.SEASONS.includes(e.season)) problems.push(`plataforma de estação com estação inválida (${e.season})`);
+        if (e.season === "inverno" && e.w < iceStopDistance(PHYS.SPEED) + 60) problems.push(`plataforma de inverno em x=${e.x} curta para travar (${e.w}px)`);
+        if (e.w < 110) problems.push(`plataforma de estação em x=${e.x} estreita demais (${e.w}px)`);
+        const { before, after } = routeBeforeAfter(e);
+        if (before && !bestReach(before, e)) problems.push(`plataforma de estação ${e.season} em x=${e.x} inalcançável`);
+        if (after && !bestReach(e, after)) problems.push(`plataforma de estação ${e.season} em x=${e.x} não chega à rota`);
+        if (!recoveryBelow(e.x, e.x + e.w, e.y)) problems.push(`plataforma de estação em x=${e.x} sem chão de recuperação`);
+      }
+    }
+    for (const t of totens) {
+      if (!groups.has(t.group)) problems.push(`totem ${t.group} sem plataformas`);
+      const under = plats.some((pl) => pl.type === "solid" && t.x >= pl.x - 20 && t.x <= pl.x + pl.w + 20 && Math.abs(pl.y - t.y) <= 24);
+      if (!under) problems.push(`totem ${t.group} sem plataforma por baixo`);
+    }
+    if (totens.length) {
+      const first = totens.reduce((a, b) => (a.x <= b.x ? a : b));
+      const taught = (level.placas || []).some((s) => Math.abs(s.x - first.x) <= 520) || (level.dicas || []).some((d) => Math.abs(d.x - first.x) <= 320);
+      if (!taught) problems.push("primeiro totem sem ensino (placa/dica)");
+    }
+  }
+  for (const e of level.inimigos || []) {
+    if (e.tipo !== "semente") continue;
+    const ground = plats.some((pl) => e.x >= pl.x - 10 && e.x + (e.alcance || 0) <= pl.x + pl.w + 10 && Math.abs(pl.y - (e.y + 26)) <= 8);
+    if (!ground) problems.push(`semente em x=${e.x} sem chão para saltar`);
+    if (NATURE.SEED_HOP_H >= maxJumpHeight()) problems.push("salto da semente alto demais");
+    if (NATURE.SEED_HOP_T < 0.4 || NATURE.SEED_HOP_T > 0.9) problems.push("tempo de salto da semente injusto");
+  }
+  for (const sp of level.espinhos || []) {
+    if (sp.w > 150) problems.push(`espinhos em x=${sp.x} largos demais (${sp.w}px)`);
+    for (const cp of level.checkpoints || []) {
+      if (Math.abs(cp.x - (sp.x + sp.w / 2)) < 70) problems.push(`espinhos em x=${sp.x} sobre checkpoint`);
+    }
+  }
+  if (level.boss6) problems.push(...validateTree(level));
   if (level.boss5) problems.push(...validateGuardian(level));
   return problems;
 }
@@ -2500,6 +2909,74 @@ function validateGuardian(level) {
 
 // Validação da Serpente do Rio: cabeça baixa pisável, jatos desviáveis,
 // plataformas alcançáveis e recursos com respawn (sem softlock).
+// Validação da Árvore Anciã: botões laterais alcançáveis sem dano forçado,
+// coração pisável com janela larga, raízes e pólen com telegrafia e zonas
+// seguras (prateleiras/ramos/copa), pacotes de Florescer garantidos.
+function validateTree(level) {
+  const problems = [];
+  const plats = level.plataformas;
+  const floor = plats.find((pl) => pl.type === "solid" && pl.y === 460 && pl.x === 0 && pl.w >= 900);
+  if (!floor) { problems.push("arena da árvore sem chão completo"); return problems; }
+  const ledgeFor = (cx) => plats.find((pl) => pl !== floor && cx >= pl.x && cx <= pl.x + pl.w && pl.y >= 320 && pl.y <= 340);
+  const ledges = TREE.BUDS.map((c) => ledgeFor(c.x));
+  TREE.BUDS.forEach((c, i) => {
+    if (!ledges[i]) { problems.push(`botão lateral ${i} sem plataforma por baixo`); return; }
+    const ledge = ledges[i];
+    if (ledge.w < 150) problems.push(`plataforma do botão ${i} estreita demais (${ledge.w}px)`);
+    const reachSym = (a, b) => {
+      const gap = Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w)));
+      const rise = a.y - b.y;
+      return rise <= maxJumpHeight() && jumpRange(Math.max(0, rise)) >= gap;
+    };
+    const shelf = plats.find((pl) => pl !== floor && pl !== ledge && pl.y >= 380 && pl.y <= 400 && reachSym(floor, pl) && reachSym(pl, ledge));
+    const reachable = !!shelf || (level.molas || []).some((m) => springCanReach(m, ledge));
+    if (!reachable) problems.push(`plataforma do botão ${i} inalcançável do chão (sem prateleira de subida)`);
+    const touchable = c.y + 30 >= ledge.y - PHYS.PLAYER_H && c.y - 34 <= ledge.y;
+    if (!touchable) problems.push(`botão lateral ${i} intocável de pé na plataforma`);
+  });
+  const central = plats.find((pl) => pl !== floor && pl.y >= 290 && pl.y <= 310 && TREE.CORE.x >= pl.x && TREE.CORE.x + TREE.CORE.w <= pl.x + pl.w);
+  if (!central) problems.push("coração sem plataforma central por baixo");
+  else {
+    const stripL = TREE.CORE.x - central.x, stripR = central.x + central.w - (TREE.CORE.x + TREE.CORE.w);
+    if (stripL < 90 || stripR < 90) problems.push(`faixas laterais do coração estreitas (${stripL}/${stripR}px)`);
+    const coreTopGap = central.y - (TREE.CORE.y + TREE.CORE.h);
+    if (coreTopGap < 24 || coreTopGap > 60) problems.push(`coração a ${coreTopGap}px da plataforma (pisada injusta)`);
+    if (TREE.CORE.y + TREE.CORE.h - TREE.CORE.y < PHYS.PLAYER_H) problems.push("coração baixo demais para pisar");
+    for (const ledge of ledges) {
+      if (!ledge) continue;
+      const gap = Math.max(0, Math.max(ledge.x - (central.x + central.w), central.x - (ledge.x + ledge.w)));
+      const rise = ledge.y - central.y;
+      if (!(rise <= maxJumpHeight() && jumpRange(Math.max(0, rise)) >= gap)) problems.push("plataforma do botão não alcança a plataforma central");
+    }
+  }
+  if (TREE.OPEN_TIME < 3.4) problems.push(`janela do coração curta demais (${TREE.OPEN_TIME}s)`);
+  if (TREE.BUD_TIME < 4) problems.push(`botão florido pouco tempo (${TREE.BUD_TIME}s)`);
+  if (TREE.ROOT_WARN < TREE.MIN_REACTION) problems.push(`telegrafia das raízes curta demais (${TREE.ROOT_WARN}s)`);
+  if (TREE.PUFF_WARN < TREE.MIN_REACTION) problems.push(`telegrafia do pólen curta demais (${TREE.PUFF_WARN}s)`);
+  if (TREE.ROOT_H > maxJumpHeight() * 0.5) problems.push("raízes altas demais para saltar");
+  for (const sp of TREE.PUFF_SPEED) if (sp >= PHYS.SPEED) problems.push(`pólen rápido demais (${sp}px/s)`);
+  if (TREE.PUFF_H > maxJumpHeight() * 0.5) problems.push("onda de pólen alta demais para saltar");
+  for (const slot of TREE.ROOT_SLOTS) {
+    for (const cp of level.checkpoints || []) {
+      if (Math.abs(cp.x - slot) < 50) problems.push(`raiz em x=${slot} sobre checkpoint`);
+    }
+  }
+  for (const arr of [TREE.SEASON_TIME, TREE.ATTACK_EVERY, TREE.ROOT_MAX, TREE.PUFF_SPEED]) {
+    if (arr.length > 2) problems.push("árvore com mais de uma aceleração");
+  }
+  for (const px of TREE.CYCLE_PACK_X) {
+    const onCentral = central && px >= central.x && px <= central.x + central.w;
+    if (!onCentral) problems.push(`pacote de ciclo em x=${px} fora da plataforma central`);
+    if (px >= TREE.CORE.x - 40 && px <= TREE.CORE.x + TREE.CORE.w + 40) problems.push(`pacote de ciclo em x=${px} sobre o coração`);
+  }
+  const ringsRespawn = (level.aneis || []).filter((r) => r.respawn > 0).length;
+  if (ringsRespawn < 6) problems.push(`arena da árvore com poucos anéis com respawn (${ringsRespawn})`);
+  const teach = (level.placas || []).some((s) => Math.abs(s.x - 480) <= 300);
+  if (!teach) problems.push("arena da árvore sem placa de ensino");
+  const packs = (level.pacotes || []).filter((p) => p.give === "florescer");
+  if (packs.length < 2) problems.push("arena da árvore sem pacotes de Florescer garantidos");
+  return problems;
+}
 function validateSerpent(level) {
   const problems = [];
   const plats = level.plataformas;
@@ -2585,7 +3062,7 @@ function validateBoss(level) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments };
+  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments, NATURE, TREE, vinePeriod, vineStateAt, vineGrow01, vineRectAt, vineSpeed, vineHoldStart, vineCrossTime, nextSeason, seedHop, treePhase, treeSeasonAttack, validateTree, VG, VO, EST };
 }
 
 /* ============================================================
@@ -2691,6 +3168,9 @@ if (typeof document !== "undefined") {
     beam: () => beep(1400, 0.16, "sawtooth", 0.035, 700),
     glass: () => { beep(1568, 0.1, "triangle", 0.05, 2093); setTimeout(() => beep(2093, 0.12, "sine", 0.04, 2637), 60); },
     lume: () => { beep(659, 0.2, "sine", 0.05, 988); setTimeout(() => beep(988, 0.24, "sine", 0.04, 1318), 90); },
+    florescer: () => { beep(523, 0.18, "sine", 0.05, 784); setTimeout(() => beep(784, 0.22, "sine", 0.04, 1047), 80); },
+    season: () => { beep(392, 0.14, "triangle", 0.05, 587); },
+    root: () => { beep(98, 0.22, "sawtooth", 0.05, 65); },
   };
 
   // ---------- estado ----------
@@ -2698,7 +3178,7 @@ if (typeof document !== "undefined") {
     screen: "menu", levelIdx: 0, level: null,
     player: null, cam: { x: 0, y: 0 }, time: 0, ringsGot: 0,
     hand: [], cardCd: 0, tempPlats: [], particles: [], keys: {}, paused: false,
-    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, rainT: 0, lumeT: 0, finished: false, shake: 0, shakeMag: 0,
+    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, tree: null, rainT: 0, lumeT: 0, bloomT: 0, finished: false, shake: 0, shakeMag: 0,
   };
   window.__cc = G; // gancho de testes (harness lê o estado do jogo)
 
@@ -2710,6 +3190,7 @@ if (typeof document !== "undefined") {
       if (e.tipo === "peixe") { e.w = 34; e.h = 22; e.t = ((e.x % 97) / 97) * SERP.FISH_CYCLE; e.py = e.y + 26; e.submerged = true; }
       if (e.tipo === "brasaviva") { e.state = "pausa"; e.t = (e.x % 53) / 53 * FIRE.EMBERLING_PAUSE; e.py = e.y; e.vx = 0; e.vy = 0; e.hopT = 0; e.hopGrav = 0; e.trailT = 0; }
       if (e.tipo === "eco") { e.w = 30; e.h = 30; e.py = e.y; e.spawnT = 0; e.t = (e.x % 61) / 61 * 6.28; }
+      if (e.tipo === "semente") { e.state = "pausa"; e.t = (e.x % 47) / 47 * NATURE.SEED_PAUSE; e.py = e.y; e.vx = 0; e.vy = 0; e.hopT = 0; e.hopGrav = 0; }
     });
     L.pacotes.forEach((p) => (p.cd = 0));
     L.coracoes.forEach((c) => (c.got = false));
@@ -2744,6 +3225,24 @@ if (typeof document !== "undefined") {
       s.gone = s.type === "porta" ? false : L._groups[s.group] !== s.activeWhen;
     }
     L._hasGone = L._hasCrusts || L._clouds.length > 0 || L._crystals.length > 0;
+    // Fase 6: vinhas que crescem, plataformas de estação e totens
+    L.totens = L.totens || [];
+    L.totens.forEach((t) => { t.cd = 0; t.touching = false; });
+    L._vines = L.plataformas.filter((pl) => pl.type === "vinhaG");
+    for (const v of L._vines) {
+      v.topY = v.y; v.fullW = v.w; v.boostT = 0; v.dyStep = 0; v.dxStep = 0;
+      v.u = (v.phase || 0) * vinePeriod();
+      v.s01 = vineGrow01(v, 0);
+      const r = vineRectAt(v, v.s01);
+      v.y = r.y; v.w = r.w;
+    }
+    L._seasons = {};
+    L._estPlats = L.plataformas.filter((pl) => pl.type === "estacao");
+    for (const s of L._estPlats) {
+      if (!(s.group in L._seasons)) L._seasons[s.group] = "primavera";
+      s.gone = L._seasons[s.group] !== s.season;
+    }
+    if (L._estPlats.length) L._hasGone = true;
     return L;
   }
 
@@ -2770,13 +3269,15 @@ if (typeof document !== "undefined") {
       surgeT: 0, swimming: false, swimZone: null, splashT: 0, glideT: 0, glideDashT: 0,
     };
     G.cam.x = 0;
-    G.finished = false; G.shake = 0; G.rainT = 0; G.lumeT = 0;
+    G.finished = false; G.shake = 0; G.rainT = 0; G.lumeT = 0; G.bloomT = 0;
     G.boss = null;
     G.serpent = G.level.boss2 ? makeSerpent() : null;
     G.phoenix = G.level.boss3 ? makePhoenix() : null;
     G.eagle = G.level.boss4 ? makeEagle() : null;
     G.guardian = G.level.boss5 ? makeGuardian() : null;
     if (G.guardian) guardianCyclePack();
+    G.tree = G.level.boss6 ? makeTree() : null;
+    if (G.tree) treeCyclePack();
     if (G.level.boss) {
       G.boss = makeBoss(G.level.boss);
       const fl = G.level.plataformas.find((pl) => pl.x === 0 && pl.x + pl.w >= G.level.largura);
@@ -2856,6 +3357,12 @@ if (typeof document !== "undefined") {
       sfx.lume();
       lumeActivate();
       burst(p.x + p.w / 2, p.y + p.h / 2, "#c9b8ff", 14);
+    } else if (id === "florescer") {
+      G.bloomT = NATURE.BLOOM_TIME; // vinhas próximas crescem já + ponte de folhas
+      sfx.florescer();
+      G.tempPlats.push({ x: p.x + p.w / 2 - NATURE.BLOOM_BRIDGE_W / 2, y: p.y + p.h + 2, w: NATURE.BLOOM_BRIDGE_W, h: 18, type: "vinha", ttl: NATURE.BLOOM_BRIDGE_TTL });
+      bloomActivate();
+      burst(p.x + p.w / 2, p.y + p.h / 2, "#a8e063", 14, "spark");
     } else if (id === "bandeira") { p.shield = true; }
     G.hand.splice(i, 1);
     G.hand.push(drawCard());
@@ -3295,6 +3802,7 @@ if (typeof document !== "undefined") {
           if (G.phoenix && G.phoenix.cyclePack === pk) G.phoenix.cyclePack = null;
           if (G.eagle && G.eagle.cyclePack === pk) G.eagle.cyclePack = null;
           if (G.guardian && G.guardian.cyclePack === pk) G.guardian.cyclePack = null;
+          if (G.tree && G.tree.cyclePack === pk) G.tree.cyclePack = null;
         }
       }
     }
@@ -3361,6 +3869,36 @@ if (typeof document !== "undefined") {
         }
         continue;
       }
+      if (e.tipo === "semente") { // semente saltadora: salta em arco entre dois pontos; pisável
+        e.t += dt;
+        if (e.state === "pausa") {
+          e.py = e.y;
+          if (e.t >= NATURE.SEED_PAUSE) {
+            const target = e.dir > 0 ? e.x0 + e.alcance : e.x0;
+            const hop = seedHop(target - e.x);
+            e.vx = hop.vx; e.vy = hop.vy; e.hopGrav = hop.grav; e.hopT = 0; e.state = "salta"; e.t = 0;
+            sfx.jump();
+          }
+        } else {
+          e.hopT += dt;
+          e.vy += e.hopGrav * dt;
+          e.x += e.vx * dt;
+          e.py += e.vy * dt;
+          if (e.hopT >= NATURE.SEED_HOP_T || e.py >= e.y) {
+            e.py = e.y; e.state = "pausa"; e.t = 0; e.dir = -e.dir;
+            e.x = e.dir > 0 ? e.x0 : e.x0 + e.alcance;
+            burst(e.x + e.w / 2, e.y + e.h, "#a8e063", 4);
+          }
+        }
+        if (overlap(p, { x: e.x, y: e.py, w: e.w, h: e.h })) {
+          const stomp = p.vy > 60 && (p.y + p.h) - e.py < 20;
+          if (stomp || p.dashT > 0 || p.surgeT > 0 || p.glideDashT > 0 || p.form === "fogo" || p.form === "grande") {
+            e.dead = true; e.dying = 0.45; sfx.stomp(); burst(e.x + e.w / 2, e.py + 10, "#a8e063", 8, "star");
+            if (stomp) p.vy = -560;
+          } else hurt(e.x + e.w / 2);
+        }
+        continue;
+      }
       if (e.tipo === "eco" || e.tipo === "ecoFrag") { // eco de cristal: patrulha flutuante; pisado, parte-se em 2 fragmentos
         if (e.tipo === "eco") {
           if (e.spawnT > 0) e.spawnT -= dt; // materialização sem dano
@@ -3404,6 +3942,9 @@ if (typeof document !== "undefined") {
     if (ecoSpawn.length) L.inimigos.push(...ecoSpawn);
     // cristais e luz (Fase 5): interruptores, feixes e alvos
     updateCrystals(dt);
+    // natureza (Fase 6): vinhas que crescem e totens de estação
+    if (G.bloomT > 0) G.bloomT -= dt;
+    updateNature(dt);
     // espinhos
     for (const s of L.espinhos) {
       if (overlap(p, { x: s.x + 4, y: s.y + 6, w: s.w - 8, h: 12 })) hurt(s.x + s.w / 2);
@@ -3447,9 +3988,10 @@ if (typeof document !== "undefined") {
     updatePhoenix(dt);
     updateEagle(dt);
     updateGuardian(dt);
+    updateTree(dt);
     // bandeira final (nas arenas, só depois de o chefe cair)
     if (Math.abs(p.x + p.w / 2 - L.bandeira.x) < 30 && Math.abs(p.y + p.h - L.bandeira.y) < 170) {
-      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead))) { finishLevel(); return; }
+      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead))) { finishLevel(); return; }
     }
     // caiu
     if (p.y > PHYS.WORLD_H) respawn(true);
@@ -4224,6 +4766,246 @@ if (typeof document !== "undefined") {
     }
   }
 
+  // ---------- natureza (Fase 6): vinhas, estações e Florescer ----------
+  const SEASON_COLORS = { primavera: "#ff8fc7", verao: "#ffd54d", outono: "#ff9a3d", inverno: "#aee9ff" };
+  function applySeason(group, season) {
+    const L = G.level;
+    L._seasons[group] = season;
+    for (const s of L._estPlats || []) {
+      if (s.group !== group) continue;
+      s.gone = season !== s.season;
+      if (s.gone && G.player && G.player.standing === s) { G.player.standing = null; G.player.onGround = false; }
+      burst(s.x + s.w / 2, s.y + 6, SEASON_COLORS[s.season] || "#a8e063", 6, "spark");
+    }
+    G._sc = null; // sólidos mudaram
+  }
+  function totemBox(t) { return { x: t.x - 18, y: t.y - 52, w: 36, h: 52 }; }
+  function updateNature(dt) {
+    const L = G.level, p = G.player;
+    if (!L._vines) return;
+    const per = vinePeriod();
+    for (const v of L._vines) {
+      const prevY = v.y;
+      if (v.boostT > 0) { // Florescer: cresce já e fica crescida
+        v.boostT -= dt;
+        v.u = vineHoldStart();
+      } else {
+        v.u = (v.u + dt) % per;
+      }
+      v.s01 = vineGrow01(v, v.u - (v.phase || 0) * per);
+      v.state = vineStateAt(v, v.u - (v.phase || 0) * per);
+      const r = vineRectAt({ ...v, y: v.topY, w: v.fullW }, v.s01); // destino guardado (x/y/w mutam)
+      v.y = r.y; v.w = r.w;
+      v.dyStep = v.y - prevY; v.dxStep = 0;
+      if (p.standing === v && v.dyStep) p.y += v.dyStep; // sobe com a vinha
+    }
+    for (const t of L.totens || []) {
+      if (t.cd > 0) t.cd -= dt;
+      const touching = overlap(p, totemBox(t));
+      // só cicla ao entrar no totem (ficar em cima não cicla em rajada)
+      if (touching && !t.touching && t.cd <= 0) {
+        t.cd = NATURE.TOTEM_CD;
+        applySeason(t.group, nextSeason(L._seasons[t.group] || "primavera"));
+        sfx.season();
+        burst(t.x, t.y - 34, SEASON_COLORS[L._seasons[t.group]] || "#a8e063", 10, "spark");
+      }
+      t.touching = touching;
+    }
+  }
+  function bloomActivate() { // Florescer acorda vinhas, totens e botões próximos
+    const L = G.level, p = G.player;
+    if (!p) return;
+    const pcx = p.x + p.w / 2, pcy = p.y + p.h / 2;
+    for (const v of L._vines || []) {
+      const d = Math.hypot(v.x + v.w / 2 - pcx, v.y - pcy);
+      if (d <= NATURE.BLOOM_RANGE) {
+        v.boostT = NATURE.BLOOM_TIME;
+        burst(v.x + v.w / 2, v.y - 6, "#a8e063", 8, "spark");
+      }
+    }
+    for (const t of L.totens || []) {
+      if (Math.hypot(t.x - pcx, t.y - 26 - pcy) <= NATURE.BLOOM_RANGE && t.cd <= 0) {
+        t.cd = NATURE.TOTEM_CD;
+        applySeason(t.group, nextSeason(L._seasons[t.group] || "primavera"));
+        burst(t.x, t.y - 34, SEASON_COLORS[L._seasons[t.group]] || "#a8e063", 8, "spark");
+      }
+    }
+    const tr = G.tree;
+    if (tr && !tr.dead && tr.state === "fechado") {
+      let best = null, bestD = NATURE.BLOOM_RANGE;
+      for (const b of tr.buds) {
+        const d = Math.hypot(b.x - pcx, b.y - pcy);
+        if (d <= bestD) { best = b; bestD = d; }
+      }
+      if (best) bloomTreeBud(best);
+    }
+  }
+
+  // ---------- chefe da Fase 6: Árvore Anciã ----------
+  function makeTree() {
+    return {
+      hp: TREE.HP, state: "fechado", t: 2, x: 480, y: TREE.BODY_Y,
+      buds: TREE.BUDS.map((c) => ({ x: c.x, y: c.y, litT: 0 })),
+      season: "primavera", seasonT: TREE.SEASON_TIME[0],
+      atkState: "off", atkT: 2.2, atkKind: null, roots: [], puffs: [],
+      invulnT: 0, flashT: 0, cycle: 0, cyclePack: null,
+      msgKey: "treeHint", msgT: 3.6, barW: 1, dead: false, stompedOnce: false, face: 1,
+    };
+  }
+  function treeCyclePack() { // Florescer garantido junto ao coração + anéis a cada ciclo
+    const tr = G.tree, L = G.level;
+    if (!tr) return;
+    if (tr.cyclePack) { const i = L.pacotes.indexOf(tr.cyclePack); if (i >= 0) L.pacotes.splice(i, 1); }
+    const pcx = G.player ? G.player.x + G.player.w / 2 : 480;
+    const px = pcx < 480 ? TREE.CYCLE_PACK_X[0] : TREE.CYCLE_PACK_X[1];
+    tr.cyclePack = { x: px, y: TREE.CYCLE_PACK_Y, give: "florescer", cd: 0, cycle: true };
+    L.pacotes.push(tr.cyclePack);
+    for (const r of L.aneis) if (r.respawn && r.y < 320) { r.got = false; r.respawnT = 0; }
+    tr.cycle++;
+  }
+  function bloomTreeBud(b) {
+    const tr = G.tree;
+    if (!tr || tr.dead || tr.state !== "fechado") return;
+    const wasLit = b.litT > 0;
+    b.litT = TREE.BUD_TIME;
+    sfx.florescer();
+    burst(b.x, b.y, "#ff8fc7", 12, "spark");
+    if (tr.buds.every((k) => k.litT > 0)) {
+      tr.state = "aberto"; tr.t = TREE.OPEN_TIME;
+      tr.atkState = "off"; tr.atkT = TREE.ATTACK_EVERY[treePhase(tr.hp)];
+      tr.roots = []; tr.puffs = [];
+      tr.msgKey = "treeOpen"; tr.msgT = 2.6;
+      sfx.lume();
+    } else if (!wasLit) {
+      tr.msgKey = "treeBud"; tr.msgT = 2.2;
+    }
+  }
+  function closeTreeCore() {
+    const tr = G.tree;
+    tr.state = "fechado"; tr.t = 0;
+    for (const b of tr.buds) b.litT = 0;
+    tr.atkState = "off"; tr.atkT = TREE.ATTACK_EVERY[treePhase(tr.hp)];
+    tr.msgKey = "treeClosed"; tr.msgT = 2.4;
+    treeCyclePack();
+  }
+  function stompTree() {
+    const tr = G.tree, p = G.player;
+    tr.hp -= 1;
+    tr.flashT = 0.3; tr.invulnT = TREE.INVULN_AFTER;
+    tr.stompedOnce = true;
+    p.vy = -TREE.BOUNCE; p.onGround = false;
+    G.shake = 0.25; G.shakeMag = 6;
+    sfx.bossHit(); sfx.bossThud();
+    burst(480, TREE.CORE.y + 20, "#ff8fc7", 22, "star");
+    if (tr.hp <= 0) {
+      tr.state = "morto"; tr.t = 1.6; tr.dead = true;
+      tr.msgKey = "treeDown"; tr.msgT = 2.2;
+      sfx.bossDie();
+      for (const b of tr.buds) burst(b.x, b.y, "#ff8fc7", 16, "star");
+    } else {
+      tr.state = "recupera"; tr.t = 1.2;
+      for (const b of tr.buds) b.litT = 0;
+      tr.roots = []; tr.puffs = [];
+      tr.msgKey = ["treeFour", "treeThree", "treeTwo", "treeOne"][TREE.HP - tr.hp - 1] || "treeOne";
+      tr.msgT = 2.2;
+      treeCyclePack();
+    }
+  }
+  function treeBodyBox() {
+    const tr = G.tree;
+    const lift = tr && tr.state === "recupera" ? -8 * Math.sin(Math.max(0, tr.t) / 1.2 * Math.PI) : 0;
+    return { x: 480 - TREE.W / 2, y: TREE.BODY_Y + lift, w: TREE.W, h: TREE.H };
+  }
+  function updateTree(dt) {
+    const tr = G.tree;
+    if (!tr) return;
+    const p = G.player;
+    if (tr.msgT > 0) tr.msgT -= dt;
+    if (tr.flashT > 0) tr.flashT -= dt;
+    if (tr.invulnT > 0) tr.invulnT -= dt;
+    tr.barW += (tr.hp / TREE.HP - tr.barW) * Math.min(1, dt * 5);
+    if (tr.state === "morto") { if (tr.t > 0) tr.t -= dt; return; }
+    const ph = treePhase(tr.hp);
+    if (tr.state === "aberto") {
+      tr.t -= dt;
+      if (tr.t <= 0) closeTreeCore();
+    } else if (tr.state === "recupera") {
+      tr.t -= dt; // reposicionamento nunca magoa
+      if (tr.t <= 0) { tr.state = "fechado"; tr.atkState = "off"; tr.atkT = TREE.ATTACK_EVERY[ph]; }
+    } else { // fechado: estações, ataques e botões
+      for (const b of tr.buds) if (b.litT > 0) b.litT -= dt;
+      // estações ciclam na luta (primavera = respiro sem ataques)
+      tr.seasonT -= dt;
+      if (tr.seasonT <= 0) {
+        tr.season = nextSeason(tr.season);
+        tr.seasonT = TREE.SEASON_TIME[ph];
+        tr.msgKey = tr.season === "primavera" ? "treeSpring" : tr.season === "verao" ? "treeSummer" : tr.season === "outono" ? "treeAutumn" : "treeWinter";
+        tr.msgT = 2.4;
+        sfx.season();
+        burst(480, TREE.BODY_Y + 30, SEASON_COLORS[tr.season], 14, "spark");
+      }
+      const kind = treeSeasonAttack(tr.season);
+      tr.atkT -= dt;
+      if (tr.atkT <= 0) {
+        if (tr.atkState === "off") {
+          if (kind) {
+            tr.atkState = "warn"; tr.atkKind = kind; tr.atkT = kind === "roots" ? TREE.ROOT_WARN : TREE.PUFF_WARN;
+            if (kind === "roots") { // fendas telegrafam os pontos exatos durante o aviso
+              const pcx = p.x + p.w / 2;
+              const sorted = TREE.ROOT_SLOTS.slice().sort((a, b) => Math.abs(a - pcx) - Math.abs(b - pcx));
+              tr.roots = sorted.slice(0, TREE.ROOT_MAX[ph]).map((x) => ({ x, t: 0, warn: true }));
+            }
+          } else tr.atkT = 0.8;
+        } else if (tr.atkState === "warn") {
+          tr.atkState = "on";
+          if (tr.atkKind === "roots") {
+            tr.atkT = TREE.ROOT_ON; sfx.root();
+            for (const r of tr.roots) { r.t = TREE.ROOT_ON; r.warn = false; }
+          } else {
+            tr.atkT = 2.6; sfx.season();
+            const dir = (p.x + p.w / 2) < 480 ? -1 : 1;
+            const speed = TREE.PUFF_SPEED[ph] * (tr.season === "inverno" ? 0.8 : 1);
+            tr.puffs = [{ x: 480 + dir * 60, y: 460 - TREE.PUFF_H, vx: dir * speed, t: 2.6 }];
+          }
+        } else { tr.atkState = "off"; tr.atkT = TREE.ATTACK_EVERY[ph]; tr.roots = []; }
+      }
+      // raízes erguidas magoam só no chão (prateleiras/ramos são seguros)
+      for (const r of tr.roots) {
+        if (r.warn) continue; // fenda de aviso: ainda não magoa
+        r.t -= dt;
+        if (r.t > 0 && overlap(p, { x: r.x - 16, y: 460 - TREE.ROOT_H, w: 32, h: TREE.ROOT_H })) hurt(r.x);
+      }
+      tr.roots = tr.roots.filter((r) => r.warn || r.t > 0);
+      // ondas de pólen rasteiras: saltar por cima (prateleiras são seguras)
+      for (const pf of tr.puffs) {
+        pf.t -= dt; pf.x += pf.vx * dt;
+        if (pf.t > 0 && overlap(p, { x: pf.x - TREE.PUFF_W / 2, y: pf.y, w: TREE.PUFF_W, h: TREE.PUFF_H })) hurt(pf.x);
+      }
+      tr.puffs = tr.puffs.filter((pf) => pf.t > 0 && pf.x > -60 && pf.x < 1020);
+      // tocar num botão lateral faz-o florir (de pé na plataforma)
+      for (const b of tr.buds) {
+        if (overlap(p, { x: b.x - 24, y: b.y - 34, w: 48, h: 58 })) bloomTreeBud(b);
+      }
+    }
+    // contacto com o tronco: empurra/ricocheteia, nunca magoa
+    const box = treeBodyBox();
+    if (tr.state === "aberto") {
+      const core = TREE.CORE;
+      const coreBox = { x: core.x - TREE.STOMP_MARGIN, y: core.y - 34, w: core.w + TREE.STOMP_MARGIN * 2, h: core.h + 34 };
+      const headHit = p.vy > 40 && (p.y + p.h) - core.y < 34;
+      if (tr.invulnT <= 0 && headHit && overlap(p, coreBox)) { stompTree(); return; }
+    }
+    if (overlap(p, box)) {
+      const headHit = p.vy > 40 && (p.y + p.h) - box.y < 30;
+      if (headHit) { p.vy = -380; p.onGround = false; } // ricochete na copa, sem contar nem magoar
+      else {
+        const pcx = p.x + p.w / 2;
+        p.x = pcx < 480 ? box.x - p.w : box.x + box.w;
+        p.vx = 0;
+      }
+    }
+  }
+
   // ---------- chefe da Fase 5: Guardião de Cristal ----------
   function makeGuardian() {
     return {
@@ -4408,8 +5190,14 @@ if (typeof document !== "undefined") {
     abismo:    { sky: ["#05030f", "#150a33"], far: "#120826", mid: "#0a0518", plat: "#2c1e52", platDark: "#1a1136", platTop: "#7fd8ff", platTopDark: "#4d6fc4", sun: "#b39ddb", glow: "rgba(130,100,230,.45)" },
     catedral:  { sky: ["#160a33", "#3a1c74"], far: "#2a1454", mid: "#1c0d3d", plat: "#452e7d", platDark: "#2c1a56", platTop: "#b8f1ff", platTopDark: "#7d9fe8", sun: "#e6d9ff", glow: "rgba(180,150,255,.55)" },
     guardiao:  { sky: ["#0b0620", "#2c1660"], far: "#1e0f45", mid: "#130a2e", plat: "#382463", platDark: "#221243", platTop: "#8be9ff", platTopDark: "#5b7fd4", sun: "#c9b8ff", glow: "rgba(160,130,255,.55)" },
+    sementes:  { sky: ["#7ec8f7", "#e8f9e0"], far: "#9fd48a", mid: "#6fb96a", plat: "#8a5a3b", platDark: "#6b4026", platTop: "#57b34c", platTopDark: "#3f8f38", sun: "#fff3b0", glow: "rgba(255,240,170,.5)" },
+    estacoes:  { sky: ["#6ec3e8", "#fdeec9"], far: "#c9a86a", mid: "#8fae5a", plat: "#7d5a36", platDark: "#5d4023", platTop: "#7ec850", platTopDark: "#57a03c", sun: "#ffe9b0", glow: "rgba(255,220,150,.55)" },
+    raizes:    { sky: ["#3d7d8c", "#cfe8d8"], far: "#4a8a72", mid: "#2f6b52", plat: "#5d4a33", platDark: "#42331f", platTop: "#4da35a", platTopDark: "#357a41", sun: "#e8f7d8", glow: "rgba(190,240,200,.45)" },
+    coracao:   { sky: ["#5a4a8c", "#f7c98a"], far: "#7a5a7d", mid: "#4c5a45", plat: "#6b4a33", platDark: "#4c3018", platTop: "#66b84f", platTopDark: "#478f38", sun: "#ffd9a0", glow: "rgba(255,200,150,.5)" },
+    arvore:    { sky: ["#2c4a3d", "#a8d8a8"], far: "#3d6b52", mid: "#24443a", plat: "#5d4a33", platDark: "#42331f", platTop: "#57b34c", platTopDark: "#3f8f38", sun: "#e8f7d8", glow: "rgba(200,240,190,.5)" },
   };
   const CRYSTAL_THEMES = { quartzo: 1, espelhos: 1, abismo: 1, catedral: 1, guardiao: 1 };
+  const NATURE_THEMES = { sementes: 1, estacoes: 1, raizes: 1, coracao: 1, arvore: 1 };
 
   // caches de desenho: tudo o que é estático é pré-renderizado uma vez
   const _cache = {};
@@ -4479,6 +5267,17 @@ if (typeof document !== "undefined") {
           for (let i = 0; i < 22; i++) { g.beginPath(); g.arc(rnd(i * 17) * 512, 60 + rnd(i * 23) * 380, 1.8, 0, 7); g.fill(); }
           g.fillStyle = th.far;
         }
+      } else if (NATURE_THEMES[tema]) { // floresta: troncos altos e copas sobrepostas
+        for (let i = 0; i < 5; i++) {
+          const x = 40 + i * 104 + rnd(i * 7) * 30, h = 240 + rnd(i * 3) * 120;
+          g.fillRect(x - 7, VH - h, 14, h);
+          g.beginPath(); g.arc(x, VH - h - 24, 52 + rnd(i * 5) * 22, 0, 7); g.fill();
+          g.beginPath(); g.arc(x - 34, VH - h + 6, 34, 0, 7); g.fill();
+          g.beginPath(); g.arc(x + 34, VH - h + 2, 36, 0, 7); g.fill();
+        }
+        g.fillStyle = "rgba(255,255,255,.22)"; // luz entre as folhas
+        for (let i = 0; i < 16; i++) { g.beginPath(); g.arc(rnd(i * 19) * 512, 80 + rnd(i * 29) * 300, 3.2, 0, 7); g.fill(); }
+        g.fillStyle = th.far;
       } else if (tema === "neve") { // montanhas nevadas
         g.beginPath(); g.moveTo(0, VH);
         for (let x = 0; x <= 512; x += 64) g.lineTo(x, 300 - rnd(x + 9) * 150);
@@ -4706,6 +5505,17 @@ if (typeof document !== "undefined") {
           g.beginPath(); g.moveTo(x, VH - h); g.lineTo(x + w * 0.5, VH - h * 0.35); g.lineTo(x, VH - h * 0.5); g.closePath(); g.fill();
           g.fillStyle = th.mid;
         }
+      } else if (NATURE_THEMES[tema]) { // arbustos, flores e raízes próximas
+        g.fillRect(0, VH - 26, 384, 26);
+        for (let i = 0; i < 8; i++) {
+          const x = 22 + i * 48 + rnd(i * 7) * 18;
+          g.beginPath(); g.arc(x, VH - 30, 18 + rnd(i * 3) * 12, Math.PI, 0); g.fill();
+          g.strokeStyle = th.mid; g.lineWidth = 3.4; g.lineCap = "round"; // raiz a sair do chão
+          g.beginPath(); g.moveTo(x - 14, VH - 6); g.quadraticCurveTo(x, VH - 26, x + 16, VH - 8); g.stroke();
+        }
+        const fc = ["#ff8fc7", "#ffd54d", "#ffffff", "#ff9a3d"];
+        for (let i = 0; i < 10; i++) { g.fillStyle = fc[i % 4]; g.beginPath(); g.arc(18 + rnd(i * 31) * 350, VH - 34 - rnd(i * 7) * 16, 3, 0, 7); g.fill(); }
+        g.fillStyle = th.mid;
       } else if (tema === "noite") { // colinas escuras
         for (const [cx, r, by] of [[60, 96, 528], [210, 120, 540], [350, 92, 524], [-40, 92, 524], [460, 96, 528]]) {
           g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
@@ -4932,6 +5742,17 @@ if (typeof document !== "undefined") {
         ctx.beginPath(); ctx.arc(x, y, 1.8, 0, 7); ctx.fill();
       }
       ctx.globalAlpha = 1;
+    } else if (NATURE_THEMES[tema]) { // pétalas e folhas a cair na floresta
+      const cols = ["#ff8fc7", "#a8e063", "#ffd54d", "#ff9a3d"];
+      for (let i = 0; i < 22; i++) {
+        const seed = i * 43.7;
+        const x = mod(rnd(seed) * VW + Math.sin(t * 1.1 + seed) * 26 + t * 9, VW);
+        const y = mod(rnd(seed + 1) * VH + t * (16 + rnd(seed + 2) * 14), VH);
+        ctx.globalAlpha = 0.55 + 0.35 * Math.abs(Math.sin(t * 1.6 + seed));
+        ctx.fillStyle = cols[i % 4];
+        ctx.beginPath(); ctx.ellipse(x, y, 4.2, 2.4, t * 1.8 + seed, 0, 7); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
     } else if (tema === "arena") {
       for (let i = 0; i < 26; i++) {
         const kind = i % 3, seed = i * 37.7;
@@ -5080,6 +5901,7 @@ if (typeof document !== "undefined") {
     else if (id === "chuva") { ctx.beginPath(); ctx.arc(-3, -5, 5.4, 0, 7); ctx.arc(3.4, -6.4, 6.4, 0, 7); ctx.fill(); ctx.beginPath(); ctx.moveTo(-6, 2); ctx.lineTo(-7.4, 7); ctx.moveTo(0, 2); ctx.lineTo(-1.4, 7); ctx.moveTo(6, 2); ctx.lineTo(4.6, 7); ctx.stroke(); }
     else if (id === "vendaval") { ctx.beginPath(); ctx.moveTo(-11, -4); ctx.lineTo(3, -4); ctx.arc(5.4, -4, 2.8, Math.PI, 0); ctx.moveTo(-11, 1); ctx.lineTo(7, 1); ctx.arc(8.6, 1, 2.2, Math.PI, 0); ctx.moveTo(-11, 6); ctx.lineTo(-1, 6); ctx.stroke(); }
     else if (id === "lume") { ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(6, -2); ctx.lineTo(0, 11); ctx.lineTo(-6, -2); ctx.closePath(); ctx.fill(); ctx.beginPath(); ctx.moveTo(-11, -9); ctx.lineTo(-8, -6); ctx.moveTo(11, -9); ctx.lineTo(8, -6); ctx.moveTo(-12, 1); ctx.lineTo(-8, 1); ctx.moveTo(12, 1); ctx.lineTo(8, 1); ctx.stroke(); }
+    else if (id === "florescer") { for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * (Math.PI * 2 / 5); ctx.beginPath(); ctx.ellipse(Math.cos(a) * 5.4, Math.sin(a) * 5.4, 4.6, 3, a, 0, 7); ctx.fill(); } ctx.beginPath(); ctx.arc(0, 0, 3, 0, 7); ctx.fill(); ctx.beginPath(); ctx.moveTo(0, 8); ctx.lineTo(0, 12); ctx.stroke(); }
     else { ctx.font = "bold 15px system-ui"; ctx.textAlign = "center"; ctx.fillText("?", 0, 5); }
     ctx.restore();
   }
@@ -5312,6 +6134,7 @@ if (typeof document !== "undefined") {
     } });
     // cristais da Fase 5: contornos fantasma, interruptores, espelhos, alvos e luz
     seg(() => drawCrystalWorld(t, vis));
+    seg(() => drawNatureWorld(t, vis)); // fantasmas das vinhas/estações e totens (Fase 6)
     // plataformas
     for (const s of solids()) { if (vis(s.x, s.w)) seg(() => drawPlat(s, th, t, L.tema)); }
     // rampas e loops (peças de pista do pacote velocidade)
@@ -5375,7 +6198,7 @@ if (typeof document !== "undefined") {
     // bandeira final a ondular (na arena, só aparece quando o golem cai)
     seg(() => {
     const b = L.bandeira;
-    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead))) {
+    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead))) {
       drawGlow(b.x + 16, b.y - 92, 52, "rgba(255,220,120,.45)", 0.7);
       ctx.strokeStyle = "#37474f"; ctx.lineWidth = 4.4; ctx.lineCap = "round";
       ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - 112); ctx.stroke();
@@ -5492,6 +6315,36 @@ if (typeof document !== "undefined") {
         ctx.restore();
         continue;
       }
+      if (e.tipo === "semente") { // semente saltadora: bolinha verde com rebento
+        const dyingS = e.dying > 0;
+        const sx2 = e.x + e.w / 2, sy2 = (dyingS ? e.y : e.py) + e.h / 2;
+        ctx.save();
+        if (dyingS) ctx.globalAlpha = Math.min(1, e.dying * 2.4);
+        const sq = e.state === "pausa" && !dyingS ? 1 + Math.sin(t * 9 + e.x) * 0.08 : 1;
+        ctx.translate(sx2, sy2); ctx.scale(2 - sq, sq);
+        const sg = ctx.createRadialGradient(-4, -5, 3, 0, 0, 17);
+        sg.addColorStop(0, dyingS ? "#d8f7b8" : "#a8e063"); sg.addColorStop(1, "#3f8f38");
+        ctx.fillStyle = sg;
+        ctx.beginPath(); ctx.ellipse(0, 1, 13.5, 12.5, 0, 0, 7); ctx.fill();
+        ctx.strokeStyle = "#2f7d3c"; ctx.lineWidth = 2.2; ctx.lineCap = "round"; // rebento
+        ctx.beginPath(); ctx.moveTo(0, -11); ctx.quadraticCurveTo(2, -16, 5, -18); ctx.stroke();
+        ctx.fillStyle = "#57b34c";
+        ctx.beginPath(); ctx.ellipse(7, -18, 5.4, 3, 0.5, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(-4, -16, 4.6, 2.6, -0.5, 0, 7); ctx.fill();
+        if (dyingS) {
+          ctx.strokeStyle = "#1d4023"; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(-8, -4); ctx.lineTo(-3, 1); ctx.moveTo(-3, -4); ctx.lineTo(-8, 1); ctx.moveTo(3, -4); ctx.lineTo(8, 1); ctx.moveTo(8, -4); ctx.lineTo(3, 1); ctx.stroke();
+        } else {
+          ctx.fillStyle = "#fff";
+          ctx.beginPath(); ctx.arc(-5, -2, 3.6, 0, 7); ctx.arc(5, -2, 3.6, 0, 7); ctx.fill();
+          ctx.fillStyle = "#1d4023";
+          ctx.beginPath(); ctx.arc(-5 + e.dir, -2, 1.8, 0, 7); ctx.arc(5 + e.dir, -2, 1.8, 0, 7); ctx.fill();
+          ctx.strokeStyle = "#1d4023"; ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.arc(0, 3, 3.4, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+        }
+        ctx.restore();
+        continue;
+      }
       if (e.tipo === "brasaviva") { // brasa viva: bolinha de fogo que salta em arco
         const dyingB = e.dying > 0;
         const bx = e.x + e.w / 2, by = (dyingB ? e.y : e.py) + e.h / 2;
@@ -5596,6 +6449,7 @@ if (typeof document !== "undefined") {
     seg(() => drawPhoenix(t));
     seg(() => drawEagle(t));
     seg(() => drawGuardian(t));
+    seg(() => drawTree(t));
     seg(() => drawBeams(t)); // feixes por cima do chefe, atrás do jogador
     // fantasmas do dash (atrás do jogador)
     seg(() => {
@@ -5808,6 +6662,183 @@ if (typeof document !== "undefined") {
     g.globalCompositeOperation = "source-over";
     ctx.drawImage(dc, 0, 0, VW, VH);
   }
+  function drawNatureWorld(t, vis) { // fantasmas das vinhas/estações e totens (Fase 6)
+    const L = G.level;
+    if (!L || !L._vines) return;
+    for (const v of L._vines) {
+      if (!vis(v.x - 40, (v.fullW || v.w) + 80)) continue;
+      if ((v.s01 || 0) < 0.98) { // contorno do destino crescido (ensina onde vai chegar)
+        const gr = vineRectAt({ ...v, y: v.topY, w: v.fullW }, 1);
+        ctx.strokeStyle = "rgba(126,217,87,.75)"; ctx.lineWidth = 2.4; ctx.setLineDash([7, 6]);
+        roundRect(gr.x, gr.y, gr.w, 20, 8); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = "rgba(126,217,87,.85)"; ctx.font = "bold 13px system-ui"; ctx.textAlign = "center";
+        ctx.fillText(v.mode === "out" ? "»" : "▲", gr.x + gr.w / 2, gr.y - 8 + Math.sin(t * 3 + v.x) * 2);
+      }
+      if (v.mode === "out" && (v.s01 || 0) < 0.98) { // toco da âncora sempre visível
+        ctx.fillStyle = "#2f7d3c"; roundRect(v.x, v.y + 14, 10, 50, 4); ctx.fill();
+      }
+    }
+    for (const s of L._estPlats || []) {
+      if (!s.gone || !vis(s.x, s.w)) continue; // inativa: fantasma com o ícone da estação
+      ctx.strokeStyle = SEASON_COLORS[s.season] || "#a8e063"; ctx.lineWidth = 2.4; ctx.setLineDash([7, 6]);
+      roundRect(s.x, s.y, s.w, s.h, 8); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 0.55 + 0.3 * Math.abs(Math.sin(t * 2.4 + s.x));
+      drawSeasonIcon(s.season, s.x + s.w / 2, s.y - 16 + Math.sin(t * 2 + s.x) * 2, 1);
+      ctx.globalAlpha = 1;
+    }
+    for (const tt of L.totens || []) {
+      if (!vis(tt.x - 30, 60)) continue;
+      const season = (L._seasons || {})[tt.group] || "primavera";
+      const bob = Math.sin(t * 2.4 + tt.x) * 2;
+      drawGlow(tt.x, tt.y - 30, 44, "rgba(200,240,190,.35)", 0.7 + Math.sin(t * 2.6 + tt.x) * 0.15);
+      ctx.fillStyle = "#6b4a2b"; roundRect(tt.x - 7, tt.y - 46, 14, 46, 4); ctx.fill(); // poste talhado
+      ctx.fillStyle = "#8a5a3b"; roundRect(tt.x - 13, tt.y - 8, 26, 8, 3); ctx.fill();
+      ctx.fillStyle = "#57b34c"; // coroa de folhas
+      for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.ellipse(tt.x + i * 9, tt.y - 50 + bob * 0.4, 7.4, 4.4, i * 0.4, 0, 7); ctx.fill(); }
+      drawSeasonIcon(season, tt.x, tt.y - 30 + bob * 0.5, 1.15); // estação atual bem legível
+      ctx.fillStyle = "#fff"; ctx.font = "bold 13px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("↻", tt.x, tt.y - 64 + bob); // tocar cicla a estação
+    }
+  }
+  function drawTree(t) {
+    const tr = G.tree;
+    if (!tr) return;
+    const box = treeBodyBox();
+    const cx = 480, core = TREE.CORE;
+    const aberto = tr.state === "aberto", morto = tr.state === "morto";
+    const seasonCol = SEASON_COLORS[tr.season] || "#a8e063";
+    // fendas de aviso das raízes (telegrafia no chão)
+    if (tr.atkState === "warn" && tr.atkKind === "roots") {
+      for (const r of tr.roots) {
+        ctx.strokeStyle = "#ff5a3d"; ctx.lineWidth = 3; ctx.lineCap = "round";
+        const wob = Math.sin(t * 30 + r.x) * 2;
+        ctx.beginPath();
+        ctx.moveTo(r.x - 16 + wob, 460); ctx.lineTo(r.x - 5, 452); ctx.lineTo(r.x + 4 + wob, 460); ctx.lineTo(r.x + 15, 453);
+        ctx.stroke();
+        ctx.fillStyle = "#ff5a3d"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+        ctx.fillText("▲", r.x, 438 + Math.sin(t * 6) * 2);
+      }
+    }
+    // aviso do pólen: copa a tremer do lado do jogador
+    if (tr.atkState === "warn" && tr.atkKind === "pollen") {
+      ctx.fillStyle = "#ffd54d"; ctx.font = "bold 16px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("!", cx + ((G.player && G.player.x + G.player.w / 2 < 480) ? -70 : 70), 300 + Math.sin(t * 8) * 3);
+    }
+    // botões laterais (floridos = acesos)
+    for (const b of tr.buds) {
+      const lit = b.litT > 0;
+      drawGlow(b.x, b.y, lit ? 62 : 34, lit ? "rgba(255,143,199,.55)" : "rgba(140,200,140,.3)", lit ? 0.95 : 0.6);
+      ctx.strokeStyle = "#2f7d3c"; ctx.lineWidth = 4; ctx.lineCap = "round"; // ramo até ao botão
+      ctx.beginPath(); ctx.moveTo(b.x < 480 ? b.x + 40 : b.x - 40, b.y + 26); ctx.quadraticCurveTo(b.x, b.y + 14, b.x, b.y + 4); ctx.stroke();
+      ctx.fillStyle = lit ? "#ff8fc7" : "#7a9a5a";
+      for (let i = 0; i < 5; i++) {
+        const a = -Math.PI / 2 + i * (Math.PI * 2 / 5) + (lit ? Math.sin(t * 2 + i) * 0.08 : 0);
+        ctx.beginPath(); ctx.ellipse(b.x + Math.cos(a) * 9, b.y + Math.sin(a) * 9, lit ? 8.4 : 6.4, 4.6, a, 0, 7); ctx.fill();
+      }
+      ctx.fillStyle = lit ? "#ffd54d" : "#5d7a45"; ctx.beginPath(); ctx.arc(b.x, b.y, 5.4, 0, 7); ctx.fill();
+      if (lit) { // anel de tempo restante
+        ctx.strokeStyle = "#ff8fc7"; ctx.lineWidth = 4; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.arc(b.x, b.y, 30, -Math.PI / 2, -Math.PI / 2 + (b.litT / TREE.BUD_TIME) * Math.PI * 2); ctx.stroke();
+      } else if (!morto && tr.state === "fechado") { // ensino: tocar aqui (▼ / Florescer a alternar)
+        const bob = Math.sin(t * 4 + b.x) * 3;
+        ctx.fillStyle = "#fff"; ctx.font = "bold 20px system-ui"; ctx.textAlign = "center";
+        if (Math.floor(t / 1.2) % 2 === 0) ctx.fillText("▼", b.x, b.y - 52 + bob);
+        else drawCardGlyph("florescer", b.x, b.y - 58 + bob, 1.1, "#ff8fc7");
+      }
+    }
+    // tronco e copa
+    const flash = tr.flashT > 0;
+    const shake = tr.atkState === "warn" ? Math.sin(t * 26) * 2 : Math.sin(t * 1.4) * 1.2;
+    ctx.strokeStyle = flash ? "#c9a86a" : "#5d4128"; ctx.lineWidth = 7; ctx.lineCap = "round"; // raízes do tronco
+    for (const sgn of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(cx + sgn * 18, 460); ctx.quadraticCurveTo(cx + sgn * 52, 448, cx + sgn * 84, 460); ctx.stroke();
+    }
+    const trunkGrd = ctx.createLinearGradient(cx - 50, 0, cx + 50, 0);
+    trunkGrd.addColorStop(0, flash ? "#e8d8b8" : "#6b4a2b"); trunkGrd.addColorStop(0.5, flash ? "#fff7e0" : "#8a5a3b"); trunkGrd.addColorStop(1, flash ? "#e8d8b8" : "#5d4128");
+    ctx.fillStyle = trunkGrd;
+    ctx.beginPath();
+    ctx.moveTo(cx - 46, 460); ctx.quadraticCurveTo(cx - 30 + shake, 340, box.x + 8, box.y + box.h);
+    ctx.lineTo(box.x + box.w - 8, box.y + box.h); ctx.quadraticCurveTo(cx + 30 + shake, 340, cx + 46, 460);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "rgba(60,38,18,.5)"; ctx.lineWidth = 2.4; // anéis do tronco
+    for (const yy of [380, 408, 436]) { ctx.beginPath(); ctx.moveTo(cx - 30, yy); ctx.quadraticCurveTo(cx, yy + 8, cx + 30, yy); ctx.stroke(); }
+    // copa com a cor da estação
+    drawGlow(cx, box.y + 30, aberto ? 150 : 96, aberto ? "rgba(255,180,220,.5)" : "rgba(160,220,160,.3)", aberto ? 0.95 : 0.6);
+    const canopy = tr.season === "outono" ? "#e08a3d" : tr.season === "inverno" ? "#b8d8c8" : tr.season === "verao" ? "#57a03c" : "#66b84f";
+    ctx.fillStyle = flash ? "#ffffff" : canopy;
+    for (const [ox, oy, r] of [[-58, 26, 44], [58, 26, 44], [-30, 2, 48], [30, 2, 48], [0, -18, 52], [0, 30, 56]]) {
+      ctx.beginPath(); ctx.arc(cx + ox + shake, box.y + oy, r, 0, 7); ctx.fill();
+    }
+    ctx.fillStyle = seasonCol; // frutos/flores da estação
+    for (let i = 0; i < 9; i++) {
+      const fx = cx - 66 + rnd(i * 13 + tr.cycle) * 132, fy = box.y - 8 + rnd(i * 7 + tr.cycle) * 56;
+      ctx.beginPath(); ctx.arc(fx + shake, fy, 3.6, 0, 7); ctx.fill();
+    }
+    // coração florido (pisável quando aberto)
+    if (aberto) {
+      const pulse = 1 + Math.sin(t * 9) * 0.08;
+      ctx.save(); ctx.translate(core.x + core.w / 2, core.y + core.h / 2); ctx.scale(pulse, pulse);
+      ctx.fillStyle = "#ff8fc7";
+      for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; ctx.beginPath(); ctx.ellipse(Math.cos(a) * 15, Math.sin(a) * 13, 12, 7, a, 0, 7); ctx.fill(); }
+      ctx.fillStyle = "#ffd54d"; ctx.beginPath(); ctx.arc(0, 0, 10, 0, 7); ctx.fill();
+      ctx.fillStyle = "#fff"; ctx.font = "bold 15px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("▼", 0, -30 + Math.sin(t * 6) * 2);
+      ctx.restore();
+      ctx.strokeStyle = "rgba(255,143,199,.9)"; ctx.lineWidth = 4; ctx.lineCap = "round"; // anel da janela
+      ctx.beginPath(); ctx.arc(core.x + core.w / 2, core.y + core.h / 2, 34, -Math.PI / 2, -Math.PI / 2 + (tr.t / TREE.OPEN_TIME) * Math.PI * 2); ctx.stroke();
+    } else if (!morto) { // botão fechado no centro da copa
+      ctx.fillStyle = "#7a9a5a"; ctx.beginPath(); ctx.ellipse(cx + shake, core.y + 22, 13, 16, 0, 0, 7); ctx.fill();
+      ctx.strokeStyle = "#2f7d3c"; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.moveTo(cx + shake, core.y + 8); ctx.quadraticCurveTo(cx + 6 + shake, core.y + 22, cx + shake, core.y + 36); ctx.stroke();
+    }
+    // raízes erguidas
+    for (const r of tr.roots) {
+      if (r.warn) continue;
+      const up = Math.min(1, (TREE.ROOT_ON - r.t) * 6 + 0.4);
+      ctx.fillStyle = "#5d4128";
+      ctx.beginPath();
+      ctx.moveTo(r.x - 15, 460); ctx.lineTo(r.x - 5, 460 - TREE.ROOT_H * up); ctx.lineTo(r.x + 2, 460 - TREE.ROOT_H * up * 0.7); ctx.lineTo(r.x + 8, 460 - TREE.ROOT_H * up); ctx.lineTo(r.x + 15, 460);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "#57b34c"; ctx.beginPath(); ctx.ellipse(r.x - 5, 460 - TREE.ROOT_H * up, 5, 3, -0.4, 0, 7); ctx.fill();
+    }
+    // ondas de pólen
+    for (const pf of tr.puffs) {
+      drawGlow(pf.x, pf.y + TREE.PUFF_H / 2, 30, "rgba(255,213,77,.45)", 0.85);
+      ctx.fillStyle = "#ffd54d";
+      for (let i = 0; i < 5; i++) { ctx.beginPath(); ctx.arc(pf.x + (i - 2) * 7, pf.y + 8 + Math.sin(t * 7 + i * 2) * 4, 6.4, 0, 7); ctx.fill(); }
+      ctx.fillStyle = "#ffb03d"; ctx.beginPath(); ctx.arc(pf.x, pf.y + TREE.PUFF_H - 4, 5, 0, 7); ctx.fill();
+    }
+    if (morto) { // folhas a cair no adeus
+      ctx.fillStyle = "#ff8fc7";
+      for (let i = 0; i < 10; i++) { ctx.beginPath(); ctx.ellipse(cx - 70 + rnd(i * 17) * 140, box.y + 30 + mod(t * 40 + i * 23, 180), 5, 3, t + i, 0, 7); ctx.fill(); }
+    }
+  }
+  function drawTreeBar() {
+    const tr = G.tree;
+    if (!tr || G.screen !== "game") return;
+    const w = 430, x = (VW - w) / 2, y = 12;
+    ctx.fillStyle = "rgba(18,38,24,.55)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(T("treeName"), VW / 2, y + 13);
+    drawSeasonIcon(tr.season, x + w + 26, y + 14, 1);
+    ctx.fillStyle = "rgba(255,255,255,.2)"; roundRect(x, y + 19, w, 13, 6); ctx.fill();
+    const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+    grad.addColorStop(0, "#a8e063"); grad.addColorStop(1, "#ff8fc7");
+    ctx.fillStyle = grad;
+    if (tr.barW > 0.01) { roundRect(x, y + 19, Math.max(12, w * tr.barW), 13, 6); ctx.fill(); }
+    ctx.strokeStyle = "rgba(18,38,24,.6)"; ctx.lineWidth = 1.6;
+    for (let i = 1; i < 5; i++) { ctx.beginPath(); ctx.moveTo(x + (w / 5) * i, y + 19); ctx.lineTo(x + (w / 5) * i, y + 32); ctx.stroke(); }
+    const msg = tr.msgT > 0 ? T(tr.msgKey) : (!tr.stompedOnce && !tr.dead ? T("treeHint") : "");
+    if (msg) {
+      ctx.font = "bold 15px system-ui";
+      const mw = ctx.measureText(msg).width + 28;
+      ctx.fillStyle = "rgba(255,243,214,.94)"; roundRect((VW - mw) / 2, y + 48, mw, 30, 9); ctx.fill();
+      ctx.strokeStyle = "#c9a35f"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = "#5a3d08"; ctx.fillText(msg, VW / 2, y + 69);
+    }
+  }
   function drawGuardian(t) {
     const gd = G.guardian;
     if (!gd) return;
@@ -5886,7 +6917,8 @@ if (typeof document !== "undefined") {
   }
   function drawGuardianBar() {
     const gd = G.guardian;
-    if (!gd || G.screen !== "game") return;
+    if (!gd) { drawTreeBar(); return; }
+    if (G.screen !== "game") return;
     const w = 430, x = (VW - w) / 2, y = 12;
     ctx.fillStyle = "rgba(16,8,38,.55)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
     ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
@@ -6480,7 +7512,70 @@ if (typeof document !== "undefined") {
     starGlyph(lp.cx, lp.cy - lp.r - 12 + Math.sin(t * 3) * 2, 7, Math.sin(t * 2) * 0.2); ctx.fill();
   }
 
+  function drawSeasonIcon(season, x, y, s) { // ícone legível de cada estação
+    ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+    if (season === "primavera") { // flor
+      ctx.fillStyle = "#ff8fc7";
+      for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * (Math.PI * 2 / 5); ctx.beginPath(); ctx.ellipse(Math.cos(a) * 5, Math.sin(a) * 5, 4.4, 2.8, a, 0, 7); ctx.fill(); }
+      ctx.fillStyle = "#ffd54d"; ctx.beginPath(); ctx.arc(0, 0, 2.8, 0, 7); ctx.fill();
+    } else if (season === "verao") { // sol
+      ctx.fillStyle = "#ffd54d"; ctx.beginPath(); ctx.arc(0, 0, 4.6, 0, 7); ctx.fill();
+      ctx.strokeStyle = "#ffb03d"; ctx.lineWidth = 2; ctx.lineCap = "round";
+      for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; ctx.beginPath(); ctx.moveTo(Math.cos(a) * 6.4, Math.sin(a) * 6.4); ctx.lineTo(Math.cos(a) * 9.4, Math.sin(a) * 9.4); ctx.stroke(); }
+    } else if (season === "outono") { // folha
+      ctx.fillStyle = "#ff9a3d";
+      ctx.beginPath(); ctx.ellipse(0, 0, 8, 4.6, -0.6, 0, 7); ctx.fill();
+      ctx.strokeStyle = "#b85a1e"; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.moveTo(-7, 3); ctx.lineTo(7, -3); ctx.stroke();
+    } else { // inverno: floco de neve
+      ctx.strokeStyle = "#aee9ff"; ctx.lineWidth = 2; ctx.lineCap = "round";
+      for (let i = 0; i < 3; i++) { const a = i * Math.PI / 3; ctx.beginPath(); ctx.moveTo(Math.cos(a) * -8, Math.sin(a) * -8); ctx.lineTo(Math.cos(a) * 8, Math.sin(a) * 8); ctx.stroke(); }
+    }
+    ctx.restore();
+  }
   function drawPlat(s, th, t, tema) {
+    if (s.type === "vinhaG") { // vinha que cresce: caule, folhas e setas de aviso
+      const st = s.state || "dormant";
+      const shake = (st === "warn" || st === "retractWarn") ? Math.sin(t * 26 + s.x) * 1.8 : 0;
+      const x = s.x + shake;
+      // caule até à base (raiz no chão de recuperação ou na âncora)
+      ctx.strokeStyle = "#2f7d3c"; ctx.lineWidth = 5; ctx.lineCap = "round";
+      if (s.mode === "out") {
+        ctx.beginPath(); ctx.moveTo(x + 4, s.y + s.h); ctx.lineTo(x + 4, s.y + 64); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x + s.w - 6, s.y + s.h / 2); ctx.quadraticCurveTo(x + s.w + 6, s.y + 4, x + s.w + 2, s.y - 8); ctx.stroke(); // ponta a crescer
+      } else {
+        const base = (s.baseY != null ? s.baseY : s.y) + 46;
+        ctx.beginPath(); ctx.moveTo(x + s.w / 2, s.y + s.h); ctx.quadraticCurveTo(x + s.w / 2 + Math.sin(t * 2 + s.x) * 4, (s.y + base) / 2, x + s.w / 2, base); ctx.stroke();
+      }
+      ctx.fillStyle = "rgba(20,40,20,.25)"; roundRect(x + 3, s.y + 9, s.w, s.h, 8); ctx.fill();
+      const grd = ctx.createLinearGradient(x, s.y, x, s.y + s.h);
+      grd.addColorStop(0, "#57b34c"); grd.addColorStop(1, "#2f7d3c");
+      ctx.fillStyle = grd; roundRect(x, s.y, s.w, s.h, 8); ctx.fill();
+      for (let lx = x + 9; lx < x + s.w - 4; lx += 16) { // folhas no topo
+        ctx.fillStyle = (Math.floor(lx / 16) % 2) ? "#7ed957" : "#4da35a";
+        ctx.beginPath(); ctx.ellipse(lx, s.y + 3 + Math.sin(t * 3 + lx * 0.2) * 1.2, 7.6, 4.4, 0.2, 0, 7); ctx.fill();
+      }
+      // setas de telegrafia: ▲ vai crescer · ▼ vai recolher
+      ctx.fillStyle = "#ffffff"; ctx.font = "bold 13px system-ui"; ctx.textAlign = "center";
+      if (st === "warn" || st === "grow") ctx.fillText(s.mode === "out" ? "»" : "▲", x + s.w / 2, s.y + s.h / 2 + 5);
+      else if (st === "retractWarn" || st === "retract") ctx.fillText(s.mode === "out" ? "«" : "▼", x + s.w / 2, s.y + s.h / 2 + 5);
+      else if (st === "hold") { ctx.fillStyle = "#ffd54d"; ctx.fillText("✿", x + s.w / 2, s.y + s.h / 2 + 5); }
+      if (s.boostT > 0) { ctx.fillStyle = "#ff8fc7"; ctx.beginPath(); ctx.arc(x + s.w / 2, s.y - 8, 4.6, 0, 7); ctx.fill(); }
+      return;
+    }
+    if (s.type === "estacao") { // plataforma de estação ativa (inativa = fantasma)
+      const col = SEASON_COLORS[s.season] || "#a8e063";
+      drawGlow(s.x + s.w / 2, s.y + 8, s.w * 0.5, "rgba(200,240,190,.3)", 0.7 + Math.sin(t * 2.4 + s.x) * 0.12);
+      const grd = ctx.createLinearGradient(s.x, s.y, s.x, s.y + s.h);
+      if (s.season === "inverno") { grd.addColorStop(0, "#e6f7ff"); grd.addColorStop(1, "#7fc4e8"); }
+      else if (s.season === "outono") { grd.addColorStop(0, "#ffb03d"); grd.addColorStop(1, "#b85a1e"); }
+      else if (s.season === "verao") { grd.addColorStop(0, "#ffe066"); grd.addColorStop(1, "#57a03c"); }
+      else { grd.addColorStop(0, "#ffb3d9"); grd.addColorStop(1, "#57b34c"); }
+      ctx.fillStyle = grd; roundRect(s.x, s.y, s.w, s.h, 8); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.55)"; roundRect(s.x + 4, s.y + 2, s.w - 8, 4, 2); ctx.fill();
+      drawSeasonIcon(s.season, s.x + s.w / 2, s.y + s.h / 2 + 1, 0.85);
+      return;
+    }
     if (s.type === "cristal") { // plataforma de cristal ativa (a inativa é contorno fantasma)
       const on = G.level && G.level._groups && G.level._groups[s.group];
       drawGlow(s.x + s.w / 2, s.y + 8, s.w * 0.55, on ? "rgba(139,233,255,.35)" : "rgba(179,157,219,.3)", 0.75 + Math.sin(t * 2.4 + s.x) * 0.15);
@@ -6928,6 +8023,7 @@ if (typeof document !== "undefined") {
     chuva: '<svg viewBox="0 0 24 24"><path d="M7 15a4.5 4.5 0 1 1 .8-8.9A5.5 5.5 0 0 1 18.5 8 3.8 3.8 0 0 1 17.5 15z" fill="currentColor"/><path d="M8 18l-1 2.4M12.5 18l-1 2.4M17 18l-1 2.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
     vendaval: '<svg viewBox="0 0 24 24"><path d="M3 8h12a2.8 2.8 0 1 0-2.8-2.8M3 12.5h16a2.6 2.6 0 1 1-2.6 2.6M3 17h8" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>',
     lume: '<svg viewBox="0 0 24 24"><path d="M12 2l6 9-6 11L6 11z" fill="currentColor"/><path d="M3 5l2.4 2.4M21 5l-2.4 2.4M2 12h3.4M18.6 12H22" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+    florescer: '<svg viewBox="0 0 24 24"><path d="M12 11c1.8-3.6 1.8-6.4 0-9-1.8 2.6-1.8 5.4 0 9zm0 0c3.9-1 6.3-2.8 7.4-5.6-3.1-.4-5.7 1.3-7.4 5.6zm0 0c2.6 3.1 5 4.5 8 4.4-.9-3-3.4-4.7-8-4.4zm0 0c-2.6 3.1-5 4.5-8 4.4.9-3 3.4-4.7 8-4.4zm0 0C8.1 10 5.7 8.2 4.6 5.4c3.1-.4 5.7 1.3 7.4 5.6z" fill="currentColor"/><path d="M12 15v7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
   };
 
   function renderHand() {
@@ -7008,7 +8104,7 @@ if (typeof document !== "undefined") {
       if (ph.bonus.length) order.splice(2, 0, ...ph.bonus); // bónus após o 2.º nível da fase
       for (const i of order) {
         const L = LEVELS[i];
-        if (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5) {
+        if (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6) {
           const hb = document.createElement("div");
           hb.className = "mundo-titulo mundo-chefe";
           hb.textContent = T("finalBoss");
@@ -7018,12 +8114,12 @@ if (typeof document !== "undefined") {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.dataset.level = i;
-        btn.className = "fase-btn" + (locked ? " trancada" : "") + ((L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5) ? " chefe" : "") + (L.bonus ? " bonus" : "");
+        btn.className = "fase-btn" + (locked ? " trancada" : "") + ((L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6) ? " chefe" : "") + (L.bonus ? " bonus" : "");
         btn.disabled = locked;
         const st = save.stars[i] || 0;
         btn.classList.add("tema-" + L.tema);
         const titulo = L.bonus ? T("bonusTitle", { name: levelName(LANG, i) }) : T("levelTitle", { n: localNumber(i), name: levelName(LANG, i) });
-        const selo = (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5) ? `<span class="fase-selo">${T("bossSeal")}</span>` : L.bonus ? `<span class="fase-selo selo-bonus">${T("bonusSeal")}</span>` : "";
+        const selo = (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6) ? `<span class="fase-selo">${T("bossSeal")}</span>` : L.bonus ? `<span class="fase-selo selo-bonus">${T("bonusSeal")}</span>` : "";
         const direita = locked ? (L.bonus ? T("lockedBonus") : T("lockedPrev")) : "★".repeat(st) + "☆".repeat(3 - st);
         btn.innerHTML = `<span class="fase-info"><span class="fase-mini" aria-hidden="true"></span><strong>${titulo}</strong>${selo}</span><span class="fase-estrelas">${direita}</span>`;
         btn.addEventListener("click", () => startLevel(i));
@@ -7121,7 +8217,7 @@ if (typeof document !== "undefined") {
   // se o servidor tiver uma versão mais nova, recarrega uma única vez
   // (guarda em sessionStorage contra ciclos), para nunca ficar preso numa
   // build antiga em cache no telemóvel
-  const BUILD_VERSION = "18";
+  const BUILD_VERSION = "19";
   function checkVersion() {
     try {
       if (typeof fetch !== "function") return;
