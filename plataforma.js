@@ -404,6 +404,125 @@ function featherVelocity(x0, y0, x1, y1) {
   return { vx: (x1 - x0) / T, vy: (y1 - y0 - 0.5 * EAG.FEATHER_GRAV * T * T) / T, T };
 }
 
+// ---------------- Fase 5: cristais, luz e Guardião (puro) ----------------
+// Zonas de escuridão com círculo de luz à volta da Faísca (cristais de luz e
+// anéis servem de guias; há sempre chão de segurança), interruptores de
+// cristal que alternam plataformas em pares e portas, feixes de luz
+// telegrafados desviados por espelhos para cristais-alvo e o eco de cristal
+// que se parte em fragmentos ao ser pisado. A carta Lume alarga a luz e
+// acende cristais próximos.
+const LIGHT = {
+  DARK_RADIUS: 150,     // raio de visão nas zonas escuras (px)
+  GLOW_TIME: 6,         // duração da carta Lume (s)
+  GLOW_RADIUS: 430,     // raio de visão com Lume ativo
+  GLOW_RANGE: 230,      // distância a que o Lume acende cristais
+  CRYSTAL_RADIUS: 190,  // luz local dos cristais de luz fixos
+  GUIDE_GAP: 320,       // distância máxima entre guias luminosos no escuro
+  BEAM_OFF: 1.6,        // janela apagada do feixe (atravessável)
+  BEAM_WARN: 0.9,       // aviso antes de o feixe acender (>= 0,7s)
+  BEAM_ON: 1.8,         // feixe aceso (magoa como cortina de chamas)
+  BEAM_W: 18,           // espessura do feixe
+  BEAM_MIN_OFF: 1.2,    // janela apagada mínima aceitável
+  MIN_REACTION: 0.7,
+  SWITCH_CD: 0.8,       // arrefecimento do interruptor (não alterna em rajada)
+  ECHO_SPEED: 68,       // patrulha do eco de cristal (px/s, bem abaixo da corrida)
+  ECHO_FRAG_TIME: 3,    // vida dos fragmentos do eco (s)
+  ECHO_FRAG_SPEED: 38,  // deriva lenta dos fragmentos
+  ECHO_SPAWN_TELEGRAPH: 0.8, // materialização do eco sem dano (s)
+};
+function lightRadius(lumeT) { return lumeT > 0 ? LIGHT.GLOW_RADIUS : LIGHT.DARK_RADIUS; }
+function beamPeriod() { return LIGHT.BEAM_OFF + LIGHT.BEAM_WARN + LIGHT.BEAM_ON; }
+function beamPhaseU(b, t) {
+  const per = beamPeriod();
+  return (((t + (b.phase || 0) * per) % per) + per) % per;
+}
+function beamStateAt(b, t) { // "off" | "warn" | "on"
+  const u = beamPhaseU(b, t);
+  return u < LIGHT.BEAM_OFF ? "off" : u < LIGHT.BEAM_OFF + LIGHT.BEAM_WARN ? "warn" : "on";
+}
+function beamOffLeft(b, t) { // segundos restantes da janela apagada
+  const u = beamPhaseU(b, t);
+  return u < LIGHT.BEAM_OFF ? LIGHT.BEAM_OFF - u : 0;
+}
+const BEAM_DIRS = { right: [1, 0], left: [-1, 0], down: [0, 1], up: [0, -1] };
+function beamReflect(dir, ori) { // espelho "/" ou "\\" desvia o feixe 90°
+  const key = dir[0] + "," + dir[1];
+  if (ori === "/") return { "1,0": [0, -1], "0,-1": [1, 0], "-1,0": [0, 1], "0,1": [-1, 0] }[key] || dir;
+  return { "1,0": [0, 1], "0,1": [1, 0], "-1,0": [0, -1], "0,-1": [-1, 0] }[key] || dir;
+}
+// Segmentos do feixe: do emissor até ao fim, desviado pelos espelhos.
+function beamSegments(level, b) {
+  const segs = [];
+  let dir = BEAM_DIRS[b.dir] || [1, 0];
+  let x = b.x, y = b.y, remaining = b.len || 300;
+  const used = new Set();
+  for (let bounce = 0; bounce < 4 && remaining > 0; bounce++) {
+    let best = null, bestDist = remaining;
+    for (const m of level.espelhos || []) {
+      if (used.has(m)) continue;
+      const dx = m.x - x, dy = m.y - y;
+      const along = dx * dir[0] + dy * dir[1];
+      const perp = Math.abs(dx * dir[1] - dy * dir[0]);
+      if (along > 24 && along < bestDist && perp <= 12) { best = m; bestDist = along; }
+    }
+    const ex = best ? best.x : x + dir[0] * remaining;
+    const ey = best ? best.y : y + dir[1] * remaining;
+    segs.push({ x1: x, y1: y, x2: ex, y2: ey });
+    if (!best) break;
+    used.add(best);
+    remaining -= bestDist;
+    x = best.x; y = best.y;
+    dir = beamReflect(dir, best.ori);
+  }
+  return segs;
+}
+function beamSegRect(s) { // retângulo do segmento com a espessura do feixe
+  const half = LIGHT.BEAM_W / 2;
+  return {
+    x: Math.min(s.x1, s.x2) - (s.x1 === s.x2 ? half : 0),
+    y: Math.min(s.y1, s.y2) - (s.y1 === s.y2 ? half : 0),
+    w: Math.abs(s.x2 - s.x1) + (s.x1 === s.x2 ? LIGHT.BEAM_W : 0),
+    h: Math.abs(s.y2 - s.y1) + (s.y1 === s.y2 ? LIGHT.BEAM_W : 0),
+  };
+}
+function beamHitsTarget(level, b, target) { // algum segmento passa pelo cristal-alvo?
+  for (const s of beamSegments(level, b)) {
+    const dx = s.x2 - s.x1, dy = s.y2 - s.y1;
+    const len2 = dx * dx + dy * dy || 1;
+    const u = Math.max(0, Math.min(1, ((target.x - s.x1) * dx + (target.y - s.y1) * dy) / len2));
+    const px = s.x1 + dx * u, py = s.y1 + dy * u;
+    if (Math.hypot(target.x - px, target.y - py) <= 26) return true;
+  }
+  return false;
+}
+// Guardião de Cristal: casca fechada; acender os 2 cristais laterais (6s
+// cada) abre o núcleo durante 3,6s para a pisada. Feixes telegrafados e
+// ecos invocados com materialização segura; uma só aceleração (à 2ª pisada).
+const GUARD = {
+  HP: 5, W: 100, H: 112,
+  BODY_Y: 188,                  // topo do corpo (poleiro central a 300)
+  CORE: { x: 451, y: 222, w: 58, h: 48 }, // núcleo pisável quando aberto
+  CRYSTALS: [{ x: 180, y: 286 }, { x: 780, y: 286 }], // cristais laterais
+  CRYSTAL_TIME: 6,              // tempo aceso de cada cristal (s)
+  OPEN_TIME: 3.6,               // janela do núcleo aberto (>= 3,4s)
+  BEAM_WARN: 1.0,               // telegrafia dos feixes (>= 0,9s)
+  BEAM_ON: 1.5,
+  BEAM_OFF: [1.8, 1.25],        // pausa entre feixes por fase (uma aceleração)
+  SUMMON_EVERY: [5.2, 4.4],     // invocação de ecos por fase
+  MAX_ECHOES: [1, 2],           // teto de ecos ativos por fase
+  BOUNCE: 620, INVULN_AFTER: 1.0,
+  MIN_REACTION: 1.0,
+  STOMP_MARGIN: 10,             // margem lateral extra da pisada no núcleo
+  CYCLE_PACK_Y: 262,            // pacote de Lume garantido junto ao núcleo
+  CYCLE_PACK_X: [360, 600],
+};
+function guardPhase(hp) { return hp <= 3 ? 1 : 0; } // acelera só à 2ª pisada
+function guardBeamSegments(kind) { // feixes da arena: horizontais baixos ou verticais laterais
+  return kind === "v"
+    ? [{ x1: 300, y1: 120, x2: 300, y2: 460 }, { x1: 660, y1: 120, x2: 660, y2: 460 }]
+    : [{ x1: 120, y1: 430, x2: 430, y2: 430 }, { x1: 530, y1: 430, x2: 840, y2: 430 }];
+}
+
 // ---------------- Jornada ao Pleroma: fases, chaves e save (puro) ----------------
 // 12 fases (4 níveis + chefe = 1 Chave) + Fase Celestial (Selo da 13ª Fita).
 // A Fase 1 é o jogo original (9 níveis + bónus); as seguintes têm 5 níveis.
@@ -412,7 +531,7 @@ const PHASES = [
   { key: 2,  nome: "Águas Primordiais",  levels: [10, 11, 12, 13, 14], bonus: [], cor: "#2e9fd8" },
   { key: 3,  nome: "Chamas do Éter",     levels: [15, 16, 17, 18, 19], bonus: [], cor: "#ff8a3d" },
   { key: 4,  nome: "Ventos do Alto",     levels: [20, 21, 22, 23, 24], bonus: [], cor: "#7ec8f7" },
-  { key: 5,  nome: "Cristais do Silêncio", levels: [], bonus: [], cor: "#b39ddb" },
+  { key: 5,  nome: "Cristais do Silêncio", levels: [25, 26, 27, 28, 29], bonus: [], cor: "#b39ddb" },
   { key: 6,  nome: "Raízes do Mundo",    levels: [], bonus: [], cor: "#57b34c" },
   { key: 7,  nome: "Marés da Lua",       levels: [], bonus: [], cor: "#5a7fd4" },
   { key: 8,  nome: "Forja das Estrelas", levels: [], bonus: [], cor: "#f5b301" },
@@ -515,11 +634,12 @@ const CARDS = {
   correnteza: { nome: "Correnteza",   desc: "Impulso de água: atravessa correntes", cor: "#2e9fd8" },
   chuva:    { nome: "Chuva",          desc: "Apaga chamas e cria crosta na lava",  cor: "#5aa8e8" },
   vendaval: { nome: "Vendaval",       desc: "Dash de ar e planar: segure o pulo",  cor: "#7ec8f7" },
+  lume:     { nome: "Lume",           desc: "Luz intensa: vê no escuro e acende cristais", cor: "#b39ddb" },
 };
 // Baralho base (8 cartas originais) + cartas desbloqueadas por chaves.
 const DECK = ["mola", "giro", "anel", "brasa", "gota", "broto", "evolucao", "bandeira"];
-const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval"]);
-const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3 }; // nº de chaves necessário
+const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume"]);
+const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4 }; // nº de chaves necessário
 function availableDeck(keysCount) {
   return ALL_CARDS.filter((id) => (CARD_UNLOCK[id] || 0) <= (keysCount || 0));
 }
@@ -575,12 +695,17 @@ const I18N = {
       eagleName: "🦅 STORM EAGLE", eagleHint: "Break her wind shield with a Gale or Speed Spin dash, then stomp her!",
       eagleDown: "The Eagle falls!", eagleFour: "Yes! 4 stomps to go!", eagleThree: "3 stomps to go!", eagleTwo: "2 stomps to go!", eagleOne: "Almost! 1 stomp to go!",
       eagleShield: "Her shield broke — stomp now!", eagleShieldUp: "Wind shield up — dash through it with Gale or Speed Spin!",
+      guardianName: "🔮 CRYSTAL GUARDIAN", guardianHint: "Light both side crystals, then stomp the open core!",
+      guardianDown: "The Guardian shatters!", guardianFour: "Yes! 4 stomps to go!", guardianThree: "3 stomps to go!", guardianTwo: "2 stomps to go!", guardianOne: "Almost! 1 stomp to go!",
+      guardianOpen: "The core is open — stomp it now!", guardianClosed: "The core closed — light both crystals again!",
+      guardianCrystal: "Crystal lit! Light the other one!",
       detailNextPhase: " · Next: Phase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
+      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
       help10: "<strong>10.</strong> In <strong>Phase 4</strong>: <strong>wind gusts</strong> warn you before they blow — wait on a safe ledge or run against them. <strong>Updrafts</strong> lift you: jump inside one and float up. <strong>Cloud platforms</strong> hold you (temporary ones fade — keep moving, there is always ground below). The <strong>Gale</strong> card is an air dash: use it mid-jump, then <strong>hold jump to glide</strong> across long gaps. The <strong>Storm Eagle</strong> perches behind a wind shield: a <strong>Gale</strong> or <strong>Speed Spin</strong> pack appears by the perch every cycle — dash through the shield and stomp her 5 times!",
       help9: "<strong>9.</strong> In <strong>Phase 3</strong>: cross lava lakes on <strong>crusts</strong> (temporary ones <strong>sink</strong> — keep moving!), ride <strong>heat platforms</strong> up on thermal jets and cross <strong>flame curtains</strong> while they are out — or douse them with <strong>Rain</strong>, which also crusts the lava under you. The <strong>Lesser Phoenix</strong> perches behind a flame shield: a <strong>Droplet</strong> or <strong>Rain</strong> pack appears by the perch every cycle — douse the shield and stomp her 5 times!",
+      help11: "<strong>11.</strong> In <strong>Phase 5</strong>: in the <strong>dark zones</strong> you only see a circle of light around you — follow the glowing <strong>rings and light crystals</strong> (there is always safe ground below). Touch <strong>crystal switches</strong> to swap crystal platforms in pairs and open crystal doors. Cross <strong>light beams</strong> while they are off; <strong>mirrors</strong> bend beams onto target crystals that open the way. Stomp <strong>crystal echoes</strong> and they split into slow fragments. The <strong>Glow</strong> card lights up the dark and switches on nearby crystals. The <strong>Crystal Guardian</strong> opens its core only while both side crystals are lit — a <strong>Glow</strong> pack appears by the core every cycle: light both crystals and stomp the core 5 times!",
     },
-    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena"],
+    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena"],
     phases: ["The Awakening", "Primordial Waters", "Flames of the Ether", "Winds of the Heights", "Crystals of Silence", "Roots of the World", "Moon Tides", "Forge of Stars", "Mirrors of the Veil", "Sands of Time", "Choir of Angels", "Threshold of the One", "Celestial Phase"],
     keyNames: ["Earth", "Water", "Fire", "Air", "Light", "Life", "Moon", "Star", "Veil", "Time", "Sound", "One"],
     cards: {
@@ -595,6 +720,7 @@ const I18N = {
       correnteza: { name: "Surge", desc: "Water boost: crosses currents" },
       chuva: { name: "Rain", desc: "Douses flames and crusts lava" },
       vendaval: { name: "Gale", desc: "Air dash + glide: hold jump to float" },
+      lume: { name: "Glow", desc: "Intense light: see in the dark, light crystals" },
     },
     signs: {
       "Seta direita ou D anda": "Right arrow or D to move",
@@ -657,7 +783,18 @@ const I18N = {
       "Vendaval: plane sobre o vão!": "Gale: glide over the gap!",
       "Vento ajuda nas nuvens": "The wind helps on the clouds",
       "Pise na Águia 5 vezes!": "Stomp the Eagle 5 times!",
-      "Quebra o escudo com Vendaval ou Giro — depois pisa!": "Break the shield with Gale or Spin — then stomp!"
+      "Quebra o escudo com Vendaval ou Giro — depois pisa!": "Break the shield with Gale or Spin — then stomp!",
+      "Toque no cristal para trocar as plataformas!": "Touch the crystal to swap the platforms!",
+      "Escuro: siga os anéis e cristais de luz": "Darkness: follow the rings and light crystals",
+      "Lume ilumina o caminho": "Glow lights the way",
+      "Feixe aceso magoa: atravesse apagado!": "A lit beam hurts: cross while it's off!",
+      "Espelho desvia o feixe para o cristal-alvo": "Mirrors bend the beam onto the target crystal",
+      "Eco de cristal: pise e ele se parte!": "Crystal echo: stomp it and it splits!",
+      "Lume acende cristais próximos": "Glow switches on nearby crystals",
+      "Siga os anéis: há chão seguro no escuro": "Follow the rings: safe ground in the dark",
+      "Interruptores em cadeia: um abre o próximo": "Chained switches: one opens the next",
+      "Pise no núcleo do Guardião 5 vezes!": "Stomp the Guardian's core 5 times!",
+      "Acende os 2 cristais e pise no núcleo aberto!": "Light both crystals and stomp the open core!"
 },
   },
   pt: {
@@ -708,12 +845,17 @@ const I18N = {
       eagleName: "🦅 ÁGUIA DA TEMPESTADE", eagleHint: "Quebre o escudo de vento com o dash do Vendaval ou do Giro e pise nela!",
       eagleDown: "A Águia caiu!", eagleFour: "Isso! Faltam 4 pisadas!", eagleThree: "Faltam 3 pisadas!", eagleTwo: "Faltam 2 pisadas!", eagleOne: "Quase! Falta 1 pisada!",
       eagleShield: "O escudo quebrou — pise agora!", eagleShieldUp: "Escudo de vento: atravesse com o dash do Vendaval ou do Giro!",
+      guardianName: "🔮 GUARDIÃO DE CRISTAL", guardianHint: "Acenda os 2 cristais laterais e pise no núcleo aberto!",
+      guardianDown: "O Guardião estilhaçou!", guardianFour: "Isso! Faltam 4 pisadas!", guardianThree: "Faltam 3 pisadas!", guardianTwo: "Faltam 2 pisadas!", guardianOne: "Quase! Falta 1 pisada!",
+      guardianOpen: "O núcleo abriu — pise agora!", guardianClosed: "O núcleo fechou — acenda os 2 cristais outra vez!",
+      guardianCrystal: "Cristal aceso! Acenda o outro!",
       detailNextPhase: " · A seguir: Fase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong> e a Chave 3 desbloqueia o <strong>Vendaval</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
+      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong> e a Chave 4 desbloqueia o <strong>Lume</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
       help10: "<strong>10.</strong> Na <strong>Fase 4</strong>: as <strong>rajadas de vento</strong> avisam antes de soprar — espere numa borda segura ou corra contra elas. As <strong>térmicas</strong> sobem você: pule dentro de uma e flutue para cima. As <strong>plataformas de nuvem</strong> seguram você (as temporárias somem — não pare muito, há sempre chão por baixo). A carta <strong>Vendaval</strong> é um dash de ar: use no meio do pulo e <strong>segure o pulo para planar</strong> sobre vãos longos. A <strong>Águia da Tempestade</strong> pousa atrás de um escudo de vento: a cada ciclo aparece um pacote de <strong>Vendaval</strong> ou <strong>Giro Rápido</strong> junto ao poleiro — atravesse o escudo com o dash e pise nela 5 vezes!",
       help9: "<strong>9.</strong> Na <strong>Fase 3</strong>: atravesse os lagos de lava pelas <strong>crostas</strong> (as temporárias <strong>afundam</strong> — não pare!), suba nas <strong>plataformas de calor</strong> com o jato térmico e atravesse as <strong>cortinas de chamas</strong> enquanto estiverem apagadas — ou apague-as com a <strong>Chuva</strong>, que também cria crosta na lava sob você. A <strong>Fénix Menor</strong> pousa atrás de um escudo de chamas: a cada ciclo aparece um pacote de <strong>Gota</strong> ou <strong>Chuva</strong> junto ao poleiro — apague o escudo e pise nela 5 vezes!",
+      help11: "<strong>11.</strong> Na <strong>Fase 5</strong>: nas <strong>zonas escuras</strong> você só vê um círculo de luz à sua volta — siga os <strong>anéis e cristais de luz</strong> brilhantes (há sempre chão seguro por baixo). Toque nos <strong>interruptores de cristal</strong> para trocar as plataformas de cristal em pares e abrir portas de cristal. Atravesse os <strong>feixes de luz</strong> enquanto estiverem apagados; os <strong>espelhos</strong> desviam os feixes para cristais-alvo que abrem caminho. Pise nos <strong>ecos de cristal</strong> e eles se partem em fragmentos lentos. A carta <strong>Lume</strong> ilumina o escuro e acende os cristais próximos. O <strong>Guardião de Cristal</strong> só abre o núcleo com os dois cristais laterais acesos — a cada ciclo aparece um pacote de <strong>Lume</strong> junto ao núcleo: acenda os dois cristais e pise no núcleo 5 vezes!",
     },
-    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia"],
+    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião"],
     phases: ["O Despertar", "Águas Primordiais", "Chamas do Éter", "Ventos do Alto", "Cristais do Silêncio", "Raízes do Mundo", "Marés da Lua", "Forja das Estrelas", "Espelhos do Véu", "Areias do Tempo", "Coro dos Anjos", "Limiar do Uno", "Fase Celestial"],
     keyNames: ["Terra", "Água", "Fogo", "Ar", "Luz", "Vida", "Lua", "Estrela", "Véu", "Tempo", "Som", "Uno"],
     cards: {
@@ -728,6 +870,7 @@ const I18N = {
       correnteza: { name: "Correnteza", desc: "Impulso de água: atravessa correntes" },
       chuva: { name: "Chuva", desc: "Apaga chamas e cria crosta na lava" },
       vendaval: { name: "Vendaval", desc: "Dash de ar e planar: segure o pulo" },
+      lume: { name: "Lume", desc: "Luz intensa: vê no escuro e acende cristais" },
     },
     signs: {
       "Seta direita ou D anda": "Seta direita ou D anda",
@@ -790,7 +933,18 @@ const I18N = {
       "Vendaval: plane sobre o vão!": "Vendaval: plane sobre o vão!",
       "Vento ajuda nas nuvens": "Vento ajuda nas nuvens",
       "Pise na Águia 5 vezes!": "Pise na Águia 5 vezes!",
-      "Quebra o escudo com Vendaval ou Giro — depois pisa!": "Quebra o escudo com Vendaval ou Giro — depois pisa!"
+      "Quebra o escudo com Vendaval ou Giro — depois pisa!": "Quebra o escudo com Vendaval ou Giro — depois pisa!",
+      "Toque no cristal para trocar as plataformas!": "Toque no cristal para trocar as plataformas!",
+      "Escuro: siga os anéis e cristais de luz": "Escuro: siga os anéis e cristais de luz",
+      "Lume ilumina o caminho": "Lume ilumina o caminho",
+      "Feixe aceso magoa: atravesse apagado!": "Feixe aceso magoa: atravesse apagado!",
+      "Espelho desvia o feixe para o cristal-alvo": "Espelho desvia o feixe para o cristal-alvo",
+      "Eco de cristal: pise e ele se parte!": "Eco de cristal: pise e ele se parte!",
+      "Lume acende cristais próximos": "Lume acende cristais próximos",
+      "Siga os anéis: há chão seguro no escuro": "Siga os anéis: há chão seguro no escuro",
+      "Interruptores em cadeia: um abre o próximo": "Interruptores em cadeia: um abre o próximo",
+      "Pise no núcleo do Guardião 5 vezes!": "Pise no núcleo do Guardião 5 vezes!",
+      "Acende os 2 cristais e pise no núcleo aberto!": "Acende os 2 cristais e pise no núcleo aberto!"
 },
   },
 };
@@ -818,7 +972,7 @@ function P(x, y, w, h, type, surface) {
   if (!Number.isFinite(x)) x = 0;
   if (!Number.isFinite(y)) y = 0;
   if (!Number.isFinite(w) || w <= 0) w = 22;
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1 };
   if (!TIPOS[type]) type = "solid";
   if (surface !== "gelo") surface = null;
   return { x, y, w, h, type, surface };
@@ -833,6 +987,11 @@ function HT(x, y, w, rise, phase) { return { x, y, w, h: 20, type: "calor", surf
 // Plataforma de nuvem: sólida; a temporária dissipa após CLOUD_STAND em pé.
 function NU(x, y, w) { return { x, y, w, h: 18, type: "nuvem", surface: null, temp: false }; }
 function NUT(x, y, w) { return { x, y, w, h: 18, type: "nuvem", surface: null, temp: true }; }
+// Plataforma de cristal: ativa quando o estado do grupo == activeWhen; os
+// pares alternam com o interruptor (a inativa fica como contorno fantasma).
+function CRYS(x, y, w, group, activeWhen) { return { x, y, w, h: 20, type: "cristal", surface: null, group, activeWhen: !!activeWhen }; }
+// Porta de cristal: bloqueia até o grupo acender (interruptor ou cristal-alvo).
+function DOOR(x, y, w, h, group) { return { x, y, w, h, type: "porta", surface: null, group }; }
 function ringLine(x, y, n, dx) { const r = []; for (let i = 0; i < n; i++) r.push({ x: x + i * (dx || 34), y }); return r; }
 function ringArc(x, y, n, span, height) {
   const r = [];
@@ -1576,6 +1735,172 @@ const LEVELS = [
     boss4: { x: 480 },
     bandeira: { x: 480, y: 460 }, inicio: { x: 360, y: 420 },
   },
+  // ---------------- FASE 5: CRISTAIS DO SILÊNCIO ----------------
+  {
+    nome: "Gruta de Quartzo", tema: "quartzo", par: 190, largura: 4300,
+    plataformas: [
+      P(0, 460, 620, 80), P(700, 398, 140), P(920, 460, 520, 80),
+      CRYS(1520, 430, 150, "q1", false), CRYS(1520, 340, 150, "q1", true),
+      P(1760, 460, 520, 80), P(2360, 398, 140), P(2580, 460, 560, 80),
+      P(3220, 392, 150),
+      CRYS(3460, 430, 150, "q2", false), CRYS(3460, 330, 150, "q2", true),
+      P(3700, 460, 520, 80), DOOR(3960, 290, 34, 170, "q2"),
+      P(1460, 540, 360, 80), P(2300, 540, 360, 80), P(3400, 540, 360, 80),
+    ],
+    rota: [0, 1, 2, 3, 5, 6, 7, 8, 9, 11],
+    aneis: [].concat(ringLine(150, 420, 4), ringArc(710, 350, 4, 200, 40), ringLine(1000, 420, 4), ringArc(1530, 390, 4, 200, 36), ringLine(1950, 420, 6), ringArc(2380, 360, 5, 180, 40), ringLine(2650, 420, 6), ringLine(2900, 420, 3), ringArc(3230, 350, 4, 200, 40), ringArc(3470, 390, 4, 200, 36), ringLine(3780, 420, 3)),
+    inimigos: [{ x: 1100, y: 434, alcance: 90 }, { x: 2000, y: 400, alcance: 140, tipo: "eco" }, { x: 2750, y: 434, alcance: 90 }],
+    espinhos: [],
+    checkpoints: [{ x: 950, y: 460 }, { x: 1800, y: 460 }, { x: 2620, y: 460 }, { x: 3740, y: 460 }],
+    pacotes: [{ x: 1050, y: 420, give: "gota" }, { x: 1850, y: 420, give: "lume" }, { x: 3300, y: 354, give: "mola" }],
+    placas: [
+      { x: 1200, y: 460, texto: "Toque no cristal para trocar as plataformas!" },
+      { x: 1780, y: 460, texto: "Escuro: siga os anéis e cristais de luz" },
+      { x: 2620, y: 460, texto: "Lume ilumina o caminho" },
+    ],
+    dicas: [{ x: 1380, y: 390 }, { x: 2050, y: 360 }, { x: 3340, y: 320 }],
+    pads: [], barreiras: [], coracoes: [{ x: 1595, y: 302 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [{ x: 1900, y: 0, w: 1100, h: 540 }],
+    interruptores: [{ x: 1380, y: 460, group: "q1" }, { x: 3340, y: 392, group: "q2" }, { x: 3760, y: 460, group: "q2" }],
+    feixes: [], espelhos: [], alvos: [],
+    cristaisLuz: [{ x: 2050, y: 430 }, { x: 2430, y: 360 }, { x: 2850, y: 430 }],
+    bandeira: { x: 4080, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Salão dos Espelhos", tema: "espelhos", par: 205, largura: 4600,
+    plataformas: [
+      P(0, 460, 560, 80), P(640, 398, 140), P(860, 460, 520, 80),
+      P(1460, 392, 150), P(1700, 460, 520, 80), DOOR(2140, 290, 34, 170, "m1"),
+      P(2300, 460, 480, 80), P(2480, 350, 140), P(2860, 392, 150),
+      CRYS(3100, 430, 150, "e1", false), CRYS(3100, 330, 150, "e1", true),
+      P(3340, 460, 520, 80), P(3500, 350, 130), P(3940, 398, 140), P(4160, 460, 360, 80),
+      P(3040, 540, 360, 80),
+    ],
+    rota: [0, 1, 2, 3, 4, 6, 8, 9, 11, 13, 14],
+    aneis: [].concat(ringLine(150, 420, 4), ringArc(650, 350, 4, 200, 40), ringLine(950, 420, 4), ringArc(1470, 350, 4, 200, 40), ringLine(1800, 420, 4), ringArc(2500, 390, 4, 200, 36), ringArc(3110, 390, 4, 200, 36), ringLine(3400, 420, 5), ringLine(3650, 420, 3), ringArc(3950, 350, 4, 200, 40), ringLine(4250, 420, 3)),
+    inimigos: [{ x: 950, y: 434, alcance: 70 }, { x: 2500, y: 400, alcance: 120, tipo: "eco" }],
+    espinhos: [],
+    checkpoints: [{ x: 900, y: 460 }, { x: 1740, y: 460 }, { x: 2300, y: 460 }, { x: 3380, y: 460 }, { x: 4200, y: 460 }],
+    pacotes: [{ x: 900, y: 420, give: "lume" }, { x: 2400, y: 420, give: "lume" }, { x: 3980, y: 360, give: "mola" }],
+    placas: [
+      { x: 900, y: 460, texto: "Feixe aceso magoa: atravesse apagado!" },
+      { x: 1760, y: 460, texto: "Espelho desvia o feixe para o cristal-alvo" },
+      { x: 2860, y: 392, texto: "Toque no cristal para trocar as plataformas!" },
+    ],
+    dicas: [{ x: 1120, y: 300 }, { x: 2020, y: 230 }, { x: 2940, y: 320 }],
+    pads: [], barreiras: [], coracoes: [{ x: 3175, y: 292 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [{ x: 3300, y: 0, w: 560, h: 540 }],
+    interruptores: [{ x: 2940, y: 392, group: "e1" }],
+    feixes: [
+      { x: 1120, y: 180, dir: "down", len: 280, phase: 0.1 },
+      { x: 1760, y: 300, dir: "right", len: 420, phase: 0.35, targetGroup: "m1" },
+      { x: 2760, y: 430, dir: "left", len: 420, phase: 0.6 },
+      { x: 3600, y: 170, dir: "down", len: 290, phase: 0.8 },
+    ],
+    espelhos: [{ x: 2020, y: 300, ori: "/" }],
+    alvos: [{ x: 2020, y: 170, group: "m1" }],
+    cristaisLuz: [{ x: 3450, y: 430 }, { x: 3800, y: 430 }],
+    bandeira: { x: 4400, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Abismo Silencioso", tema: "abismo", par: 220, largura: 4800,
+    plataformas: [
+      P(0, 460, 520, 80), P(600, 398, 140), P(820, 460, 460, 80),
+      P(1360, 392, 150), P(1590, 460, 520, 80),
+      CRYS(2190, 430, 150, "a1", false), CRYS(2190, 330, 150, "a1", true),
+      P(2420, 460, 520, 80), P(3020, 392, 150), P(3250, 460, 520, 80),
+      P(3850, 398, 140), P(4070, 460, 560, 80),
+      P(1300, 540, 420, 80), P(2130, 540, 360, 80), P(2960, 540, 360, 80),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11],
+    aneis: [].concat(ringLine(150, 420, 4), ringLine(950, 420, 5), ringArc(1380, 350, 5, 200, 40), ringLine(1650, 420, 6), ringArc(2200, 390, 5, 200, 36), ringLine(2500, 420, 6), ringLine(2750, 420, 5), ringArc(3040, 350, 5, 200, 40), ringLine(3300, 420, 4), ringArc(3860, 350, 4, 200, 40), ringLine(4200, 420, 4)),
+    inimigos: [{ x: 1700, y: 400, alcance: 140, tipo: "eco" }, { x: 2500, y: 400, alcance: 140, tipo: "eco" }, { x: 3050, y: 354, alcance: 110, tipo: "eco" }, { x: 4150, y: 434, alcance: 70 }],
+    espinhos: [],
+    checkpoints: [{ x: 860, y: 460 }, { x: 1630, y: 460 }, { x: 2460, y: 460 }, { x: 3290, y: 460 }, { x: 4110, y: 460 }],
+    pacotes: [{ x: 880, y: 420, give: "lume" }, { x: 1700, y: 420, give: "bandeira" }, { x: 2500, y: 420, give: "lume" }, { x: 3900, y: 360, give: "mola" }],
+    placas: [
+      { x: 840, y: 460, texto: "Siga os anéis: há chão seguro no escuro" },
+      { x: 1600, y: 460, texto: "Eco de cristal: pise e ele se parte!" },
+      { x: 2420, y: 460, texto: "Lume acende cristais próximos" },
+    ],
+    dicas: [{ x: 1000, y: 360 }, { x: 2040, y: 390 }, { x: 2600, y: 360 }, { x: 4300, y: 300 }],
+    pads: [], barreiras: [], coracoes: [{ x: 2265, y: 292 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [{ x: 900, y: 0, w: 2500, h: 540 }],
+    interruptores: [{ x: 2040, y: 460, group: "a1" }],
+    feixes: [{ x: 4300, y: 170, dir: "down", len: 290, phase: 0.25 }],
+    espelhos: [], alvos: [],
+    cristaisLuz: [{ x: 1000, y: 430 }, { x: 1430, y: 354 }, { x: 1900, y: 430 }, { x: 2600, y: 430 }, { x: 3100, y: 354 }, { x: 3350, y: 430 }],
+    bandeira: { x: 4480, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Catedral de Cristal", tema: "catedral", par: 235, largura: 5100,
+    plataformas: [
+      P(0, 460, 540, 80), P(620, 398, 140), P(840, 460, 480, 80),
+      CRYS(1400, 430, 150, "c1", false), CRYS(1400, 330, 150, "c1", true),
+      P(1630, 392, 150),
+      CRYS(1870, 430, 150, "c2", false), CRYS(1870, 320, 150, "c2", true),
+      P(2100, 460, 500, 80), DOOR(2520, 290, 34, 170, "m2"),
+      P(2680, 392, 150),
+      CRYS(2920, 430, 150, "c3", false), CRYS(2920, 320, 150, "c3", true),
+      P(3150, 460, 520, 80), P(3750, 392, 150), P(3980, 460, 520, 80),
+      DOOR(4520, 290, 34, 170, "c4"), P(4580, 460, 420, 80),
+      P(1340, 540, 360, 80), P(1810, 540, 360, 80), P(2860, 540, 360, 80),
+    ],
+    rota: [0, 1, 2, 3, 5, 6, 8, 10, 11, 13, 14, 15, 17],
+    aneis: [].concat(ringLine(150, 420, 4), ringLine(900, 420, 4), ringArc(1410, 390, 4, 200, 36), ringArc(1880, 390, 4, 200, 36), ringLine(2200, 420, 4), ringArc(2930, 390, 4, 200, 36), ringLine(3200, 420, 6), ringLine(3450, 420, 4), ringArc(3760, 350, 4, 200, 40), ringLine(4100, 420, 4), ringLine(4650, 420, 3)),
+    inimigos: [{ x: 1100, y: 434, alcance: 80 }, { x: 2300, y: 400, alcance: 120, tipo: "eco" }, { x: 3300, y: 400, alcance: 140, tipo: "eco" }, { x: 4100, y: 400, alcance: 120, tipo: "eco" }],
+    espinhos: [],
+    checkpoints: [{ x: 880, y: 460 }, { x: 1670, y: 460 }, { x: 2140, y: 460 }, { x: 3190, y: 460 }, { x: 4020, y: 460 }, { x: 4620, y: 460 }],
+    pacotes: [{ x: 900, y: 420, give: "lume" }, { x: 2200, y: 420, give: "lume" }, { x: 3200, y: 420, give: "lume" }, { x: 4020, y: 420, give: "mola" }, { x: 4400, y: 420, give: "lume" }],
+    placas: [
+      { x: 880, y: 460, texto: "Interruptores em cadeia: um abre o próximo" },
+      { x: 2140, y: 460, texto: "Espelho desvia o feixe para o cristal-alvo" },
+      { x: 3150, y: 460, texto: "Escuro: siga os anéis e cristais de luz" },
+    ],
+    dicas: [{ x: 1180, y: 390 }, { x: 1700, y: 322 }, { x: 2420, y: 230 }, { x: 2750, y: 322 }, { x: 4420, y: 390 }],
+    pads: [], barreiras: [], coracoes: [{ x: 1475, y: 292 }, { x: 1945, y: 282 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [{ x: 3150, y: 0, w: 750, h: 540 }],
+    interruptores: [{ x: 1180, y: 460, group: "c1" }, { x: 1700, y: 392, group: "c2" }, { x: 2750, y: 392, group: "c3" }, { x: 4420, y: 460, group: "c4" }],
+    feixes: [
+      { x: 2160, y: 300, dir: "right", len: 420, phase: 0.2, targetGroup: "m2" },
+      { x: 3600, y: 170, dir: "down", len: 290, phase: 0.5 },
+    ],
+    espelhos: [{ x: 2420, y: 300, ori: "/" }],
+    alvos: [{ x: 2420, y: 170, group: "m2" }],
+    cristaisLuz: [{ x: 3300, y: 430 }, { x: 3750, y: 354 }],
+    bandeira: { x: 4880, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  // ---------------- CHEFE DA FASE 5: GUARDIÃO DE CRISTAL ----------------
+  {
+    nome: "Arena do Guardião", tema: "guardiao", par: 250, largura: 960,
+    plataformas: [
+      P(0, 460, 960, 80),
+      P(96, 330, 168, 22), P(696, 330, 168, 22),
+      P(340, 300, 280, 22),
+      P(300, 392, 110, 20), P(550, 392, 110, 20),
+    ],
+    rota: [0],
+    aneis: [].concat(ringLine(380, 420, 2), ringLine(560, 420, 2), ringLine(160, 292, 2), ringLine(760, 292, 2), ringLine(460, 262, 2), ringLine(330, 354, 2), ringLine(600, 354, 2))
+      .map((r) => ({ x: r.x, y: r.y, respawn: 6 })),
+    inimigos: [], espinhos: [],
+    checkpoints: [{ x: 350, y: 460 }],
+    pacotes: [
+      { x: 360, y: 420, give: "lume" }, { x: 600, y: 420, give: "lume" }, { x: 330, y: 354, give: "bandeira" },
+    ],
+    placas: [
+      { x: 480, y: 460, texto: "Acende os 2 cristais e pise no núcleo aberto!" },
+    ],
+    dicas: [{ x: 180, y: 240 }, { x: 780, y: 240 }, { x: 480, y: 150 }],
+    pads: [], barreiras: [], coracoes: [{ x: 780, y: 292 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    boss5: { x: 480 },
+    bandeira: { x: 480, y: 460 }, inicio: { x: 360, y: 420 },
+  },
 ];
 
 // ---------------- Validação de completabilidade (pura) ----------------
@@ -1665,7 +1990,7 @@ function validateLevel(level) {
   const problems = [];
   const plats = level.plataformas;
   // geometria sã: valores não-finitos quebram colisão e fazem o canvas lançar
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1 };
   for (const s of plats) {
     if (![s.x, s.y, s.w, s.h].every(Number.isFinite) || s.w <= 0 || s.h <= 0) {
       problems.push(`plataforma x=${s.x} com geometria não-finita (h=${JSON.stringify(s.h)})`);
@@ -1843,6 +2168,103 @@ function validateLevel(level) {
     const firstUp = (level.termicas || [])[0];
     if (firstUp && !teach.some((x) => Math.abs(x - firstUp.x) < 460)) problems.push("primeira térmica sem ensino visual (placa/dica)");
   }
+  // cristais e luz (Fase 5): escuridão guiada com chão de segurança,
+  // interruptores com pares alcançáveis nos dois estados, feixes com janela
+  // atravessável e espelhos que acertam no cristal-alvo
+  const crystalPlats = plats.filter((s) => s.type === "cristal");
+  const doors = plats.filter((s) => s.type === "porta");
+  const switches = level.interruptores || [];
+  const targets = level.alvos || [];
+  const finitePt = (o) => o && Number.isFinite(o.x) && Number.isFinite(o.y);
+  for (const s of crystalPlats) {
+    if (s.w < 110) problems.push(`plataforma de cristal em x=${s.x} estreita demais (${s.w}px)`);
+    if (!s.group) problems.push(`plataforma de cristal em x=${s.x} sem grupo`);
+  }
+  for (const d of doors) {
+    if (!(d.h > maxJumpHeight())) problems.push(`porta de cristal em x=${d.x} saltável (não bloqueia)`);
+    const opened = switches.some((sw) => sw.group === d.group) || targets.some((t) => t.group === d.group);
+    if (!opened) problems.push(`porta de cristal em x=${d.x} sem interruptor nem cristal-alvo que a abra`);
+  }
+  for (const sw of switches) {
+    if (!finitePt(sw)) { problems.push(`interruptor com geometria não-finita`); continue; }
+    const under = plats.some((pl) => pl.type !== "porta" && sw.x >= pl.x - 20 && sw.x <= pl.x + pl.w + 20 && Math.abs(pl.y - sw.y) <= 24);
+    if (!under) problems.push(`interruptor em x=${sw.x} sem plataforma por baixo (inalcançável)`);
+    const effect = crystalPlats.some((s) => s.group === sw.group) || doors.some((d) => d.group === sw.group);
+    if (!effect) problems.push(`interruptor em x=${sw.x} sem plataformas nem portas do grupo`);
+  }
+  const groups = [...new Set(crystalPlats.map((s) => s.group))];
+  for (const gname of groups) {
+    const pair = crystalPlats.filter((s) => s.group === gname);
+    if (!pair.some((s) => s.activeWhen) || !pair.some((s) => !s.activeWhen)) {
+      problems.push(`grupo de cristal ${gname} sem par alternável (falta um dos estados)`);
+    }
+    for (const s of pair) {
+      // nos dois estados há caminho: uma plataforma da rota antes alcança a
+      // plataforma do par e ela alcança uma plataforma da rota depois
+      const before = route.some((a) => a.x + a.w <= s.x + 40 && bestReach(a, s) >= 0);
+      const after = route.some((b) => b.x >= s.x + s.w - 40 && bestReach(s, b) >= 0);
+      if (!before || !after) problems.push(`plataforma de cristal em x=${s.x} (grupo ${gname}) sem caminho num dos estados`);
+      if (!recoveryBelow(s.x, s.x + s.w, s.y) && !route.some((b) => b.y > s.y && b.x < s.x + s.w && b.x + b.w > s.x)) {
+        problems.push(`plataforma de cristal em x=${s.x} sem chão de segurança por baixo`);
+      }
+    }
+  }
+  for (const z of level.escuridoes || []) {
+    if (![z.x, z.y, z.w, z.h].every(Number.isFinite) || z.w <= 0 || z.h <= 0) { problems.push(`zona escura em x=${z.x} com geometria não-finita`); continue; }
+    const guides = []
+      .concat((level.aneis || []).filter((r) => r.x >= z.x - 40 && r.x <= z.x + z.w + 40).map((r) => r.x))
+      .concat((level.cristaisLuz || []).filter((c) => c.x >= z.x - 40 && c.x <= z.x + z.w + 40).map((c) => c.x))
+      .concat(switches.filter((sw) => sw.x >= z.x - 40 && sw.x <= z.x + z.w + 40).map((sw) => sw.x))
+      .sort((a, b) => a - b);
+    const marks = [z.x, ...guides, z.x + z.w];
+    for (let i = 1; i < marks.length; i++) {
+      if (marks[i] - marks[i - 1] > LIGHT.GUIDE_GAP) { problems.push(`zona escura em x=${z.x} com trecho sem guia luminoso (${Math.round(marks[i] - marks[i - 1])}px)`); break; }
+    }
+    for (let sx = z.x; sx <= z.x + z.w; sx += 100) {
+      const safe = plats.some((pl) => pl.type !== "porta" && sx >= pl.x && sx <= pl.x + pl.w && pl.y >= 380 && pl.y <= 560);
+      if (!safe) { problems.push(`zona escura em x=${z.x} sem chão de segurança em x=${sx}`); break; }
+    }
+    const teach = (level.placas || []).map((pl) => pl.x).concat((level.dicas || []).map((d) => d.x));
+    if (!teach.some((x) => Math.abs(x - z.x) < 460)) problems.push(`zona escura em x=${z.x} sem ensino visual (placa/dica)`);
+  }
+  for (const b of level.feixes || []) {
+    if (!finitePt(b) || !Number.isFinite(b.len) || b.len <= 0) { problems.push(`feixe em x=${b.x} com geometria não-finita`); continue; }
+    if (LIGHT.BEAM_OFF < LIGHT.BEAM_MIN_OFF) problems.push(`feixe em x=${b.x} com janela apagada curta demais (${LIGHT.BEAM_OFF}s)`);
+    if (LIGHT.BEAM_WARN < LIGHT.MIN_REACTION) problems.push(`feixe em x=${b.x} com aviso curto demais (${LIGHT.BEAM_WARN}s)`);
+    const crossT = (LIGHT.BEAM_W + PHYS.PLAYER_W) / PHYS.SPEED;
+    if (crossT > LIGHT.BEAM_OFF - 0.3) problems.push(`feixe em x=${b.x} não atravessável na janela apagada`);
+    const segs = beamSegments(level, b);
+    if (!segs.length || !segs.every((s) => [s.x1, s.y1, s.x2, s.y2].every(Number.isFinite))) problems.push(`feixe em x=${b.x} com segmentos inválidos`);
+    if (b.targetGroup) {
+      const t = targets.find((tg) => tg.group === b.targetGroup);
+      if (!t) problems.push(`feixe em x=${b.x} sem cristal-alvo do grupo ${b.targetGroup}`);
+      else if (!beamHitsTarget(level, b, t)) problems.push(`espelho do feixe em x=${b.x} não acerta no cristal-alvo`);
+      else if (!doors.some((d) => d.group === b.targetGroup) && !crystalPlats.some((s) => s.group === b.targetGroup)) {
+        problems.push(`cristal-alvo em x=${t.x} não abre caminho nenhum`);
+      }
+    }
+    for (const c of level.checkpoints || []) {
+      const onCp = segs.some((s) => { const r = beamSegRect(s); return c.x >= r.x - 10 && c.x <= r.x + r.w + 10 && c.y >= r.y && c.y - 38 <= r.y + r.h; });
+      if (onCp) problems.push(`feixe em x=${b.x} sobre o checkpoint em x=${c.x}`);
+    }
+  }
+  for (const m of level.espelhos || []) {
+    if (!finitePt(m) || (m.ori !== "/" && m.ori !== "\\")) problems.push(`espelho em x=${m.x} inválido`);
+  }
+  for (const e of level.inimigos || []) {
+    if (e.tipo !== "eco") continue;
+    if (!(LIGHT.ECHO_SPEED < PHYS.SPEED * 0.4)) problems.push(`eco em x=${e.x} rápido demais`);
+    if (LIGHT.ECHO_FRAG_TIME !== 3) problems.push(`eco em x=${e.x} com fragmentos de duração errada`);
+    if (LIGHT.ECHO_SPAWN_TELEGRAPH < LIGHT.MIN_REACTION) problems.push(`eco em x=${e.x} materializa sem aviso`);
+    const span = [e.x, e.x + (e.alcance || 100)];
+    const below = plats.some((pl) => pl.type !== "porta" && pl.x < span[1] && pl.x + pl.w > span[0] && pl.y > e.y && pl.y <= e.y + 200);
+    if (!below) problems.push(`eco em x=${e.x} sem plataforma por baixo da patrulha`);
+  }
+  if (switches.length || (level.feixes || []).length) {
+    const teach = (level.placas || []).map((pl) => pl.x).concat((level.dicas || []).map((d) => d.x));
+    if (switches.length && !teach.some((x) => Math.abs(x - switches[0].x) < 460)) problems.push("primeiro interruptor sem ensino visual (placa/dica)");
+    if ((level.feixes || []).length && !teach.some((x) => Math.abs(x - level.feixes[0].x) < 460)) problems.push("primeiro feixe sem ensino visual (placa/dica)");
+  }
   const last = route[route.length - 1];
   if (!(level.bandeira.x >= last.x && level.bandeira.x <= last.x + last.w)) {
     problems.push("bandeira fora da última plataforma da rota");
@@ -1852,6 +2274,7 @@ function validateLevel(level) {
   if (level.boss2) problems.push(...validateSerpent(level));
   if (level.boss3) problems.push(...validatePhoenix(level));
   if (level.boss4) problems.push(...validateEagle(level));
+  if (level.boss5) problems.push(...validateGuardian(level));
   return problems;
 }
 
@@ -1999,6 +2422,82 @@ function validateEagle(level) {
   return problems;
 }
 
+// Validação do Guardião de Cristal: cristais laterais alcançáveis sem dano
+// forçado, núcleo pisável com janela larga, feixes com vão seguro e
+// telegrafia, pacotes de Lume garantidos e anéis com respawn.
+function validateGuardian(level) {
+  const problems = [];
+  const plats = level.plataformas;
+  const floor = plats.find((pl) => pl.type === "solid" && pl.y === 460 && pl.x === 0 && pl.w >= 900);
+  if (!floor) { problems.push("arena do guardião sem chão completo"); return problems; }
+  const ledgeFor = (cx) => plats.find((pl) => pl !== floor && cx >= pl.x && cx <= pl.x + pl.w && pl.y >= 320 && pl.y <= 340);
+  const ledges = GUARD.CRYSTALS.map((c) => ledgeFor(c.x));
+  GUARD.CRYSTALS.forEach((c, i) => {
+    if (!ledges[i]) { problems.push(`cristal lateral ${i} sem plataforma por baixo`); return; }
+    const ledge = ledges[i];
+    if (ledge.w < 150) problems.push(`plataforma do cristal ${i} estreita demais (${ledge.w}px)`);
+    // subida por saltos: chão -> prateleira -> plataforma do cristal
+    // (molas debaixo das plataformas lançariam contra o lado inferior)
+    const reachSym = (a, b) => {
+      const gap = Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w)));
+      const rise = a.y - b.y;
+      return rise <= maxJumpHeight() && jumpRange(Math.max(0, rise)) >= gap;
+    };
+    const shelf = plats.find((pl) => pl !== floor && pl !== ledge && pl.y >= 380 && pl.y <= 400 && reachSym(floor, pl) && reachSym(pl, ledge));
+    const reachable = !!shelf || (level.molas || []).some((m) => springCanReach(m, ledge));
+    if (!reachable) problems.push(`plataforma do cristal ${i} inalcançável do chão (sem prateleira de subida)`);
+    // tocar o cristal de pé na plataforma (sem salto de precisão)
+    const touchable = c.y + 30 >= ledge.y - PHYS.PLAYER_H && c.y - 34 <= ledge.y;
+    if (!touchable) problems.push(`cristal lateral ${i} intocável de pé na plataforma`);
+  });
+  const central = plats.find((pl) => pl !== floor && 480 >= pl.x && 480 <= pl.x + pl.w && pl.y >= 290 && pl.y <= 310);
+  if (!central) { problems.push("arena do guardião sem plataforma central do núcleo"); return problems; }
+  if (central.w < 280) problems.push(`plataforma central estreita demais (${central.w}px)`);
+  // faixas laterais largas para aterrar ao lado do corpo sem precisão
+  const stripL = (480 - GUARD.W / 2) - central.x, stripR = (central.x + central.w) - (480 + GUARD.W / 2);
+  if (stripL < 90 || stripR < 90) problems.push("faixas de aterragem ao lado do guardião estreitas demais");
+  for (const ledge of ledges) {
+    if (ledge && !(canReach(ledge, central) || canReach(central, ledge))) problems.push(`sem salto entre a plataforma do cristal x=${ledge.x} e a central`);
+  }
+  // núcleo pisável a partir da plataforma central, com margem lateral
+  if (!(central.y - maxJumpHeight() < GUARD.CORE.y - 10)) problems.push("núcleo do guardião inalcançável da plataforma central");
+  if (GUARD.OPEN_TIME < 3.4) problems.push(`janela do núcleo curta demais (${GUARD.OPEN_TIME}s)`);
+  if (GUARD.BEAM_WARN < 0.9) problems.push(`telegrafia dos feixes curta demais (${GUARD.BEAM_WARN}s)`);
+  if (GUARD.BEAM_OFF.some((v) => v < LIGHT.BEAM_MIN_OFF)) problems.push("pausa entre feixes do guardião curta demais");
+  if (GUARD.BEAM_OFF.length !== 2 || !(GUARD.BEAM_OFF[1] < GUARD.BEAM_OFF[0])) problems.push("guardião sem exatamente uma aceleração");
+  if (GUARD.MAX_ECHOES.some((v) => v > 2)) problems.push("guardião invoca ecos demais");
+  if (GUARD.STOMP_MARGIN < 8) problems.push("margem de pisada do núcleo pequena demais");
+  // tempo para acender os dois cristais: viagem entre plataformas + saltos
+  const travel = Math.abs(GUARD.CRYSTALS[1].x - GUARD.CRYSTALS[0].x) / PHYS.SPEED + 1.4;
+  if (!(travel < GUARD.CRYSTAL_TIME)) problems.push(`cristais apagam antes da viagem entre plataformas (${travel.toFixed(1)}s > ${GUARD.CRYSTAL_TIME}s)`);
+  // feixes com vão seguro: os verticais não caem sobre os cristais nem sobre
+  // o núcleo; os horizontais passam por baixo das plataformas dos cristais
+  for (const s of guardBeamSegments("v")) {
+    for (const c of GUARD.CRYSTALS) if (Math.abs(s.x1 - c.x) < 90) problems.push("feixe vertical sobre um cristal lateral");
+    if (Math.abs(s.x1 - 480) < 90) problems.push("feixe vertical sobre o núcleo");
+  }
+  for (const s of guardBeamSegments("h")) {
+    for (const ledge of ledges) {
+      if (ledge && s.y1 - LIGHT.BEAM_W / 2 < ledge.y && s.y1 + LIGHT.BEAM_W / 2 > ledge.y - PHYS.PLAYER_H) {
+        problems.push("feixe horizontal atinge quem está na plataforma do cristal");
+      }
+    }
+    if (!(s.y1 + LIGHT.BEAM_W / 2 > floor.y - PHYS.PLAYER_H)) problems.push("feixe horizontal não é saltável do chão");
+  }
+  // pacote de Lume garantido junto ao núcleo, em faixas seguras da central
+  for (const px of GUARD.CYCLE_PACK_X) {
+    const safe = px >= central.x + 20 && px <= central.x + central.w - 20 && Math.abs(px - 480) > GUARD.W / 2 + 24;
+    if (!safe) problems.push(`pacote de ciclo em x=${px} fora das faixas seguras da plataforma central`);
+  }
+  if (!level.pacotes.some((pk) => pk.give === "lume")) problems.push("arena do guardião sem pacote de Lume");
+  if (level.aneis.filter((r) => r.respawn > 0 && r.y < 320).length < 2) problems.push("anéis perto do núcleo insuficientes");
+  if (level.aneis.filter((r) => r.respawn > 0).length < 6) problems.push("anéis com respawn insuficientes na arena do guardião");
+  if (!level.checkpoints.some((c) => c.x >= floor.x && c.x <= floor.x + floor.w)) problems.push("arena do guardião sem checkpoint");
+  const teach = (level.placas || []).map((pl) => pl.x).concat((level.dicas || []).map((d) => d.x));
+  if (!teach.some((x) => Math.abs(x - 480) < 460)) problems.push("arena do guardião sem placa de ensino");
+  return problems;
+}
+
 // Validação da Serpente do Rio: cabeça baixa pisável, jatos desviáveis,
 // plataformas alcançáveis e recursos com respawn (sem softlock).
 function validateSerpent(level) {
@@ -2086,7 +2585,7 @@ function validateBoss(level) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX };
+  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments };
 }
 
 /* ============================================================
@@ -2188,6 +2687,10 @@ if (typeof document !== "undefined") {
     launch: () => beep(240, 0.28, "sawtooth", 0.05, 980),
     loopStart: () => beep(320, 0.3, "sine", 0.05, 860),
     loopDone: () => beep(860, 0.18, "sine", 0.05, 1320),
+    crystal: () => { beep(880, 0.14, "sine", 0.05, 1320); setTimeout(() => beep(1174, 0.16, "sine", 0.04, 1568), 70); },
+    beam: () => beep(1400, 0.16, "sawtooth", 0.035, 700),
+    glass: () => { beep(1568, 0.1, "triangle", 0.05, 2093); setTimeout(() => beep(2093, 0.12, "sine", 0.04, 2637), 60); },
+    lume: () => { beep(659, 0.2, "sine", 0.05, 988); setTimeout(() => beep(988, 0.24, "sine", 0.04, 1318), 90); },
   };
 
   // ---------- estado ----------
@@ -2195,7 +2698,7 @@ if (typeof document !== "undefined") {
     screen: "menu", levelIdx: 0, level: null,
     player: null, cam: { x: 0, y: 0 }, time: 0, ringsGot: 0,
     hand: [], cardCd: 0, tempPlats: [], particles: [], keys: {}, paused: false,
-    boss: null, serpent: null, phoenix: null, eagle: null, rainT: 0, finished: false, shake: 0, shakeMag: 0,
+    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, rainT: 0, lumeT: 0, finished: false, shake: 0, shakeMag: 0,
   };
   window.__cc = G; // gancho de testes (harness lê o estado do jogo)
 
@@ -2206,6 +2709,7 @@ if (typeof document !== "undefined") {
       e.dir = 1; e.x0 = e.x; e.dead = false; e.w = 30; e.h = 26;
       if (e.tipo === "peixe") { e.w = 34; e.h = 22; e.t = ((e.x % 97) / 97) * SERP.FISH_CYCLE; e.py = e.y + 26; e.submerged = true; }
       if (e.tipo === "brasaviva") { e.state = "pausa"; e.t = (e.x % 53) / 53 * FIRE.EMBERLING_PAUSE; e.py = e.y; e.vx = 0; e.vy = 0; e.hopT = 0; e.hopGrav = 0; e.trailT = 0; }
+      if (e.tipo === "eco") { e.w = 30; e.h = 30; e.py = e.y; e.spawnT = 0; e.t = (e.x % 61) / 61 * 6.28; }
     });
     L.pacotes.forEach((p) => (p.cd = 0));
     L.coracoes.forEach((c) => (c.got = false));
@@ -2225,7 +2729,21 @@ if (typeof document !== "undefined") {
     L.rajadas = L.rajadas || []; L.termicas = L.termicas || []; L.dicas = L.dicas || [];
     L._clouds = L.plataformas.filter((pl) => pl.type === "nuvem");
     L._clouds.forEach((c) => { c.y0 = c.y; c.standT = 0; c.sinkY = 0; c.sinking = false; c.gone = false; c.regenT = 0; c.dyStep = 0; });
-    L._hasGone = L._hasCrusts || L._clouds.length > 0;
+    // Fase 5: grupos de cristal (interruptores/alvos), feixes e escuridão
+    L.escuridoes = L.escuridoes || []; L.interruptores = L.interruptores || [];
+    L.feixes = L.feixes || []; L.espelhos = L.espelhos || []; L.alvos = L.alvos || [];
+    L.cristaisLuz = L.cristaisLuz || [];
+    L.interruptores.forEach((sw) => (sw.cd = 0));
+    L.alvos.forEach((t) => (t.lit = false));
+    L._groups = {};
+    for (const s of L.plataformas) if (s.type === "cristal" || s.type === "porta") L._groups[s.group] = false;
+    for (const sw of L.interruptores) L._groups[sw.group] = false;
+    for (const t of L.alvos) L._groups[t.group] = false;
+    L._crystals = L.plataformas.filter((s) => s.type === "cristal" || s.type === "porta");
+    for (const s of L._crystals) {
+      s.gone = s.type === "porta" ? false : L._groups[s.group] !== s.activeWhen;
+    }
+    L._hasGone = L._hasCrusts || L._clouds.length > 0 || L._crystals.length > 0;
     return L;
   }
 
@@ -2252,11 +2770,13 @@ if (typeof document !== "undefined") {
       surgeT: 0, swimming: false, swimZone: null, splashT: 0, glideT: 0, glideDashT: 0,
     };
     G.cam.x = 0;
-    G.finished = false; G.shake = 0; G.rainT = 0;
+    G.finished = false; G.shake = 0; G.rainT = 0; G.lumeT = 0;
     G.boss = null;
     G.serpent = G.level.boss2 ? makeSerpent() : null;
     G.phoenix = G.level.boss3 ? makePhoenix() : null;
     G.eagle = G.level.boss4 ? makeEagle() : null;
+    G.guardian = G.level.boss5 ? makeGuardian() : null;
+    if (G.guardian) guardianCyclePack();
     if (G.level.boss) {
       G.boss = makeBoss(G.level.boss);
       const fl = G.level.plataformas.find((pl) => pl.x === 0 && pl.x + pl.w >= G.level.largura);
@@ -2331,6 +2851,11 @@ if (typeof document !== "undefined") {
       p.glideT = WIND.GLIDE_TIME; p.glideDashT = WIND.GLIDE_DASH_TIME;
       p.vx = p.face * WIND.GLIDE_DASH_SPEED; p.vy = Math.min(p.vy, 0); p.onGround = false; p.standing = null;
       burst(p.x + p.w / 2 - p.face * 12, p.y + p.h / 2, "#aee3ff", 10);
+    } else if (id === "lume") {
+      G.lumeT = LIGHT.GLOW_TIME; // luz intensa: visão larga e cristais próximos acendem
+      sfx.lume();
+      lumeActivate();
+      burst(p.x + p.w / 2, p.y + p.h / 2, "#c9b8ff", 14);
     } else if (id === "bandeira") { p.shield = true; }
     G.hand.splice(i, 1);
     G.hand.push(drawCard());
@@ -2471,6 +2996,7 @@ if (typeof document !== "undefined") {
       }
     }
     G.tempPlats = G.tempPlats.filter((t) => (t.ttl -= dt) > 0);
+    if (G.lumeT > 0) G.lumeT -= dt; // Lume (carta): luz intensa temporária
     // chuva (carta): apaga cortinas/escudo da fénix e arrefece a lava em crosta
     if (G.rainT > 0) {
       G.rainT -= dt;
@@ -2768,6 +3294,7 @@ if (typeof document !== "undefined") {
           L.pacotes.splice(i, 1);
           if (G.phoenix && G.phoenix.cyclePack === pk) G.phoenix.cyclePack = null;
           if (G.eagle && G.eagle.cyclePack === pk) G.eagle.cyclePack = null;
+          if (G.guardian && G.guardian.cyclePack === pk) G.guardian.cyclePack = null;
         }
       }
     }
@@ -2779,6 +3306,7 @@ if (typeof document !== "undefined") {
       }
     }
     // inimigos
+    const ecoSpawn = []; // fragmentos de eco entram depois do ciclo (sem mutar a meio)
     for (const e of L.inimigos) {
       if (e.dying > 0) e.dying -= dt; // animação de «pisado» (só visual)
       if (e.dead) continue;
@@ -2833,6 +3361,35 @@ if (typeof document !== "undefined") {
         }
         continue;
       }
+      if (e.tipo === "eco" || e.tipo === "ecoFrag") { // eco de cristal: patrulha flutuante; pisado, parte-se em 2 fragmentos
+        if (e.tipo === "eco") {
+          if (e.spawnT > 0) e.spawnT -= dt; // materialização sem dano
+          e.t += dt;
+          e.x += e.dir * LIGHT.ECHO_SPEED * dt;
+          if (e.x > e.x0 + e.alcance) { e.x = e.x0 + e.alcance; e.dir = -1; }
+          if (e.x < e.x0) { e.x = e.x0; e.dir = 1; }
+          e.py = e.y + Math.sin(G.time * 2.2 + e.t) * 4;
+        } else {
+          e.ttl -= dt;
+          if (e.ttl <= 0) { e.dead = true; e.dying = 0; continue; }
+          e.x += e.vx * dt;
+          e.py += e.vy * dt;
+          e.vy = approach(e.vy, 0, 140 * dt);
+        }
+        if (!(e.spawnT > 0) && overlap(p, { x: e.x, y: e.py, w: e.w, h: e.h })) {
+          const stomp = p.vy > 40 && (p.y + p.h) - e.py < 22;
+          if (stomp || p.dashT > 0 || p.surgeT > 0 || p.glideDashT > 0 || p.form === "fogo" || p.form === "grande") {
+            e.dead = true; e.dying = 0.3; sfx.glass(); burst(e.x + e.w / 2, e.py + 10, "#c9b8ff", 8, "star");
+            if (stomp) p.vy = -560;
+            if (e.tipo === "eco") {
+              for (const sgn of [-1, 1]) {
+                ecoSpawn.push({ tipo: "ecoFrag", x: e.x + e.w / 2 + sgn * 10 - 10, y: e.py + 6, py: e.py + 6, x0: e.x, alcance: 0, dir: sgn, vx: sgn * LIGHT.ECHO_FRAG_SPEED, vy: -40, ttl: LIGHT.ECHO_FRAG_TIME, w: 20, h: 20, dead: false, dying: 0, spawnT: 0, t: 0 });
+              }
+            }
+          } else hurt(e.x + e.w / 2);
+        }
+        continue;
+      }
       e.x += e.dir * 70 * dt;
       if (e.x > e.x0 + e.alcance) e.dir = -1;
       if (e.x < e.x0 - e.alcance) e.dir = 1;
@@ -2844,6 +3401,9 @@ if (typeof document !== "undefined") {
         } else hurt(e.x + e.w / 2);
       }
     }
+    if (ecoSpawn.length) L.inimigos.push(...ecoSpawn);
+    // cristais e luz (Fase 5): interruptores, feixes e alvos
+    updateCrystals(dt);
     // espinhos
     for (const s of L.espinhos) {
       if (overlap(p, { x: s.x + 4, y: s.y + 6, w: s.w - 8, h: 12 })) hurt(s.x + s.w / 2);
@@ -2886,9 +3446,10 @@ if (typeof document !== "undefined") {
     updateSerpent(dt);
     updatePhoenix(dt);
     updateEagle(dt);
+    updateGuardian(dt);
     // bandeira final (nas arenas, só depois de o chefe cair)
     if (Math.abs(p.x + p.w / 2 - L.bandeira.x) < 30 && Math.abs(p.y + p.h - L.bandeira.y) < 170) {
-      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead))) { finishLevel(); return; }
+      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead))) { finishLevel(); return; }
     }
     // caiu
     if (p.y > PHYS.WORLD_H) respawn(true);
@@ -3593,6 +4154,214 @@ if (typeof document !== "undefined") {
     }
   }
 
+  // ---------- Fase 5: interruptores, feixes e cristais-alvo ----------
+  function applyGroup(group, value) {
+    const L = G.level;
+    if (!L._groups || L._groups[group] === value) return;
+    L._groups[group] = value;
+    for (const s of L._crystals || []) {
+      if (s.group !== group) continue;
+      s.gone = s.type === "porta" ? value : value !== s.activeWhen;
+      if (s.gone && G.player && G.player.standing === s) { G.player.standing = null; G.player.onGround = false; }
+      burst(s.x + s.w / 2, s.y + 6, value ? "#8be9ff" : "#b39ddb", 6, "spark");
+    }
+    G._sc = null; // sólidos mudaram
+  }
+  function switchBox(sw) { return { x: sw.x - 18, y: sw.y - 46, w: 36, h: 46 }; }
+  function updateCrystals(dt) {
+    const L = G.level, p = G.player;
+    if (!L._groups) return;
+    for (const sw of L.interruptores) {
+      if (sw.cd > 0) sw.cd -= dt;
+      const touching = overlap(p, switchBox(sw));
+      // só alterna ao entrar no cristal (ficar em cima não alterna em rajada)
+      if (touching && !sw.touching && sw.cd <= 0) {
+        sw.cd = LIGHT.SWITCH_CD;
+        applyGroup(sw.group, !L._groups[sw.group]);
+        sfx.crystal();
+        burst(sw.x, sw.y - 30, L._groups[sw.group] ? "#8be9ff" : "#b39ddb", 10, "spark");
+      }
+      sw.touching = touching;
+    }
+    for (const b of L.feixes) {
+      const st = beamStateAt(b, G.time);
+      if (st === "warn" && Math.random() < 0.35) {
+        G.particles.push({ x: b.x, y: b.y, vx: (Math.random() - 0.5) * 40, vy: -20 - Math.random() * 40, ttl: 0.3, cor: "#c9b8ff", kind: "spark" });
+      }
+      if (st !== "on") continue;
+      if (b.targetGroup) {
+        const t = L.alvos.find((tg) => tg.group === b.targetGroup);
+        if (t && !t.lit && beamHitsTarget(L, b, t)) {
+          t.lit = true;
+          applyGroup(t.group, true); // alvo aceso abre caminho e fica aberto
+          sfx.crystal();
+          burst(t.x, t.y, "#8be9ff", 14, "star");
+        }
+      }
+      for (const s of beamSegments(L, b)) {
+        if (overlap(p, beamSegRect(s))) { hurt((s.x1 + s.x2) / 2); break; }
+      }
+    }
+  }
+  function lumeActivate() { // Lume acende interruptores e cristal do Guardião próximos
+    const L = G.level, p = G.player;
+    if (!p) return;
+    const pcx = p.x + p.w / 2, pcy = p.y + p.h / 2;
+    for (const sw of L.interruptores || []) {
+      if (Math.hypot(sw.x - pcx, sw.y - 24 - pcy) <= LIGHT.GLOW_RANGE && !L._groups[sw.group]) {
+        applyGroup(sw.group, true);
+        burst(sw.x, sw.y - 30, "#8be9ff", 10, "spark");
+      }
+    }
+    const gd = G.guardian;
+    if (gd && !gd.dead && gd.state === "fechado") {
+      let best = null, bestD = LIGHT.GLOW_RANGE;
+      for (const c of gd.crystals) {
+        const d = Math.hypot(c.x - pcx, c.y - pcy);
+        if (d <= bestD) { best = c; bestD = d; }
+      }
+      if (best) lightGuardianCrystal(best);
+    }
+  }
+
+  // ---------- chefe da Fase 5: Guardião de Cristal ----------
+  function makeGuardian() {
+    return {
+      hp: GUARD.HP, state: "fechado", t: 2, x: 480, y: GUARD.BODY_Y,
+      crystals: GUARD.CRYSTALS.map((c) => ({ x: c.x, y: c.y, litT: 0 })),
+      beamKind: "h", beamState: "off", beamT: 1.4, echoT: 3.2,
+      invulnT: 0, flashT: 0, cycle: 0, cyclePack: null,
+      msgKey: "guardianHint", msgT: 3.6, barW: 1, dead: false, stompedOnce: false, face: 1,
+    };
+  }
+  function guardianCyclePack() { // Lume garantido junto ao núcleo + anéis a cada ciclo
+    const gd = G.guardian, L = G.level;
+    if (!gd) return;
+    if (gd.cyclePack) { const i = L.pacotes.indexOf(gd.cyclePack); if (i >= 0) L.pacotes.splice(i, 1); }
+    const pcx = G.player ? G.player.x + G.player.w / 2 : 480;
+    const px = pcx < 480 ? GUARD.CYCLE_PACK_X[0] : GUARD.CYCLE_PACK_X[1];
+    gd.cyclePack = { x: px, y: GUARD.CYCLE_PACK_Y, give: "lume", cd: 0, cycle: true };
+    L.pacotes.push(gd.cyclePack);
+    for (const r of L.aneis) if (r.respawn && r.y < 320) { r.got = false; r.respawnT = 0; }
+    gd.cycle++;
+  }
+  function lightGuardianCrystal(c) {
+    const gd = G.guardian;
+    if (!gd || gd.dead || gd.state !== "fechado") return;
+    const wasLit = c.litT > 0;
+    c.litT = GUARD.CRYSTAL_TIME;
+    sfx.crystal();
+    burst(c.x, c.y, "#8be9ff", 12, "spark");
+    if (gd.crystals.every((k) => k.litT > 0)) {
+      gd.state = "aberto"; gd.t = GUARD.OPEN_TIME;
+      gd.beamState = "off"; gd.beamT = GUARD.BEAM_OFF[guardPhase(gd.hp)];
+      gd.msgKey = "guardianOpen"; gd.msgT = 2.6;
+      sfx.lume();
+    } else if (!wasLit) {
+      gd.msgKey = "guardianCrystal"; gd.msgT = 2.2;
+    }
+  }
+  function closeGuardianCore() {
+    const gd = G.guardian;
+    gd.state = "fechado"; gd.t = 0;
+    for (const c of gd.crystals) c.litT = 0;
+    gd.beamState = "off"; gd.beamT = GUARD.BEAM_OFF[guardPhase(gd.hp)];
+    gd.msgKey = "guardianClosed"; gd.msgT = 2.4;
+    guardianCyclePack();
+  }
+  function stompGuardian() {
+    const gd = G.guardian, p = G.player;
+    gd.hp -= 1;
+    gd.flashT = 0.3; gd.invulnT = GUARD.INVULN_AFTER;
+    gd.stompedOnce = true;
+    p.vy = -GUARD.BOUNCE; p.onGround = false;
+    G.shake = 0.25; G.shakeMag = 6;
+    sfx.bossHit(); sfx.bossThud();
+    burst(480, GUARD.CORE.y + 20, "#c9b8ff", 22, "star");
+    if (gd.hp <= 0) {
+      gd.state = "morto"; gd.t = 1.6; gd.dead = true;
+      gd.msgKey = "guardianDown"; gd.msgT = 2.2;
+      sfx.bossDie();
+      for (const c of gd.crystals) burst(c.x, c.y, "#8be9ff", 16, "star");
+    } else {
+      gd.state = "recupera"; gd.t = 1.2;
+      for (const c of gd.crystals) c.litT = 0;
+      gd.msgKey = ["guardianFour", "guardianThree", "guardianTwo", "guardianOne"][GUARD.HP - gd.hp - 1] || "guardianOne";
+      gd.msgT = 2.2;
+      guardianCyclePack();
+    }
+  }
+  function guardianBodyBox() {
+    const gd = G.guardian;
+    const lift = gd && gd.state === "recupera" ? -8 * Math.sin(Math.max(0, gd.t) / 1.2 * Math.PI) : 0;
+    return { x: 480 - GUARD.W / 2, y: GUARD.BODY_Y + lift, w: GUARD.W, h: GUARD.H };
+  }
+  function updateGuardian(dt) {
+    const gd = G.guardian;
+    if (!gd) return;
+    const p = G.player, L = G.level;
+    if (gd.msgT > 0) gd.msgT -= dt;
+    if (gd.flashT > 0) gd.flashT -= dt;
+    if (gd.invulnT > 0) gd.invulnT -= dt;
+    gd.barW += (gd.hp / GUARD.HP - gd.barW) * Math.min(1, dt * 5);
+    if (gd.state === "morto") { if (gd.t > 0) gd.t -= dt; return; }
+    const ph = guardPhase(gd.hp);
+    if (gd.state === "aberto") {
+      gd.t -= dt;
+      if (gd.t <= 0) closeGuardianCore();
+    } else if (gd.state === "recupera") {
+      gd.t -= dt; // reposicionamento nunca magoa
+      if (gd.t <= 0) { gd.state = "fechado"; gd.beamState = "off"; gd.beamT = GUARD.BEAM_OFF[ph]; }
+    } else { // fechado: cristais, feixes e ecos
+      for (const c of gd.crystals) if (c.litT > 0) c.litT -= dt;
+      gd.beamT -= dt;
+      if (gd.beamT <= 0) {
+        if (gd.beamState === "off") { gd.beamState = "warn"; gd.beamT = GUARD.BEAM_WARN; }
+        else if (gd.beamState === "warn") { gd.beamState = "on"; gd.beamT = GUARD.BEAM_ON; sfx.beam(); }
+        else { gd.beamState = "off"; gd.beamT = GUARD.BEAM_OFF[ph]; gd.beamKind = gd.beamKind === "h" ? "v" : "h"; }
+      }
+      if (gd.beamState === "on") {
+        for (const s of guardBeamSegments(gd.beamKind)) {
+          if (overlap(p, beamSegRect(s))) { hurt((s.x1 + s.x2) / 2); break; }
+        }
+      }
+      gd.echoT -= dt;
+      if (gd.echoT <= 0) {
+        const active = L.inimigos.filter((e) => e.tipo === "eco" && !e.dead).length;
+        if (active < GUARD.MAX_ECHOES[ph]) {
+          const pcx = p.x + p.w / 2;
+          const sx = pcx < 480 ? 780 : 180; // invoca longe do jogador
+          L.inimigos.push({ tipo: "eco", x: sx - 60, y: 360, py: 360, x0: sx - 60, alcance: 120, dir: pcx < 480 ? -1 : 1, w: 30, h: 30, dead: false, dying: 0, spawnT: LIGHT.ECHO_SPAWN_TELEGRAPH, t: 0 });
+          burst(sx, 360, "#c9b8ff", 10, "spark");
+          gd.echoT = GUARD.SUMMON_EVERY[ph];
+        } else gd.echoT = 1;
+      }
+      // tocar num cristal lateral acende-o (de pé na plataforma)
+      for (const c of gd.crystals) {
+        if (overlap(p, { x: c.x - 24, y: c.y - 34, w: 48, h: 58 })) lightGuardianCrystal(c);
+      }
+    }
+    // contacto com o corpo: a casca empurra/ricocheteia, nunca magoa
+    const box = guardianBodyBox();
+    if (gd.state === "aberto") {
+      const core = GUARD.CORE;
+      // caixa de pisada estende-se acima do núcleo: cair sobre o Guardião
+      // aberto conta a pisada antes de o topo da casca ricochetear
+      const coreBox = { x: core.x - GUARD.STOMP_MARGIN, y: core.y - 34, w: core.w + GUARD.STOMP_MARGIN * 2, h: core.h + 34 };
+      const headHit = p.vy > 40 && (p.y + p.h) - core.y < 34;
+      if (gd.invulnT <= 0 && headHit && overlap(p, coreBox)) { stompGuardian(); return; }
+    }
+    if (overlap(p, box)) {
+      const headHit = p.vy > 40 && (p.y + p.h) - box.y < 30;
+      if (headHit) { p.vy = -380; p.onGround = false; } // ricochete na casca, sem contar nem magoar
+      else { // aterrar ao lado da casca: empurrão lateral sem dano
+        const pcx = p.x + p.w / 2;
+        p.x = pcx < 480 ? box.x - p.w : box.x + box.w;
+        p.vx = 0;
+      }
+    }
+  }
+
   function interactBarrier(s) {
     const p = G.player;
     if (s.type === "cortina") return p.form === "fogo"; // forma de fogo atravessa as chamas
@@ -3634,7 +4403,13 @@ if (typeof document !== "undefined") {
     nuvens:    { sky: ["#7ec8f7", "#f2fbff"], far: "#c4e6fa", mid: "#a0d2f0", plat: "#8a9ab0", platDark: "#64748e", platTop: "#ffffff", platTopDark: "#dceefb", sun: "#fff7d6", glow: "rgba(255,250,220,.55)" },
     tempestade:{ sky: ["#3a4a6e", "#8aa8c8"], far: "#54688a", mid: "#3d4e68", plat: "#5c6a7a", platDark: "#404c5c", platTop: "#c8d8e8", platTopDark: "#9ab2c8", sun: "#eaf2ff", glow: "rgba(190,215,255,.5)" },
     aguia:     { sky: ["#2c3e5e", "#7aa8d4"], far: "#42587a", mid: "#2e405e", plat: "#5c6a7a", platDark: "#404c5c", platTop: "#d8e8f4", platTopDark: "#a8c2d8", sun: "#fff3b0", glow: "rgba(200,230,255,.55)" },
+    quartzo:   { sky: ["#12082b", "#2c1660"], far: "#241447", mid: "#170b33", plat: "#3a2a63", platDark: "#241743", platTop: "#8be9ff", platTopDark: "#5b7fd4", sun: "#c9b8ff", glow: "rgba(160,130,255,.5)" },
+    espelhos:  { sky: ["#0d1b33", "#23406e"], far: "#1a2f52", mid: "#101f3a", plat: "#2e4a73", platDark: "#1b2f4d", platTop: "#aee9ff", platTopDark: "#6fb7e8", sun: "#dff6ff", glow: "rgba(140,220,255,.5)" },
+    abismo:    { sky: ["#05030f", "#150a33"], far: "#120826", mid: "#0a0518", plat: "#2c1e52", platDark: "#1a1136", platTop: "#7fd8ff", platTopDark: "#4d6fc4", sun: "#b39ddb", glow: "rgba(130,100,230,.45)" },
+    catedral:  { sky: ["#160a33", "#3a1c74"], far: "#2a1454", mid: "#1c0d3d", plat: "#452e7d", platDark: "#2c1a56", platTop: "#b8f1ff", platTopDark: "#7d9fe8", sun: "#e6d9ff", glow: "rgba(180,150,255,.55)" },
+    guardiao:  { sky: ["#0b0620", "#2c1660"], far: "#1e0f45", mid: "#130a2e", plat: "#382463", platDark: "#221243", platTop: "#8be9ff", platTopDark: "#5b7fd4", sun: "#c9b8ff", glow: "rgba(160,130,255,.55)" },
   };
+  const CRYSTAL_THEMES = { quartzo: 1, espelhos: 1, abismo: 1, catedral: 1, guardiao: 1 };
 
   // caches de desenho: tudo o que é estático é pré-renderizado uma vez
   const _cache = {};
@@ -3687,12 +4462,21 @@ if (typeof document !== "undefined") {
         g.lineTo(512, VH); g.closePath(); g.fill();
         g.fillStyle = "rgba(255,255,255,.35)"; // neve/brilho nos picos
         for (let x = 64; x < 512; x += 128) { const y = 330 - rnd(x + 5) * 130; g.beginPath(); g.moveTo(x - 12, y + 16); g.lineTo(x, y); g.lineTo(x + 12, y + 16); g.fill(); }
-      } else if (tema === "arena") { // cristais
+      } else if (tema === "arena" || CRYSTAL_THEMES[tema]) { // cristais (arena elemental e Fase 5)
         for (let i = 0; i < 7; i++) {
           const x = 30 + i * 72 + rnd(i * 3) * 20, h = 90 + rnd(i * 7) * 150, w = 20 + rnd(i) * 14;
           g.beginPath(); g.moveTo(x - w, VH); g.lineTo(x, VH - h); g.lineTo(x + w, VH); g.closePath(); g.fill();
           g.fillStyle = "rgba(255,255,255,.18)";
           g.beginPath(); g.moveTo(x, VH - h); g.lineTo(x + w, VH); g.lineTo(x + w * 0.3, VH); g.closePath(); g.fill();
+          g.fillStyle = th.far;
+        }
+        if (CRYSTAL_THEMES[tema]) { // cristais pendentes do teto da gruta + pontinhos de luz
+          for (let i = 0; i < 6; i++) {
+            const x = 40 + i * 88 + rnd(i * 11) * 24, h = 60 + rnd(i * 5) * 90, w = 12 + rnd(i * 3) * 10;
+            g.beginPath(); g.moveTo(x - w, 0); g.lineTo(x, h); g.lineTo(x + w, 0); g.closePath(); g.fill();
+          }
+          g.fillStyle = "rgba(139,233,255,.75)";
+          for (let i = 0; i < 22; i++) { g.beginPath(); g.arc(rnd(i * 17) * 512, 60 + rnd(i * 23) * 380, 1.8, 0, 7); g.fill(); }
           g.fillStyle = th.far;
         }
       } else if (tema === "neve") { // montanhas nevadas
@@ -3913,6 +4697,15 @@ if (typeof document !== "undefined") {
           g.beginPath(); g.moveTo(x - w, VH); g.lineTo(x, VH - h); g.lineTo(x + w, VH); g.closePath(); g.fill();
         }
         g.fillRect(0, VH - 22, 384, 22);
+      } else if (CRYSTAL_THEMES[tema]) { // aglomerados de cristais próximos
+        g.fillRect(0, VH - 20, 384, 20);
+        for (let i = 0; i < 7; i++) {
+          const x = 20 + i * 56 + rnd(i * 13) * 16, h = 34 + rnd(i * 5) * 58, w = 10 + rnd(i) * 8;
+          g.beginPath(); g.moveTo(x - w, VH); g.lineTo(x, VH - h); g.lineTo(x + w, VH); g.closePath(); g.fill();
+          g.fillStyle = "rgba(139,233,255,.5)";
+          g.beginPath(); g.moveTo(x, VH - h); g.lineTo(x + w * 0.5, VH - h * 0.35); g.lineTo(x, VH - h * 0.5); g.closePath(); g.fill();
+          g.fillStyle = th.mid;
+        }
       } else if (tema === "noite") { // colinas escuras
         for (const [cx, r, by] of [[60, 96, 528], [210, 120, 540], [350, 92, 524], [-40, 92, 524], [460, 96, 528]]) {
           g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
@@ -4087,7 +4880,15 @@ if (typeof document !== "undefined") {
   function drawBackground(L, th, t) {
     ctx.fillStyle = skyGrad(L.tema, th); ctx.fillRect(0, 0, VW, VH);
     const tema = L.tema;
-    if (tema === "fortaleza" || tema === "noite") {
+    if (CRYSTAL_THEMES[tema]) { // gruta de cristais: estrela-cristal a brilhar
+      drawLayer(starTile(), 0.12, 0);
+      const mx = 800 - mod(G.cam.x * 0.03, 80), my = 92;
+      drawGlow(mx, my, 120, th.glow, 0.9);
+      ctx.fillStyle = th.sun;
+      ctx.beginPath(); ctx.moveTo(mx, my - 34); ctx.lineTo(mx + 20, my); ctx.lineTo(mx, my + 34); ctx.lineTo(mx - 20, my); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.75)";
+      ctx.beginPath(); ctx.moveTo(mx, my - 34); ctx.lineTo(mx + 20, my); ctx.lineTo(mx, my); ctx.closePath(); ctx.fill();
+    } else if (tema === "fortaleza" || tema === "noite") {
       drawLayer(starTile(), 0.12, 0);
       const mx = 800 - mod(G.cam.x * 0.03, 80), my = 84;
       drawGlow(mx, my, 90, th.glow, 0.8);
@@ -4107,7 +4908,7 @@ if (typeof document !== "undefined") {
     drawLayer(farTile(tema, th), 0.25, 0);
     // nuvens a derivar devagar, espaçadas de forma determinística:
     // várias já visíveis no primeiro ecrã de cada fase (incl. arranque da Fase 1)
-    const nClouds = tema === "fortaleza" ? 2 : 6;
+    const nClouds = CRYSTAL_THEMES[tema] ? 0 : tema === "fortaleza" ? 2 : 6;
     const span = VW + 360, spacing = span / nClouds;
     for (let i = 0; i < nClouds; i++) {
       const sp = cloudSprite(i % 3);
@@ -4121,7 +4922,17 @@ if (typeof document !== "undefined") {
     ctx.globalAlpha = 1;
     drawLayer(midTile(tema, th), 0.5, 0);
     // partículas ambientes determinísticas (sem estado, custo baixo)
-    if (tema === "arena") {
+    if (CRYSTAL_THEMES[tema]) { // poeira luminosa a flutuar na gruta
+      for (let i = 0; i < 24; i++) {
+        const seed = i * 41.3;
+        const x = mod(rnd(seed) * VW + Math.sin(t * 0.7 + seed) * 22, VW);
+        const y = mod(rnd(seed + 1) * VH - t * (8 + rnd(seed + 2) * 10), VH);
+        ctx.globalAlpha = 0.3 + 0.5 * Math.abs(Math.sin(t * 1.4 + seed));
+        ctx.fillStyle = i % 3 ? "#8be9ff" : "#c9b8ff";
+        ctx.beginPath(); ctx.arc(x, y, 1.8, 0, 7); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    } else if (tema === "arena") {
       for (let i = 0; i < 26; i++) {
         const kind = i % 3, seed = i * 37.7;
         let x, y;
@@ -4268,6 +5079,7 @@ if (typeof document !== "undefined") {
     else if (id === "correnteza") { ctx.beginPath(); ctx.moveTo(-10, -4); ctx.quadraticCurveTo(-5, -8, 0, -4); ctx.quadraticCurveTo(5, 0, 10, -4); ctx.moveTo(-10, 3); ctx.quadraticCurveTo(-5, -1, 0, 3); ctx.quadraticCurveTo(5, 7, 10, 3); ctx.stroke(); }
     else if (id === "chuva") { ctx.beginPath(); ctx.arc(-3, -5, 5.4, 0, 7); ctx.arc(3.4, -6.4, 6.4, 0, 7); ctx.fill(); ctx.beginPath(); ctx.moveTo(-6, 2); ctx.lineTo(-7.4, 7); ctx.moveTo(0, 2); ctx.lineTo(-1.4, 7); ctx.moveTo(6, 2); ctx.lineTo(4.6, 7); ctx.stroke(); }
     else if (id === "vendaval") { ctx.beginPath(); ctx.moveTo(-11, -4); ctx.lineTo(3, -4); ctx.arc(5.4, -4, 2.8, Math.PI, 0); ctx.moveTo(-11, 1); ctx.lineTo(7, 1); ctx.arc(8.6, 1, 2.2, Math.PI, 0); ctx.moveTo(-11, 6); ctx.lineTo(-1, 6); ctx.stroke(); }
+    else if (id === "lume") { ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(6, -2); ctx.lineTo(0, 11); ctx.lineTo(-6, -2); ctx.closePath(); ctx.fill(); ctx.beginPath(); ctx.moveTo(-11, -9); ctx.lineTo(-8, -6); ctx.moveTo(11, -9); ctx.lineTo(8, -6); ctx.moveTo(-12, 1); ctx.lineTo(-8, 1); ctx.moveTo(12, 1); ctx.lineTo(8, 1); ctx.stroke(); }
     else { ctx.font = "bold 15px system-ui"; ctx.textAlign = "center"; ctx.fillText("?", 0, 5); }
     ctx.restore();
   }
@@ -4498,6 +5310,8 @@ if (typeof document !== "undefined") {
         ctx.beginPath(); ctx.arc(bx, by, 2.6, 0, 7); ctx.fill();
       }
     } });
+    // cristais da Fase 5: contornos fantasma, interruptores, espelhos, alvos e luz
+    seg(() => drawCrystalWorld(t, vis));
     // plataformas
     for (const s of solids()) { if (vis(s.x, s.w)) seg(() => drawPlat(s, th, t, L.tema)); }
     // rampas e loops (peças de pista do pacote velocidade)
@@ -4561,7 +5375,7 @@ if (typeof document !== "undefined") {
     // bandeira final a ondular (na arena, só aparece quando o golem cai)
     seg(() => {
     const b = L.bandeira;
-    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead))) {
+    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead))) {
       drawGlow(b.x + 16, b.y - 92, 52, "rgba(255,220,120,.45)", 0.7);
       ctx.strokeStyle = "#37474f"; ctx.lineWidth = 4.4; ctx.lineCap = "round";
       ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - 112); ctx.stroke();
@@ -4709,6 +5523,29 @@ if (typeof document !== "undefined") {
         ctx.restore();
         continue;
       }
+      if (e.tipo === "eco" || e.tipo === "ecoFrag") { // eco de cristal: estilhaço flutuante
+        const dyingE = e.dying > 0;
+        const ex2 = e.x + e.w / 2, ey2 = (dyingE ? e.y : e.py) + e.h / 2;
+        ctx.save();
+        if (dyingE) ctx.globalAlpha = Math.min(1, e.dying * 3);
+        else if (e.spawnT > 0) ctx.globalAlpha = 1 - e.spawnT / LIGHT.ECHO_SPAWN_TELEGRAPH * 0.7;
+        else if (e.tipo === "ecoFrag") ctx.globalAlpha = Math.min(1, e.ttl);
+        drawGlow(ex2, ey2, e.tipo === "eco" ? 34 : 22, "rgba(160,130,255,.45)", 0.7);
+        ctx.translate(ex2, ey2); ctx.rotate(Math.sin(t * 1.8 + e.x * 0.05) * 0.22);
+        const R = e.tipo === "eco" ? 15 : 10;
+        const eg2 = ctx.createLinearGradient(0, -R, 0, R);
+        eg2.addColorStop(0, "#e6d9ff"); eg2.addColorStop(1, "#7e57c2");
+        ctx.fillStyle = eg2;
+        ctx.beginPath(); ctx.moveTo(0, -R); ctx.lineTo(R * 0.72, 0); ctx.lineTo(0, R); ctx.lineTo(-R * 0.72, 0); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,.65)";
+        ctx.beginPath(); ctx.moveTo(0, -R); ctx.lineTo(R * 0.72, 0); ctx.lineTo(0, 0); ctx.closePath(); ctx.fill();
+        if (e.tipo === "eco" && !dyingE) { // olhinho no núcleo
+          ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(e.dir * 2, -1, 3.6, 0, 7); ctx.fill();
+          ctx.fillStyle = "#2b1b4d"; ctx.beginPath(); ctx.arc(e.dir * 2.8, -0.6, 1.8, 0, 7); ctx.fill();
+        }
+        ctx.restore();
+        continue;
+      }
       const dying = e.dying > 0;
       const flat = dying ? Math.max(0.18, e.dying / 0.45) : 1;
       const cxE = e.x + e.w / 2, baseY = e.y + e.h;
@@ -4758,6 +5595,8 @@ if (typeof document !== "undefined") {
     seg(() => drawSerpent(t));
     seg(() => drawPhoenix(t));
     seg(() => drawEagle(t));
+    seg(() => drawGuardian(t));
+    seg(() => drawBeams(t)); // feixes por cima do chefe, atrás do jogador
     // fantasmas do dash (atrás do jogador)
     seg(() => {
       for (const pt of G.particles) {
@@ -4767,6 +5606,14 @@ if (typeof document !== "undefined") {
         ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2); ctx.fill();
       }
       ctx.globalAlpha = 1;
+    });
+    seg(() => { // Lume ativo: halo de luz intensa à volta da Faísca
+      if (G.lumeT > 0 && G.player) {
+        const p = G.player;
+        drawGlow(p.x + p.w / 2, p.y + p.h / 2, 130, "rgba(201,184,255,.5)", 0.85);
+        ctx.strokeStyle = "rgba(230,217,255,.7)"; ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.arc(p.x + p.w / 2, p.y + p.h / 2, 44 + Math.sin(t * 5) * 4, 0, 7); ctx.stroke();
+      }
     });
     // o jogador desenha-se sempre: se o desenho detalhado falhar, cai para
     // uma Faísca simples mas visível (nunca desaparece do ecrã)
@@ -4821,8 +5668,244 @@ if (typeof document !== "undefined") {
       ctx.globalAlpha = 1;
     });
     try { ctx.restore(); } catch (_) {}
+    seg(() => drawDarkness(t)); // escuridão por cima do mundo, por baixo da barra/vinheta
     drawBossBar(); // barra de vida do chefe (espaço de ecrã)
     ctx.drawImage(vignette(), 0, 0); // vinheta + luz suave por cima de tudo
+  }
+
+  // ---------- desenho da Fase 5: cristais, feixes, escuridão e Guardião ----------
+  function crystalShard(x, yBase, h, w, corTop, corBot) {
+    const grd = ctx.createLinearGradient(x, yBase - h, x, yBase);
+    grd.addColorStop(0, corTop); grd.addColorStop(1, corBot);
+    ctx.fillStyle = grd;
+    ctx.beginPath(); ctx.moveTo(x - w, yBase); ctx.lineTo(x, yBase - h); ctx.lineTo(x + w, yBase); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.55)";
+    ctx.beginPath(); ctx.moveTo(x, yBase - h); ctx.lineTo(x + w * 0.45, yBase - h * 0.3); ctx.lineTo(x, yBase - h * 0.45); ctx.closePath(); ctx.fill();
+  }
+  function drawCrystalWorld(t, vis) {
+    const L = G.level;
+    if (!L._groups) return;
+    // contornos fantasma das plataformas/portas inativas (sempre legíveis)
+    for (const s of L._crystals || []) {
+      if (!s.gone || !vis(s.x, s.w)) continue;
+      ctx.save();
+      ctx.globalAlpha = 0.4 + Math.sin(t * 2.2 + s.x) * 0.1;
+      ctx.strokeStyle = "#b39ddb"; ctx.lineWidth = 2;
+      ctx.setLineDash([6, 5]);
+      roundRect(s.x, s.y, s.w, s.h, 4); ctx.stroke();
+      ctx.restore();
+    }
+    // cristais de luz fixos (guias luminosos nas zonas escuras)
+    for (const c of L.cristaisLuz || []) {
+      if (!vis(c.x - 30, 60)) continue;
+      drawGlow(c.x, c.y, 64, "rgba(139,233,255,.5)", 0.8 + Math.sin(t * 2 + c.x) * 0.15);
+      crystalShard(c.x, c.y + 16, 34, 11, "#e6fbff", "#4db8e8");
+      crystalShard(c.x - 12, c.y + 16, 20, 7, "#c9b8ff", "#7e57c2");
+    }
+    // interruptores de cristal (aceso ciano / apagado violeta)
+    for (const sw of L.interruptores || []) {
+      if (!vis(sw.x - 30, 60)) continue;
+      const on = L._groups[sw.group];
+      drawGlow(sw.x, sw.y - 24, on ? 54 : 30, on ? "rgba(139,233,255,.55)" : "rgba(150,120,220,.3)", 0.75 + Math.sin(t * 2.6 + sw.x) * 0.15);
+      crystalShard(sw.x, sw.y, 46, 13, on ? "#e6fbff" : "#b39ddb", on ? "#3a9bd4" : "#5e35b1");
+      ctx.fillStyle = on ? "#8be9ff" : "rgba(230,217,255,.5)";
+      ctx.beginPath(); ctx.arc(sw.x, sw.y - 26, 4.5 + Math.sin(t * 3 + sw.x) * 0.8, 0, 7); ctx.fill();
+    }
+    // espelhos de cristal
+    for (const m of L.espelhos || []) {
+      if (!vis(m.x - 30, 60)) continue;
+      drawGlow(m.x, m.y, 40, "rgba(174,233,255,.4)", 0.7);
+      ctx.save(); ctx.translate(m.x, m.y); ctx.rotate(m.ori === "/" ? -Math.PI / 4 : Math.PI / 4);
+      ctx.fillStyle = "#aee9ff"; roundRect(-22, -5, 44, 10, 4); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.85)"; roundRect(-22, -5, 44, 3.4, 2); ctx.fill();
+      ctx.fillStyle = "#5e35b1"; roundRect(-26, -8, 5, 16, 2); ctx.fill(); roundRect(21, -8, 5, 16, 2); ctx.fill();
+      ctx.restore();
+    }
+    // cristais-alvo dos feixes
+    for (const tg of L.alvos || []) {
+      if (!vis(tg.x - 30, 60)) continue;
+      drawGlow(tg.x, tg.y, tg.lit ? 66 : 34, tg.lit ? "rgba(139,233,255,.6)" : "rgba(150,120,220,.3)", 0.8);
+      ctx.save(); ctx.translate(tg.x, tg.y); ctx.rotate(Math.sin(t * 1.6 + tg.x) * 0.15);
+      ctx.fillStyle = tg.lit ? "#aee9ff" : "#8a6fc9";
+      ctx.beginPath(); ctx.moveTo(0, -16); ctx.lineTo(11, 0); ctx.lineTo(0, 16); ctx.lineTo(-11, 0); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.8)";
+      ctx.beginPath(); ctx.moveTo(0, -16); ctx.lineTo(11, 0); ctx.lineTo(0, 0); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+    // emissores de feixes
+    for (const b of L.feixes || []) {
+      if (!vis(b.x - 30, 60)) continue;
+      const st = beamStateAt(b, G.time);
+      drawGlow(b.x, b.y, st === "on" ? 52 : st === "warn" ? 40 : 24, "rgba(201,184,255,.5)", st === "off" ? 0.4 : 0.85);
+      ctx.fillStyle = "#452e7d"; roundRect(b.x - 11, b.y - 11, 22, 22, 5); ctx.fill();
+      ctx.fillStyle = st === "on" ? "#ffffff" : st === "warn" ? "#c9b8ff" : "#7e6bb5";
+      ctx.beginPath(); ctx.arc(b.x, b.y, 6 + (st === "warn" ? Math.sin(t * 14) * 1.6 : 0), 0, 7); ctx.fill();
+    }
+  }
+  function drawBeamSegs(segs, state, t) {
+    for (const s of segs) {
+      if (state === "warn") { // aviso: linha tracejada a piscar
+        ctx.save();
+        ctx.globalAlpha = 0.45 + Math.sin(t * 16) * 0.25;
+        ctx.strokeStyle = "#c9b8ff"; ctx.lineWidth = 3; ctx.setLineDash([10, 8]);
+        ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.stroke();
+        ctx.restore();
+      } else if (state === "on") { // feixe aceso: halo + núcleo branco
+        ctx.save();
+        ctx.strokeStyle = "rgba(160,130,255,.45)"; ctx.lineWidth = LIGHT.BEAM_W + 10; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.stroke();
+        ctx.strokeStyle = "#aee9ff"; ctx.lineWidth = LIGHT.BEAM_W * 0.62;
+        ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.stroke();
+        ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 4.5;
+        ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+  function drawBeams(t) {
+    const L = G.level;
+    for (const b of L.feixes || []) {
+      const st = beamStateAt(b, G.time);
+      if (st !== "off") drawBeamSegs(beamSegments(L, b), st, t);
+    }
+    const gd = G.guardian;
+    if (gd && !gd.dead && gd.state === "fechado" && gd.beamState !== "off") {
+      drawBeamSegs(guardBeamSegments(gd.beamKind), gd.beamState, t);
+    }
+  }
+  function drawDarkness(t) {
+    const L = G.level, p = G.player;
+    if (!L || !p || !(L.escuridoes || []).length) return;
+    const camX = Math.round(G.cam.x);
+    const zones = L.escuridoes.filter((z) => z.x + z.w > camX && z.x < camX + VW);
+    if (!zones.length) return;
+    const dc = cached("darkness", () => makeCanvas(VW, VH, () => {}));
+    const g = dc.getContext("2d");
+    g.clearRect(0, 0, VW, VH);
+    g.globalCompositeOperation = "source-over";
+    g.fillStyle = "rgba(4,3,16,.90)";
+    for (const z of zones) g.fillRect(z.x - camX, z.y, z.w, z.h);
+    g.globalCompositeOperation = "destination-out";
+    const hole = (wx, wy, r) => {
+      if (!(r > 0)) return;
+      const sx = wx - camX;
+      if (sx < -r || sx > VW + r) return;
+      const grd = g.createRadialGradient(sx, wy, r * 0.35, sx, wy, r);
+      grd.addColorStop(0, "rgba(0,0,0,1)"); grd.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = grd;
+      g.beginPath(); g.arc(sx, wy, r, 0, 7); g.fill();
+    };
+    hole(p.x + p.w / 2, p.y + p.h / 2, lightRadius(G.lumeT) + Math.sin(t * 3) * 4);
+    for (const c of L.cristaisLuz || []) hole(c.x, c.y, LIGHT.CRYSTAL_RADIUS);
+    for (const r of L.aneis || []) if (!r.got) hole(r.x, r.y, 36);
+    for (const sw of L.interruptores || []) hole(sw.x, sw.y - 24, L._groups && L._groups[sw.group] ? 95 : 42);
+    for (const tg of L.alvos || []) if (tg.lit) hole(tg.x, tg.y, 110);
+    const gd = G.guardian;
+    if (gd) {
+      for (const c of gd.crystals) if (c.litT > 0) hole(c.x, c.y, 150);
+      if (gd.state === "aberto") hole(480, GUARD.CORE.y + 24, 180);
+    }
+    g.globalCompositeOperation = "source-over";
+    ctx.drawImage(dc, 0, 0, VW, VH);
+  }
+  function drawGuardian(t) {
+    const gd = G.guardian;
+    if (!gd) return;
+    const box = guardianBodyBox();
+    const cx = 480, core = GUARD.CORE, coreCy = core.y + core.h / 2;
+    const aberto = gd.state === "aberto";
+    const morto = gd.state === "morto";
+    ctx.save();
+    if (morto) ctx.globalAlpha = Math.max(0, Math.min(1, gd.t / 1.2));
+    // cristais laterais com anel de tempo e ensino pulsante
+    for (const c of gd.crystals) {
+      const lit = c.litT > 0;
+      drawGlow(c.x, c.y, lit ? 84 : 38, lit ? "rgba(139,233,255,.6)" : "rgba(150,120,220,.3)", lit ? 0.9 : 0.55);
+      crystalShard(c.x, c.y + 44, 78, 17, lit ? "#e6fbff" : "#b39ddb", lit ? "#3a9bd4" : "#5e35b1");
+      crystalShard(c.x - 16, c.y + 44, 46, 10, lit ? "#c9f4ff" : "#8a6fc9", lit ? "#5bb8e8" : "#452e7d");
+      if (lit) { // anel de tempo restante
+        ctx.strokeStyle = "#8be9ff"; ctx.lineWidth = 4; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.arc(c.x, c.y, 30, -Math.PI / 2, -Math.PI / 2 + (c.litT / GUARD.CRYSTAL_TIME) * Math.PI * 2); ctx.stroke();
+      } else if (!morto && gd.state === "fechado") { // ensino: tocar aqui (▼ / Lume a alternar)
+        const bob = Math.sin(t * 4 + c.x) * 3;
+        ctx.fillStyle = "#fff"; ctx.font = "bold 20px system-ui"; ctx.textAlign = "center";
+        if (Math.floor(t / 1.2) % 2 === 0) ctx.fillText("▼", c.x, c.y - 52 + bob);
+        else drawCardGlyph("lume", c.x, c.y - 58 + bob, 1.1, "#c9b8ff");
+      }
+    }
+    // corpo de cristal com casca
+    drawGlow(cx, coreCy, aberto ? 150 : 90, aberto ? "rgba(139,233,255,.55)" : "rgba(150,120,220,.3)", aberto ? 0.95 : 0.6);
+    const flash = gd.flashT > 0;
+    const bodyGrd = ctx.createLinearGradient(cx, box.y, cx, box.y + box.h);
+    bodyGrd.addColorStop(0, flash ? "#ffffff" : "#8a6fc9"); bodyGrd.addColorStop(1, flash ? "#e6d9ff" : "#452e7d");
+    ctx.fillStyle = bodyGrd;
+    ctx.beginPath(); // tronco facetado
+    ctx.moveTo(box.x + 12, box.y + box.h); ctx.lineTo(box.x + 4, box.y + 34); ctx.lineTo(cx - 16, box.y + 6);
+    ctx.lineTo(cx + 16, box.y + 6); ctx.lineTo(box.x + box.w - 4, box.y + 34); ctx.lineTo(box.x + box.w - 12, box.y + box.h);
+    ctx.closePath(); ctx.fill();
+    // ombros/braços de cristal
+    crystalShard(box.x + 8, box.y + box.h - 8, 66, 13, flash ? "#fff" : "#b39ddb", "#5e35b1");
+    crystalShard(box.x + box.w - 8, box.y + box.h - 8, 66, 13, flash ? "#fff" : "#b39ddb", "#5e35b1");
+    // cabeça-cristal com olhos
+    crystalShard(cx, box.y + 16, 44, 15, flash ? "#fff" : "#c9b8ff", "#7e57c2");
+    if (!morto) {
+      ctx.fillStyle = aberto ? "#ffffff" : "#8be9ff";
+      const eyeY = box.y - 12;
+      ctx.beginPath(); ctx.arc(cx - 6, eyeY, 2.6, 0, 7); ctx.arc(cx + 6, eyeY, 2.6, 0, 7); ctx.fill();
+    }
+    // casca: duas placas que abrem para os lados
+    const open = aberto ? 30 : 0;
+    ctx.fillStyle = flash ? "#ffffff" : "#5e35b1";
+    ctx.beginPath(); ctx.moveTo(cx - open, core.y - 8); ctx.lineTo(cx - 34 - open, core.y + 14); ctx.lineTo(cx - 30 - open, core.y + core.h + 12); ctx.lineTo(cx - open, core.y + core.h + 4); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(cx + open, core.y - 8); ctx.lineTo(cx + 34 + open, core.y + 14); ctx.lineTo(cx + 30 + open, core.y + core.h + 12); ctx.lineTo(cx + open, core.y + core.h + 4); ctx.closePath(); ctx.fill();
+    // núcleo
+    if (aberto) {
+      const pulse = 1 + Math.sin(t * 9) * 0.1;
+      ctx.save(); ctx.translate(cx, coreCy); ctx.scale(pulse, pulse);
+      const cg = ctx.createRadialGradient(0, -6, 3, 0, 0, 30);
+      cg.addColorStop(0, "#ffffff"); cg.addColorStop(0.55, "#aee9ff"); cg.addColorStop(1, "#3a7bd4");
+      ctx.fillStyle = cg;
+      ctx.beginPath(); ctx.moveTo(0, -26); ctx.lineTo(20, 0); ctx.lineTo(0, 26); ctx.lineTo(-20, 0); ctx.closePath(); ctx.fill();
+      ctx.restore();
+      ctx.strokeStyle = "#8be9ff"; ctx.lineWidth = 4; ctx.lineCap = "round"; // anel do tempo do núcleo
+      ctx.beginPath(); ctx.arc(cx, coreCy, 40, -Math.PI / 2, -Math.PI / 2 + Math.max(0, gd.t / GUARD.OPEN_TIME) * Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = "#fff"; ctx.font = "bold 22px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("▼", cx, core.y - 22 + Math.sin(t * 5) * 3);
+    } else if (!morto) {
+      ctx.fillStyle = "rgba(230,217,255,.5)";
+      ctx.beginPath(); ctx.moveTo(cx, coreCy - 15); ctx.lineTo(cx + 11, coreCy); ctx.lineTo(cx, coreCy + 15); ctx.lineTo(cx - 11, coreCy); ctx.closePath(); ctx.fill();
+    }
+    if (morto) { // estilhaços a cair
+      ctx.fillStyle = "#b39ddb";
+      for (let i = 0; i < 7; i++) {
+        const sx = cx + Math.sin(i * 2.4) * (26 + i * 6), sy = box.y + 30 + (1.6 - gd.t) * 60 + i * 9;
+        ctx.beginPath(); ctx.moveTo(sx, sy - 8); ctx.lineTo(sx + 6, sy + 6); ctx.lineTo(sx - 6, sy + 6); ctx.closePath(); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+  function drawGuardianBar() {
+    const gd = G.guardian;
+    if (!gd || G.screen !== "game") return;
+    const w = 430, x = (VW - w) / 2, y = 12;
+    ctx.fillStyle = "rgba(16,8,38,.55)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(T("guardianName"), VW / 2, y + 13);
+    ctx.fillStyle = "rgba(255,255,255,.2)"; roundRect(x, y + 19, w, 13, 6); ctx.fill();
+    const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+    grad.addColorStop(0, "#c9b8ff"); grad.addColorStop(1, "#3a7bd4");
+    ctx.fillStyle = grad;
+    if (gd.barW > 0.01) { roundRect(x, y + 19, Math.max(12, w * gd.barW), 13, 6); ctx.fill(); }
+    ctx.strokeStyle = "rgba(16,8,38,.6)"; ctx.lineWidth = 1.6;
+    for (let i = 1; i < 5; i++) { ctx.beginPath(); ctx.moveTo(x + (w / 5) * i, y + 19); ctx.lineTo(x + (w / 5) * i, y + 32); ctx.stroke(); }
+    const msg = gd.msgT > 0 ? T(gd.msgKey) : (!gd.stompedOnce && !gd.dead ? T("guardianHint") : "");
+    if (msg) {
+      ctx.font = "bold 15px system-ui";
+      const mw = ctx.measureText(msg).width + 28;
+      ctx.fillStyle = "rgba(255,243,214,.94)"; roundRect((VW - mw) / 2, y + 48, mw, 30, 9); ctx.fill();
+      ctx.strokeStyle = "#c9a35f"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = "#5a3d08"; ctx.fillText(msg, VW / 2, y + 69);
+    }
   }
 
   function drawBoss(t) {
@@ -5278,7 +6361,8 @@ if (typeof document !== "undefined") {
   }
   function drawEagleBar() {
     const eg = G.eagle;
-    if (!eg || G.screen !== "game") return;
+    if (!eg) { drawGuardianBar(); return; }
+    if (G.screen !== "game") return;
     const w = 430, x = (VW - w) / 2, y = 12;
     ctx.fillStyle = "rgba(14,26,44,.55)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
     ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
@@ -5397,6 +6481,30 @@ if (typeof document !== "undefined") {
   }
 
   function drawPlat(s, th, t, tema) {
+    if (s.type === "cristal") { // plataforma de cristal ativa (a inativa é contorno fantasma)
+      const on = G.level && G.level._groups && G.level._groups[s.group];
+      drawGlow(s.x + s.w / 2, s.y + 8, s.w * 0.55, on ? "rgba(139,233,255,.35)" : "rgba(179,157,219,.3)", 0.75 + Math.sin(t * 2.4 + s.x) * 0.15);
+      const grd = ctx.createLinearGradient(s.x, s.y, s.x, s.y + s.h);
+      grd.addColorStop(0, on ? "#aee9ff" : "#c9b8ff"); grd.addColorStop(1, on ? "#3a7bd4" : "#5e35b1");
+      ctx.fillStyle = grd;
+      ctx.beginPath();
+      ctx.moveTo(s.x + 6, s.y + s.h); ctx.lineTo(s.x + 14, s.y); ctx.lineTo(s.x + s.w - 14, s.y); ctx.lineTo(s.x + s.w - 6, s.y + s.h); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.8)"; roundRect(s.x + 10, s.y + 2, s.w - 20, 4, 2); ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,.45)"; ctx.lineWidth = 1.6;
+      for (let x = s.x + 26; x < s.x + s.w - 14; x += 26) { ctx.beginPath(); ctx.moveTo(x, s.y + 3); ctx.lineTo(x - 5, s.y + s.h - 3); ctx.stroke(); }
+      return;
+    }
+    if (s.type === "porta") { // porta de cristal fechada (aberta vira contorno fantasma)
+      drawGlow(s.x + s.w / 2, s.y + s.h / 2, 60, "rgba(179,157,219,.35)", 0.7);
+      const grd = ctx.createLinearGradient(s.x, s.y, s.x + s.w, s.y);
+      grd.addColorStop(0, "#7e57c2"); grd.addColorStop(0.5, "#b39ddb"); grd.addColorStop(1, "#5e35b1");
+      ctx.fillStyle = grd; roundRect(s.x, s.y, s.w, s.h, 5); ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,.5)"; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.moveTo(s.x + s.w / 2, s.y + 6); ctx.lineTo(s.x + s.w / 2, s.y + s.h - 6); ctx.stroke();
+      ctx.fillStyle = "#e6d9ff";
+      ctx.beginPath(); ctx.moveTo(s.x + s.w / 2, s.y + s.h / 2 - 16); ctx.lineTo(s.x + s.w / 2 + 9, s.y + s.h / 2); ctx.lineTo(s.x + s.w / 2, s.y + s.h / 2 + 16); ctx.lineTo(s.x + s.w / 2 - 9, s.y + s.h / 2); ctx.closePath(); ctx.fill();
+      return;
+    }
     if (s.type === "nuvem") { // plataforma de nuvem fofa (temporária desvanece)
       const stress = s.temp ? Math.min(1, (s.standT || 0) / WIND.CLOUD_STAND) : 0;
       ctx.globalAlpha = 1 - stress * 0.35;
@@ -5818,6 +6926,8 @@ if (typeof document !== "undefined") {
     bandeira: '<svg viewBox="0 0 24 24"><path d="M5 22V3m0 1h12l-3 4 3 4H5" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     correnteza: '<svg viewBox="0 0 24 24"><path d="M2 9c2.5-2 5-2 7.5 0s5 2 7.5 0 3.5-1.6 5-.8M2 15c2.5-2 5-2 7.5 0s5 2 7.5 0 3.5-1.6 5-.8" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>',
     chuva: '<svg viewBox="0 0 24 24"><path d="M7 15a4.5 4.5 0 1 1 .8-8.9A5.5 5.5 0 0 1 18.5 8 3.8 3.8 0 0 1 17.5 15z" fill="currentColor"/><path d="M8 18l-1 2.4M12.5 18l-1 2.4M17 18l-1 2.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+    vendaval: '<svg viewBox="0 0 24 24"><path d="M3 8h12a2.8 2.8 0 1 0-2.8-2.8M3 12.5h16a2.6 2.6 0 1 1-2.6 2.6M3 17h8" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>',
+    lume: '<svg viewBox="0 0 24 24"><path d="M12 2l6 9-6 11L6 11z" fill="currentColor"/><path d="M3 5l2.4 2.4M21 5l-2.4 2.4M2 12h3.4M18.6 12H22" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   };
 
   function renderHand() {
@@ -5898,7 +7008,7 @@ if (typeof document !== "undefined") {
       if (ph.bonus.length) order.splice(2, 0, ...ph.bonus); // bónus após o 2.º nível da fase
       for (const i of order) {
         const L = LEVELS[i];
-        if (L.boss || L.boss2 || L.boss3 || L.boss4) {
+        if (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5) {
           const hb = document.createElement("div");
           hb.className = "mundo-titulo mundo-chefe";
           hb.textContent = T("finalBoss");
@@ -5908,12 +7018,12 @@ if (typeof document !== "undefined") {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.dataset.level = i;
-        btn.className = "fase-btn" + (locked ? " trancada" : "") + ((L.boss || L.boss2 || L.boss3 || L.boss4) ? " chefe" : "") + (L.bonus ? " bonus" : "");
+        btn.className = "fase-btn" + (locked ? " trancada" : "") + ((L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5) ? " chefe" : "") + (L.bonus ? " bonus" : "");
         btn.disabled = locked;
         const st = save.stars[i] || 0;
         btn.classList.add("tema-" + L.tema);
         const titulo = L.bonus ? T("bonusTitle", { name: levelName(LANG, i) }) : T("levelTitle", { n: localNumber(i), name: levelName(LANG, i) });
-        const selo = (L.boss || L.boss2 || L.boss3 || L.boss4) ? `<span class="fase-selo">${T("bossSeal")}</span>` : L.bonus ? `<span class="fase-selo selo-bonus">${T("bonusSeal")}</span>` : "";
+        const selo = (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5) ? `<span class="fase-selo">${T("bossSeal")}</span>` : L.bonus ? `<span class="fase-selo selo-bonus">${T("bonusSeal")}</span>` : "";
         const direita = locked ? (L.bonus ? T("lockedBonus") : T("lockedPrev")) : "★".repeat(st) + "☆".repeat(3 - st);
         btn.innerHTML = `<span class="fase-info"><span class="fase-mini" aria-hidden="true"></span><strong>${titulo}</strong>${selo}</span><span class="fase-estrelas">${direita}</span>`;
         btn.addEventListener("click", () => startLevel(i));
@@ -6011,7 +7121,7 @@ if (typeof document !== "undefined") {
   // se o servidor tiver uma versão mais nova, recarrega uma única vez
   // (guarda em sessionStorage contra ciclos), para nunca ficar preso numa
   // build antiga em cache no telemóvel
-  const BUILD_VERSION = "17";
+  const BUILD_VERSION = "18";
   function checkVersion() {
     try {
       if (typeof fetch !== "function") return;
