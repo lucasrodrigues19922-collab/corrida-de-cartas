@@ -24,6 +24,7 @@ const PHYS = {
   PLAYER_W: 34,
   PLAYER_H: 38,
   WORLD_H: 620,        // abaixo disto = caiu no buraco
+  WORLD_TOP: -60,      // acima disto (p.y + p.h < WORLD_TOP) = caiu para cima (Fase 7)
 };
 function maxJumpHeight(v) { v = v || PHYS.JUMP; return (v * v) / (2 * PHYS.GRAV); }
 function airtimeToRise(rise, v) {
@@ -534,7 +535,7 @@ const NATURE = {
   VINE_WARN: 1.0,         // aviso de crescimento (>= 1s)
   VINE_GROW: 1.8,         // crescimento até ao topo/extensão total
   VINE_HOLD: 2.2,         // vinha crescida (tempo de sair)
-  VINE_RETRACT_WARN: 0.8, // aviso de recolhimento (folhas murcham)
+  VINE_RETRACT_WARN: 1.0, // aviso de recolhimento (folhas murcham) — piso de telegrafia da casa (>= 0,9s)
   VINE_RETRACT: 2.0,      // recolhimento lento (dá tempo de voltar)
   VINE_MAX_SPEED: 140,    // teto de velocidade de crescimento/recolhimento
   VINE_MIN_W: 120,        // largura mínima segura de uma vinha
@@ -623,6 +624,242 @@ function treeSeasonAttack(season) { // ataque de cada estação (primavera = res
   return season === "verao" ? "pollen" : season === "outono" ? "roots" : season === "inverno" ? "pollen" : null;
 }
 
+// Leviatã Lunar (chefe da Fase 7): emerge das bacias de água (gravidade
+// normal) ou desce do teto (invertida), cospe jatos de maré com balística
+// espelhada e baixa a cabeça para a pisada dos dois lados. A cada 2 pisadas
+// inverte a gravidade da arena com aviso de 1s. Números de justiça do
+// Guardião/Árvore (janela 3,6s, telegrafias >= 0,9s), nunca os da Serpente.
+const LEVI = {
+  HP: 5, HEAD_W: 72, HEAD_H: 56,
+  POINTS: [150, 810],          // colunas de emergência (bacias de água)
+  LOW_Y: 396,                  // topo da cabeça baixa, gravidade normal (pisável do chão)
+  HIGH_Y: 320,                 // topo da cabeça emergida (cospe)
+  LOW_Y_INV: 88,               // topo da cabeça baixa invertida (face inferior a 144)
+  HIGH_Y_INV: 164,             // topo da cabeça descida do teto (cospe)
+  WATER_Y: 470,                // superfície das bacias da arena
+  CEIL_FACE: 80,               // face inferior do teto andável
+  FLOOR_Y: 460,                // topo do chão central
+  EMERGE_WARN: 0.9,            // telegrafia de emergência (bolhas/sombra) >= 0,9s
+  SPIT_WARN: 0.9,              // telegrafia dos jatos (cabeça recua + mira) >= 0,9s
+  FLIP_WARN: 1.0,              // aviso de inversão de gravidade >= 1s
+  LOW_TIME: 3.6,               // janela de cabeça baixa (>= 3,4s)
+  RISE_TIME: 0.5,              // tempo a emergir/descer
+  SUBMERGE: [1.6, 1.2],        // pausa submersa por fase (uma aceleração)
+  JETS: [2, 3],                // jatos por emergência, por fase
+  JET_GAP: [0.55, 0.45],       // espaçamento entre jatos, por fase
+  JET_GRAV: 1200, JET_R: 10,
+  JET_MIN_T: 1.15,             // tempo de voo mínimo do jato (reação + fuga)
+  BOUNCE: 620, INVULN_AFTER: 1.0,
+  MIN_REACTION: 1.0,
+  STOMP_MARGIN: 10,            // margem lateral extra da pisada na cabeça
+  CYCLE_PACK_X: [360, 600],    // pacote de Âncora garantido por ciclo (lado do jogador)
+  CYCLE_PACK_Y: 420,           // pacote no chão central
+  CYCLE_PACK_Y_INV: 104,       // pacote junto ao teto (gravidade invertida)
+  REFUGE_ZONES: [[72, 308], [652, 888]], // colunas de refúgio (chão+teto) que os jatos nunca cobrem
+};
+function leviPhase(hp) { return hp <= 3 ? 1 : 0; } // acelera só à 2ª pisada
+function leviJetFlightTime(dx) { return Math.max(LEVI.JET_MIN_T, Math.min(1.5, Math.abs(dx) / 380)); }
+function leviJetVelocity(x0, y0, x1, y1, grav) { // balística espelhada pela gravidade atual
+  const T = leviJetFlightTime(x1 - x0), g = LEVI.JET_GRAV * (grav < 0 ? -1 : 1);
+  return { vx: (x1 - x0) / T, vy: (y1 - y0 - 0.5 * g * T * T) / T, T };
+}
+function leviJetTargetX(tx) { // o alvo do jato nunca cai numa coluna de refúgio
+  let x = tx;
+  for (const [z0, z1] of LEVI.REFUGE_ZONES) {
+    if (x > z0 && x < z1) x = (x - z0 < z1 - x) ? z0 : z1;
+  }
+  return Math.max(20, Math.min(940, x));
+}
+function leviHeadBox(x, grav, low) { // caixa da cabeça num dos lados da gravidade
+  const y = grav < 0 ? (low ? LEVI.LOW_Y_INV : LEVI.HIGH_Y_INV) : (low ? LEVI.LOW_Y : LEVI.HIGH_Y);
+  return { x: x - LEVI.HEAD_W / 2, y, w: LEVI.HEAD_W, h: LEVI.HEAD_H };
+}
+
+
+// ---------------- Fase 7: Marés da Lua — fundação gravDir (puro) ----------------
+// Gravidade invertida por zonas: p.grav = +1 (normal) ou -1 (invertida).
+// Toda a física espelha em torno da «face da superfície»: com grav>0 a
+// superfície é o topo da plataforma (pés); com grav<0 é a face inferior
+// (cabeça). Caminho rápido: grav===1 é byte-equivalente ao comportamento
+// das Fases 1–6. A inversão só ativa em níveis com moon:true.
+const MOON = {
+  ANCHOR_TIME: 5,        // carta Âncora: gravidade normal garantida (s)
+  FLIP_WARN: 1.0,        // aviso de inversão de gravidade do Leviatã (>= 1s)
+  EMERGE_WARN: 0.9,      // telegrafia de emergência do Leviatã (>= 0,9s)
+  MIN_REACTION: 1.0,
+  TRANSITION_MIN: 120,   // largura mínima de plataforma de transição (px)
+  CEIL_MIN_Y: 20,        // faixa visível dos tetos andáveis: face inferior em [20, 160], y >= 0
+  CEIL_MAX_Y: 160,
+  TIDE_PERIOD: 14,       // ciclo completo da maré (s) = baixa+subida+alta+descida
+  TIDE_LOW_T: 4,         // maré baixa parada (s)
+  TIDE_RISE_T: 3,        // subida da maré (s)
+  TIDE_HIGH_T: 4,        // maré alta parada (s)
+  TIDE_FALL_T: 3,        // descida da maré (s)
+  TIDE_RISE: 3,          // alias de TIDE_RISE_T (nome da fundação)
+  TIDE_FALL: 3,          // alias de TIDE_FALL_T
+  TIDE_RISE_MAX: 55,     // teto de velocidade de subida vencível (px/s)
+  TIDE_MAX_RISE_SPEED: 55, // alias de TIDE_RISE_MAX
+  TIDE_MIN_DEPTH: 50,    // profundidade mínima para a maré ser nadável (px)
+  WADE_MAX: 50,          // profundidade máxima a vau (de pé no fundo, sem nadar)
+  TIDE_DANGER_DEPTH: 100, // profundidade a partir da qual é preciso refúgio (px)
+  SWIM_EXIT_GAP: 120,    // vão máximo conservador da saída a nado (px)
+  MEDUSA_W: 44,          // caixa da medusa lunar (px)
+  MEDUSA_H: 30,
+  MEDUSA_MIN_PERIOD: 2.2, // senoide da medusa: período são (s)
+  MEDUSA_MAX_PERIOD: 8,
+  MEDUSA_MAX_AMP: 56,    // amplitude vertical máxima (px)
+  MEDUSA_MAX_VSPEED: 120, // velocidade vertical máxima (px/s)
+  MEDUSA_STOMP_MARGIN: 8, // margem lateral da pisada, estilo chefe (px)
+  // Runtime (etapa 4): marés, cristais, medusa e Âncora
+  TIDE_CURRENT: 75,      // corrente horizontal da maré a subir/descer (px/s, <= 90)
+  SWIM_BUOY: 160,        // impulso de flutuação ao engatar o nado submerso de pé (px/s)
+  GRAV_SWITCH_CD: 0.8,   // arrefecimento do cristal de gravidade (padrão F5)
+  GRAV_TELEGRAPH: 0.3,   // ciclo de pisca do telégrafo de inversão pendente (s)
+  ANCHOR_WARN: 1.0,      // telégrafo da Âncora no último segundo (s)
+  MEDUSA_BOX_W: 34,      // caixa de colisão da medusa (o envelope validado é MEDUSA_W)
+  MEDUSA_BOX_H: 30,
+};
+// Zona de gravidade sob o centro do jogador (fronteira nítida no centro).
+function gravZoneAt(level, player) {
+  if (!level || !player) return null;
+  const zones = level._gravZones || level.gravZones || [];
+  const cx = player.x + player.w / 2, cy = player.y + player.h / 2;
+  for (const z of zones) {
+    if (cx >= z.x && cx < z.x + z.w && cy >= z.y && cy < z.y + z.h) return z;
+  }
+  return null;
+}
+function zoneSwitched(level, zone) { // cristal de gravidade ligado para esta zona?
+  if (!zone) return false;
+  if (zone.switched) return true;
+  const switches = (level && (level._gravSwitches || level.gravSwitches)) || [];
+  for (const sw of switches) {
+    if (!(sw.on || sw.active)) continue;
+    if (sw.zone === zone) return true;
+    if (sw.zoneId != null && zone.id != null && sw.zoneId === zone.id) return true;
+    if (sw.group != null && zone.group != null && sw.group === zone.group) return true;
+  }
+  return false;
+}
+function zoneSign(level, zone) { // sinal efetivo: base (omissão -1) alternado se o cristal estiver ligado
+  const base = zone.sign === 1 || zone.sign === -1 ? zone.sign : -1;
+  return zoneSwitched(level, zone) ? -base : base;
+}
+// Prioridade: Âncora (1) > chefe (gravSign) > nado (1) > zona/cristal > omissão (1).
+// Fora de níveis moon devolve sempre 1 (Fases 1–6 intactas).
+function resolveGravSign(level, player, state) {
+  if (!level || !level.moon) return 1;
+  const st = state || {};
+  if (st.anchorT > 0) return 1;
+  if (st.leviathan && (st.leviathan.gravSign === 1 || st.leviathan.gravSign === -1)) return st.leviathan.gravSign;
+  if (player && player.swimming) return 1; // a água tem superfície para cima
+  const z = gravZoneAt(level, player);
+  if (z) return zoneSign(level, z);
+  return 1;
+}
+// Física espelhada pura (grav=+1 reproduz exatamente os valores atuais).
+function gravStepVy(vy, grav, dt) { // gravidade + FALL_MULT na queda + terminal nos dois sentidos
+  let v = vy + PHYS.GRAV * (vy * grav > 0 ? PHYS.FALL_MULT : 1) * grav * dt;
+  if (v * grav > PHYS.MAX_FALL) v = PHYS.MAX_FALL * grav;
+  return v;
+}
+function jumpVelocity(grav, extra) { return -(PHYS.JUMP + (extra || 0)) * grav; }
+function jumpCutVy(vy, grav) { return vy * grav < -PHYS.JUMP_CUT ? -PHYS.JUMP_CUT * grav : vy; }
+function glideClampVy(vy, grav) { return vy * grav > WIND.GLIDE_FALL ? WIND.GLIDE_FALL * grav : vy; }
+function coyoteStarts(wasGround, onGround, vy, grav) { return wasGround && !onGround && vy * grav >= 0; }
+function bounceVy(v, grav) { return -v * grav; } // impulso para longe da superfície
+function landingY(s, p, grav) { return grav > 0 ? s.y - p.h : s.y + s.h; } // pousa na face da superfície
+function headBumpY(s, p, grav) { return grav > 0 ? s.y + s.h : s.y - p.h; } // impacto de cabeça espelhado
+function sideExempt(p, s, grav) { // isenção lateral: apoiado na face da superfície não bloqueia de lado
+  return grav > 0 ? p.y + p.h <= s.y + 12 : p.y >= s.y + s.h - 12;
+}
+function stompHit(p, box, grav, minVy, depth) { // pisada: cair em direção à superfície, penetração < depth
+  if (!(p.vy * grav > minVy)) return false;
+  const pen = grav > 0 ? (p.y + p.h) - box.y : (box.y + box.h) - p.y;
+  return pen < depth;
+}
+function surfacePlatY(p, h, grav) { // plataforma temporária encostada à face da superfície (Broto/Florescer)
+  return grav > 0 ? p.y + p.h + 2 : p.y - 2 - h;
+}
+function resizedY(p, newH, grav) { // crescer/encolher ancorado na face da superfície
+  return grav > 0 ? p.y - (newH - p.h) : p.y;
+}
+function outOfWorld(p) { return p.y > PHYS.WORLD_H || p.y + p.h < PHYS.WORLD_TOP; }
+// Marés (puro): ciclo fechado derivado de MOON — baixa (TIDE_LOW_T) → subida
+// (TIDE_RISE_T) → alta (TIDE_HIGH_T) → descida (TIDE_FALL_T). tide.period
+// diferente de 14 escala as quatro durações na mesma proporção; tide.phase
+// (0..1) desloca o ciclo. Superfície linear na subida/descida: a velocidade
+// de subida é exatamente (lowY-highY)/TIDE_RISE_T (validada <= TIDE_RISE_MAX).
+function tidePeriodOf(tide) { return tide && Number.isFinite(tide.period) && tide.period > 0 ? tide.period : MOON.TIDE_PERIOD; }
+function tideDurations(tide) {
+  const per = tidePeriodOf(tide), k = per / MOON.TIDE_PERIOD;
+  return { low: MOON.TIDE_LOW_T * k, rise: MOON.TIDE_RISE_T * k, high: MOON.TIDE_HIGH_T * k, fall: MOON.TIDE_FALL_T * k, per };
+}
+function tideU(tide, t) {
+  const per = tidePeriodOf(tide);
+  return (((t + (tide.phase || 0) * per) % per) + per) % per;
+}
+function tideStateAt(tide, t) { // "low" | "rise" | "high" | "fall"
+  const d = tideDurations(tide), u = tideU(tide, t);
+  return u < d.low ? "low" : u < d.low + d.rise ? "rise" : u < d.low + d.rise + d.high ? "high" : "fall";
+}
+function tideSurfaceAt(tide, t) { // y da superfície da água no instante t
+  const d = tideDurations(tide), u = tideU(tide, t), lo = tide.lowY, hi = tide.highY;
+  if (u < d.low) return lo;
+  if (u < d.low + d.rise) return lo + (hi - lo) * ((u - d.low) / d.rise);
+  if (u < d.low + d.rise + d.high) return hi;
+  return hi + (lo - hi) * ((u - d.low - d.rise - d.high) / d.fall);
+}
+function tideRiseSpeed(tide) { return (tide.lowY - tide.highY) / tideDurations(tide).rise; }
+function tideZoneAt(tide, t) { // zona de nado derivada da maré no instante t
+  const s = tideSurfaceAt(tide, t);
+  return { x: tide.x, y: s, w: tide.w, h: tide.baseY - s };
+}
+// Medusa lunar (puro): topo a oscilar em senoide em torno de m.y.
+function medusaTopAt(m, t) {
+  const per = m.period || 3.2;
+  return m.y + (m.amp || 0) * Math.sin(2 * Math.PI * (t / per + (m.phase || 0)));
+}
+function medusaVMax(m) { return 2 * Math.PI * (m.amp || 0) / (m.period || 3.2); }
+// Corrente da maré (px/s): só na subida/descida. Direção base = tide.currentDir
+// (omissão +1): subida empurra +base, descida empurra -base; baixa/alta = 0.
+function tideCurrentAt(tide, t) {
+  const st = tideStateAt(tide, t);
+  const base = tide.currentDir === -1 ? -1 : 1;
+  return st === "rise" ? base * MOON.TIDE_CURRENT : st === "fall" ? -base * MOON.TIDE_CURRENT : 0;
+}
+// Patrulha paramétrica da medusa: x (canto esquerdo do envelope) em
+// [m.x, m.x+alcance] em pingpong com o mesmo período da senoide. Paramétrica:
+// não cai nem acumula com inversões de gravidade.
+function medusaXAt(m, t) {
+  const per = m.period || 3.2;
+  return m.x + (m.alcance || 0) * pingpong(t / per + (m.phase || 0));
+}
+function medusaBoxAt(m, t) { // caixa de colisão 34x30 centrada no envelope validado
+  const envW = m.w || MOON.MEDUSA_W, bw = m.boxW || MOON.MEDUSA_BOX_W;
+  return { x: medusaXAt(m, t) + (envW - bw) / 2, y: medusaTopAt(m, t), w: bw, h: m.h || MOON.MEDUSA_BOX_H };
+}
+// Sinal só-zona: ignora cristal/chefe/Âncora (só a base da zona e o nado).
+function zoneBaseSign(zone) { return zone.sign === 1 || zone.sign === -1 ? zone.sign : -1; }
+function gravZoneOnlySign(level, player) {
+  if (!level || !level.moon) return 1;
+  if (player && player.swimming) return 1;
+  const z = gravZoneAt(level, player);
+  return z ? zoneBaseSign(z) : 1;
+}
+// Regra de inversão adiada (justiça): uma mudança causada por cristal, chefe
+// ou expiração da Âncora não se aplica a meio de salto — fica pendente até
+// pousar. Cruzar a fronteira de zona (zoneSign mudou) aplica já; forceApply
+// (ativação voluntária da Âncora) também aplica já.
+function gravApplyDecision(prevZoneSign, zoneSign, targetSign, currentSign, onGround, forceApply) {
+  if (targetSign === currentSign) return { sign: currentSign, pending: false };
+  if (forceApply || onGround || zoneSign !== prevZoneSign) return { sign: targetSign, pending: false };
+  return { sign: currentSign, pending: true };
+}
+// Caixa generosa do cristal de gravidade em torno de {x,y}: espelhada por
+// construção (centrada), alcança-se de pé no chão ou pendurado no teto.
+function gravSwitchBox(sw) { return { x: sw.x - 24, y: sw.y - 32, w: 48, h: 64 }; }
+
 // ---------------- Jornada ao Pleroma: fases, chaves e save (puro) ----------------
 // 12 fases (4 níveis + chefe = 1 Chave) + Fase Celestial (Selo da 13ª Fita).
 // A Fase 1 é o jogo original (9 níveis + bónus); as seguintes têm 5 níveis.
@@ -633,7 +870,7 @@ const PHASES = [
   { key: 4,  nome: "Ventos do Alto",     levels: [20, 21, 22, 23, 24], bonus: [], cor: "#7ec8f7" },
   { key: 5,  nome: "Cristais do Silêncio", levels: [25, 26, 27, 28, 29], bonus: [], cor: "#b39ddb" },
   { key: 6,  nome: "Raízes do Mundo",    levels: [30, 31, 32, 33, 34], bonus: [], cor: "#57b34c" },
-  { key: 7,  nome: "Marés da Lua",       levels: [], bonus: [], cor: "#5a7fd4" },
+  { key: 7,  nome: "Marés da Lua",       levels: [35, 36, 37, 38, 39], bonus: [], cor: "#5a7fd4" },
   { key: 8,  nome: "Forja das Estrelas", levels: [], bonus: [], cor: "#f5b301" },
   { key: 9,  nome: "Espelhos do Véu",    levels: [], bonus: [], cor: "#9b59d0" },
   { key: 10, nome: "Areias do Tempo",    levels: [], bonus: [], cor: "#e2c53a" },
@@ -694,10 +931,9 @@ function normalizeSave(raw) {
   return save;
 }
 
-// a,b: {x,y,w} (y = topo). need: 'broto' | 'dash' | 'mola' | 'spring' | undefined
-function canReach(a, b, need) {
-  const rise = a.y - b.y; // positivo se b é mais alto
-  const gap = b.x - (a.x + a.w);
+// Núcleo de alcance: rise = altura a ganhar contra a gravidade (px),
+// gap = vão horizontal a atravessar (px). need: 'broto'|'dash'|'mola'|'spring'|'vendaval'.
+function reachRiseGap(rise, gap, need) {
   if (need === "mola") {
     const r = jumpRange(rise, PHYS.MOLA_JUMP);
     return r >= 0 && gap <= r - 10;
@@ -713,12 +949,47 @@ function canReach(a, b, need) {
   if (need === "vendaval") return gap <= glideRange(rise) - 10; // dash de ar + planar
   return gap <= r - 10;
 }
+// a,b: {x,y,w} (y = topo). need: 'broto' | 'dash' | 'mola' | 'spring' | undefined
+function canReach(a, b, need) {
+  return reachRiseGap(a.y - b.y, b.x - (a.x + a.w), need); // rise>0 se b é mais alto
+}
 // Transições com plataformas móveis: vale o melhor extremo do vaivém.
 function bestReach(a, b, need) {
   const rects = (p) => p.type === "movel" ? [0, 0.5, 1].map((s) => moverRectAt(p, s))
     : p.type === "calor" ? [0, 0.5, 1].map((s) => heatRectAt(p, s))
     : p.type === "vinhaG" ? [0, 0.5, 1].map((s) => vineRectAt(p, s)) : [p];
   for (const ra of rects(a)) for (const rb of rects(b)) if (canReach(ra, rb, need)) return true;
+  return false;
+}
+// Alcance espelhado (Fase 7): superfícies conscientes do lado. Com sign>0 a
+// superfície andável é o topo (y); com sign<0 é a face inferior (y+h). Em
+// gravidade invertida, saltar afasta da face inferior em +y e «subir» contra
+// a gravidade é alcançar uma face inferior com y+h MAIOR: rise invertido =
+// (b.y+b.h) - (a.y+a.h). jumpRange/airtimeToRise são simétricos, por isso o
+// espelho é exato: canReachGrav(a,b,need,-1) sobre geometria espelhada
+// (y' = -(y+h)) devolve o mesmo que canReach sobre a geometria original.
+function canReachGrav(a, b, need, sign) {
+  if (sign == null || sign >= 0) return canReach(a, b, need);
+  const ma = { x: a.x, y: -(a.y + (a.h || 22)), w: a.w };
+  const mb = { x: b.x, y: -(b.y + (b.h || 22)), w: b.w };
+  return canReach(ma, mb, need);
+}
+// Variante simétrica do grafo lunar: o vão é a distância entre intervalos
+// (a direção importa só no rise, não no sinal do vão).
+function reachGravDir(a, b, need, sign) {
+  const rise = sign < 0 ? (b.y + (b.h || 22)) - (a.y + (a.h || 22)) : a.y - b.y;
+  const gap = Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w)));
+  return reachRiseGap(rise, gap, need);
+}
+function gravRects(p) { // retângulos extremos com altura (a face inferior precisa de h)
+  const h = p.h || 22;
+  const base = p.type === "movel" ? [0, 0.5, 1].map((s) => moverRectAt(p, s))
+    : p.type === "calor" ? [0, 0.5, 1].map((s) => heatRectAt(p, s))
+    : p.type === "vinhaG" ? [0, 0.5, 1].map((s) => vineRectAt(p, s)) : [p];
+  return base.map((r) => ({ x: r.x, y: r.y, w: r.w, h }));
+}
+function bestReachGrav(a, b, need, sign) {
+  for (const ra of gravRects(a)) for (const rb of gravRects(b)) if (canReachGrav(ra, rb, need, sign)) return true;
   return false;
 }
 
@@ -737,11 +1008,12 @@ const CARDS = {
   vendaval: { nome: "Vendaval",       desc: "Dash de ar e planar: segure o pulo",  cor: "#7ec8f7" },
   lume:     { nome: "Lume",           desc: "Luz intensa: vê no escuro e acende cristais", cor: "#b39ddb" },
   florescer: { nome: "Florescer",     desc: "Faz crescer vinhas e pontes de folhas", cor: "#57b34c" },
+  ancora:   { nome: "Âncora",        desc: "Gravidade normal por 5s: ignora inversão e correntes", cor: "#5a7fd4" },
 };
 // Baralho base (8 cartas originais) + cartas desbloqueadas por chaves.
 const DECK = ["mola", "giro", "anel", "brasa", "gota", "broto", "evolucao", "bandeira"];
-const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume", "florescer"]);
-const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4, florescer: 5 }; // nº de chaves necessário
+const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume", "florescer", "ancora"]);
+const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4, florescer: 5, ancora: 6 }; // nº de chaves necessário
 function availableDeck(keysCount) {
   return ALL_CARDS.filter((id) => (CARD_UNLOCK[id] || 0) <= (keysCount || 0));
 }
@@ -807,14 +1079,19 @@ const I18N = {
       treeBud: "Bud bloomed! Bloom the other one!",
       treeSpring: "Spring: the tree rests…", treeSummer: "Summer: pollen waves — jump them!",
       treeAutumn: "Autumn: roots erupt — watch the cracks!", treeWinter: "Winter: slow pollen — jump it!",
+      leviName: "🌙 MOON LEVIATHAN", leviHint: "Stomp his head when it dips low — from the floor and from the ceiling!",
+      leviDown: "The Leviathan retreats to the deep!", leviFour: "Yes! 4 stomps to go!", leviThree: "3 stomps to go!", leviTwo: "2 stomps to go!", leviOne: "Almost! 1 stomp to go!",
+      leviLow: "His head is low — stomp it now!", leviFlip: "Gravity is about to flip — reach a refuge!", leviFlipped: "Gravity flipped! Walk on the ceiling!",
+      leviSpit: "He is about to spit — refuges are safe from the jets!",
       detailNextPhase: " · Next: Phase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>, Key 5 unlocks <strong>Bloom</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
+      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>, Key 5 unlocks <strong>Bloom</strong>, Key 6 unlocks <strong>Anchor</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
       help10: "<strong>10.</strong> In <strong>Phase 4</strong>: <strong>wind gusts</strong> warn you before they blow — wait on a safe ledge or run against them. <strong>Updrafts</strong> lift you: jump inside one and float up. <strong>Cloud platforms</strong> hold you (temporary ones fade — keep moving, there is always ground below). The <strong>Gale</strong> card is an air dash: use it mid-jump, then <strong>hold jump to glide</strong> across long gaps. The <strong>Storm Eagle</strong> perches behind a wind shield: a <strong>Gale</strong> or <strong>Speed Spin</strong> pack appears by the perch every cycle — dash through the shield and stomp her 5 times!",
       help9: "<strong>9.</strong> In <strong>Phase 3</strong>: cross lava lakes on <strong>crusts</strong> (temporary ones <strong>sink</strong> — keep moving!), ride <strong>heat platforms</strong> up on thermal jets and cross <strong>flame curtains</strong> while they are out — or douse them with <strong>Rain</strong>, which also crusts the lava under you. The <strong>Lesser Phoenix</strong> perches behind a flame shield: a <strong>Droplet</strong> or <strong>Rain</strong> pack appears by the perch every cycle — douse the shield and stomp her 5 times!",
       help11: "<strong>11.</strong> In <strong>Phase 5</strong>: in the <strong>dark zones</strong> you only see a circle of light around you — follow the glowing <strong>rings and light crystals</strong> (there is always safe ground below). Touch <strong>crystal switches</strong> to swap crystal platforms in pairs and open crystal doors. Cross <strong>light beams</strong> while they are off; <strong>mirrors</strong> bend beams onto target crystals that open the way. Stomp <strong>crystal echoes</strong> and they split into slow fragments. The <strong>Glow</strong> card lights up the dark and switches on nearby crystals. The <strong>Crystal Guardian</strong> opens its core only while both side crystals are lit — a <strong>Glow</strong> pack appears by the core every cycle: light both crystals and stomp the core 5 times!",
+      help13: "<strong>13.</strong> In <strong>Phase 7</strong>: <strong>tides</strong> rise and fall — at low tide you walk on the seabed, at high tide you <strong>swim</strong> (tap jump to stroke up and leap out near the surface) and rest on dry <strong>shells</strong>. Rising and falling tides carry a gentle <strong>current</strong>. In <strong>gravity zones</strong> (glowing bands with arrows) gravity flips: you fall up and <strong>walk on the ceiling</strong>; touch a <strong>gravity crystal</strong> to flip its zone back. Stomp <strong>moon jellies</strong> from above as they drift. The <strong>Anchor</strong> card keeps gravity normal for 5 seconds and ignores currents — it blinks before it runs out, and gravity never flips mid-jump: it waits until you land. The <strong>Moon Leviathan</strong> flips the arena's gravity — heed the warning, reach safe ground and stomp him from both sides!",
       help12: "<strong>12.</strong> In <strong>Phase 6</strong>: <strong>growing vines</strong> warn you before they grow — stand on one and ride it up, or wait for a vine bridge to stretch out (there is always safe ground below). Touch <strong>season totems</strong> to cycle spring → summer → autumn → winter: each season grows its own platforms (winter ones are <strong>icy</strong> — brake early!). Stomp <strong>seedlings</strong> as they hop. The <strong>Bloom</strong> card makes nearby vines grow at once and grows a leaf bridge under you. The <strong>Ancient Tree</strong> opens its heart only while both side buds are bloomed — a <strong>Bloom</strong> pack appears by the heart every cycle: bloom both buds and stomp the heart 5 times! Watch the seasons: jump the <strong>pollen waves</strong> and dodge the <strong>roots</strong> where the ground cracks.",
     },
-    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena", "Seed Valley", "Season Grove", "Root River", "Heart of the Forest", "Ancient Tree Arena"],
+    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena", "Seed Valley", "Season Grove", "Root River", "Heart of the Forest", "Ancient Tree Arena", "Full Moon Beach", "Inverted Grotto", "Silver Sea", "Tide Temple", "Leviathan Arena"],
     phases: ["The Awakening", "Primordial Waters", "Flames of the Ether", "Winds of the Heights", "Crystals of Silence", "Roots of the World", "Moon Tides", "Forge of Stars", "Mirrors of the Veil", "Sands of Time", "Choir of Angels", "Threshold of the One", "Celestial Phase"],
     keyNames: ["Earth", "Water", "Fire", "Air", "Light", "Life", "Moon", "Star", "Veil", "Time", "Sound", "One"],
     cards: {
@@ -831,6 +1108,7 @@ const I18N = {
       vendaval: { name: "Gale", desc: "Air dash + glide: hold jump to float" },
       lume: { name: "Glow", desc: "Intense light: see in the dark, light crystals" },
       florescer: { name: "Bloom", desc: "Grows vines and leaf bridges at once" },
+      ancora: { name: "Anchor", desc: "Normal gravity for 5s: ignores flips and currents" },
     },
     signs: {
       "Seta direita ou D anda": "Right arrow or D to move",
@@ -915,7 +1193,18 @@ const I18N = {
       "Raízes por baixo: há chão seguro": "Roots below: safe ground underneath",
       "Tudo junto: vinha, estação e sementes!": "All together: vines, seasons and seedlings!",
       "Pise no coração da Árvore 5 vezes!": "Stomp the Tree's heart 5 times!",
-      "Faz florir os 2 botões e pisa no coração aberto!": "Bloom both buds and stomp the open heart!"
+      "Faz florir os 2 botões e pisa no coração aberto!": "Bloom both buds and stomp the open heart!",
+      "A maré sobe e desce — espere no refúgio": "The tide rises and falls — wait on the refuge",
+      "Na faixa violeta, você cai para cima!": "In the violet band, you fall upward!",
+      "Conchas são refúgio seco": "Shells are dry refuges",
+      "Toque no cristal para inverter a gravidade": "Touch the crystal to flip gravity",
+      "Um cristal por zona: toque de novo para desfazer": "One crystal per zone: touch again to undo",
+      "Pise na medusa por cima!": "Stomp the jellyfish from above!",
+      "A corrente empurra: use a Âncora": "The current pushes you: use the Anchor",
+      "Pise no Leviatã 5 vezes — dos dois lados!": "Stomp the Leviathan 5 times — from both sides!",
+      "Quando a arena piscar, a gravidade vai inverter!": "When the arena flashes, gravity is about to flip!",
+      "A Âncora ignora a inversão": "The Anchor ignores the flip",
+      "Refúgios estão a salvo dos jatos": "Refuges are safe from the jets"
 },
   },
   pt: {
@@ -976,14 +1265,19 @@ const I18N = {
       treeBud: "Botão florido! Faça florir o outro!",
       treeSpring: "Primavera: a árvore descansa…", treeSummer: "Verão: ondas de pólen — pule por cima!",
       treeAutumn: "Outono: raízes a erupir — olhe as fendas!", treeWinter: "Inverno: pólen lento — pule por cima!",
+      leviName: "🌙 LEVIATÃ LUNAR", leviHint: "Pise na cabeça quando ela baixar — do chão e do teto!",
+      leviDown: "O Leviatã recuou para o fundo!", leviFour: "Isso! Faltam 4 pisadas!", leviThree: "Faltam 3 pisadas!", leviTwo: "Faltam 2 pisadas!", leviOne: "Quase! Falta 1 pisada!",
+      leviLow: "A cabeça baixou — pise agora!", leviFlip: "A gravidade vai inverter — alcance um refúgio!", leviFlipped: "A gravidade inverteu! Ande no teto!",
+      leviSpit: "Ele vai cuspir — os refúgios estão a salvo dos jatos!",
       detailNextPhase: " · A seguir: Fase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong>, a Chave 4 desbloqueia o <strong>Lume</strong> e a Chave 5 desbloqueia o <strong>Florescer</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
+      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong>, a Chave 4 desbloqueia o <strong>Lume</strong>, a Chave 5 desbloqueia o <strong>Florescer</strong> e a Chave 6 desbloqueia a <strong>Âncora</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
       help10: "<strong>10.</strong> Na <strong>Fase 4</strong>: as <strong>rajadas de vento</strong> avisam antes de soprar — espere numa borda segura ou corra contra elas. As <strong>térmicas</strong> sobem você: pule dentro de uma e flutue para cima. As <strong>plataformas de nuvem</strong> seguram você (as temporárias somem — não pare muito, há sempre chão por baixo). A carta <strong>Vendaval</strong> é um dash de ar: use no meio do pulo e <strong>segure o pulo para planar</strong> sobre vãos longos. A <strong>Águia da Tempestade</strong> pousa atrás de um escudo de vento: a cada ciclo aparece um pacote de <strong>Vendaval</strong> ou <strong>Giro Rápido</strong> junto ao poleiro — atravesse o escudo com o dash e pise nela 5 vezes!",
       help9: "<strong>9.</strong> Na <strong>Fase 3</strong>: atravesse os lagos de lava pelas <strong>crostas</strong> (as temporárias <strong>afundam</strong> — não pare!), suba nas <strong>plataformas de calor</strong> com o jato térmico e atravesse as <strong>cortinas de chamas</strong> enquanto estiverem apagadas — ou apague-as com a <strong>Chuva</strong>, que também cria crosta na lava sob você. A <strong>Fénix Menor</strong> pousa atrás de um escudo de chamas: a cada ciclo aparece um pacote de <strong>Gota</strong> ou <strong>Chuva</strong> junto ao poleiro — apague o escudo e pise nela 5 vezes!",
       help11: "<strong>11.</strong> Na <strong>Fase 5</strong>: nas <strong>zonas escuras</strong> você só vê um círculo de luz à sua volta — siga os <strong>anéis e cristais de luz</strong> brilhantes (há sempre chão seguro por baixo). Toque nos <strong>interruptores de cristal</strong> para trocar as plataformas de cristal em pares e abrir portas de cristal. Atravesse os <strong>feixes de luz</strong> enquanto estiverem apagados; os <strong>espelhos</strong> desviam os feixes para cristais-alvo que abrem caminho. Pise nos <strong>ecos de cristal</strong> e eles se partem em fragmentos lentos. A carta <strong>Lume</strong> ilumina o escuro e acende os cristais próximos. O <strong>Guardião de Cristal</strong> só abre o núcleo com os dois cristais laterais acesos — a cada ciclo aparece um pacote de <strong>Lume</strong> junto ao núcleo: acenda os dois cristais e pise no núcleo 5 vezes!",
+      help13: "<strong>13.</strong> Na <strong>Fase 7</strong>: as <strong>marés</strong> sobem e descem — na maré baixa você anda no fundo do mar, na maré alta você <strong>nada</strong> (toque pulo para subir e salte para fora junto à superfície) e descanse nas <strong>conchas</strong> secas. A maré a subir e a descer traz uma <strong>corrente</strong> suave. Nas <strong>zonas de gravidade</strong> (faixas brilhantes com setas) a gravidade inverte: você cai para cima e <strong>anda no teto</strong>; toque num <strong>cristal de gravidade</strong> para inverter a zona de volta. Pise nas <strong>medusas lunares</strong> por cima enquanto flutuam. A carta <strong>Âncora</strong> mantém a gravidade normal por 5 segundos e ignora correntes — ela pisca antes de acabar, e a gravidade nunca inverte a meio de um pulo: espera você pousar. O <strong>Leviatã Lunar</strong> inverte a gravidade da arena — ouça o aviso, alcance chão seguro e pise nele dos dois lados!",
       help12: "<strong>12.</strong> Na <strong>Fase 6</strong>: as <strong>vinhas que crescem</strong> avisam antes de crescer — fique em pé numa e suba com ela, ou espere uma ponte de vinha estender-se (há sempre chão seguro por baixo). Toque nos <strong>totens de estação</strong> para ciclar primavera → verão → outono → inverno: cada estação faz crescer as suas plataformas (as de inverno são de <strong>gelo</strong> — freia cedo!). Pise nas <strong>sementes</strong> enquanto saltam. A carta <strong>Florescer</strong> faz as vinhas próximas crescerem já e cria uma ponte de folhas sob você. A <strong>Árvore Anciã</strong> só abre o coração com os dois botões laterais floridos — a cada ciclo aparece um pacote de <strong>Florescer</strong> junto ao coração: faça florir os dois botões e pise no coração 5 vezes! Olhe as estações: pule as <strong>ondas de pólen</strong> e desvie das <strong>raízes</strong> onde o chão racha.",
     },
-    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião", "Vale das Sementes", "Bosque das Estações", "Rio das Raízes", "Coração da Floresta", "Arena da Árvore Anciã"],
+    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião", "Vale das Sementes", "Bosque das Estações", "Rio das Raízes", "Coração da Floresta", "Arena da Árvore Anciã", "Praia da Lua Cheia", "Gruta Invertida", "Mar de Prata", "Templo da Maré", "Arena do Leviatã"],
     phases: ["O Despertar", "Águas Primordiais", "Chamas do Éter", "Ventos do Alto", "Cristais do Silêncio", "Raízes do Mundo", "Marés da Lua", "Forja das Estrelas", "Espelhos do Véu", "Areias do Tempo", "Coro dos Anjos", "Limiar do Uno", "Fase Celestial"],
     keyNames: ["Terra", "Água", "Fogo", "Ar", "Luz", "Vida", "Lua", "Estrela", "Véu", "Tempo", "Som", "Uno"],
     cards: {
@@ -1000,6 +1294,7 @@ const I18N = {
       vendaval: { name: "Vendaval", desc: "Dash de ar e planar: segure o pulo" },
       lume: { name: "Lume", desc: "Luz intensa: vê no escuro e acende cristais" },
       florescer: { name: "Florescer", desc: "Faz crescer vinhas e pontes de folhas" },
+      ancora: { name: "Âncora", desc: "Gravidade normal por 5s: ignora inversão e correntes" },
     },
     signs: {
       "Seta direita ou D anda": "Seta direita ou D anda",
@@ -1084,7 +1379,18 @@ const I18N = {
       "Raízes por baixo: há chão seguro": "Raízes por baixo: há chão seguro",
       "Tudo junto: vinha, estação e sementes!": "Tudo junto: vinha, estação e sementes!",
       "Pise no coração da Árvore 5 vezes!": "Pise no coração da Árvore 5 vezes!",
-      "Faz florir os 2 botões e pisa no coração aberto!": "Faz florir os 2 botões e pisa no coração aberto!"
+      "Faz florir os 2 botões e pisa no coração aberto!": "Faz florir os 2 botões e pisa no coração aberto!",
+      "A maré sobe e desce — espere no refúgio": "A maré sobe e desce — espere no refúgio",
+      "Na faixa violeta, você cai para cima!": "Na faixa violeta, você cai para cima!",
+      "Conchas são refúgio seco": "Conchas são refúgio seco",
+      "Toque no cristal para inverter a gravidade": "Toque no cristal para inverter a gravidade",
+      "Um cristal por zona: toque de novo para desfazer": "Um cristal por zona: toque de novo para desfazer",
+      "Pise na medusa por cima!": "Pise na medusa por cima!",
+      "A corrente empurra: use a Âncora": "A corrente empurra: use a Âncora",
+      "Pise no Leviatã 5 vezes — dos dois lados!": "Pise no Leviatã 5 vezes — dos dois lados!",
+      "Quando a arena piscar, a gravidade vai inverter!": "Quando a arena piscar, a gravidade vai inverter!",
+      "A Âncora ignora a inversão": "A Âncora ignora a inversão",
+      "Refúgios estão a salvo dos jatos": "Refúgios estão a salvo dos jatos"
 },
   },
 };
@@ -1099,7 +1405,7 @@ function levelName(lang, idx) { return I18N[normalizeLang(lang)].levels[idx] || 
 function cardName(lang, id) { const c = I18N[normalizeLang(lang)].cards[id]; return c ? c.name : CARDS[id].nome; }
 function cardDesc(lang, id) { const c = I18N[normalizeLang(lang)].cards[id]; return c ? c.desc : CARDS[id].desc; }
 function signText(lang, texto) { const m = I18N[normalizeLang(lang)].signs; return (m && m[texto]) || texto; }
-function phaseName(lang, i) { return (I18N[normalizeLang(lang)].phases || [])[i] || PHASES[i].nome; }
+function phaseName(lang, i) { return (I18N[normalizeLang(lang)].phases || [])[i] || (PHASES[i] ? PHASES[i].nome : ""); }
 function keyName(lang, i) { return (I18N[normalizeLang(lang)].keyNames || [])[i] || ""; }
 
 
@@ -1112,7 +1418,7 @@ function P(x, y, w, h, type, surface) {
   if (!Number.isFinite(x)) x = 0;
   if (!Number.isFinite(y)) y = 0;
   if (!Number.isFinite(w) || w <= 0) w = 22;
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, concha: 1 };
   if (!TIPOS[type]) type = "solid";
   if (surface !== "gelo") surface = null;
   return { x, y, w, h, type, surface };
@@ -1139,6 +1445,8 @@ function VO(x, y, w, stubW, phase) { return { x, y, w, h: 20, type: "vinhaG", su
 // Plataforma de estação: sólida só quando o grupo está na sua estação
 // (totens ciclam primavera→verão→outono→inverno); inverno = superfície gelada.
 function EST(x, y, w, group, season) { return { x, y, w, h: 22, type: "estacao", surface: season === "inverno" ? "gelo" : null, group, season }; }
+// Fase 7: concha de maré — sólida sempre (refúgio seco em maré alta).
+function CON(x, y, w) { return { x, y, w, h: 20, type: "concha", surface: null }; }
 function ringLine(x, y, n, dx) { const r = []; for (let i = 0; i < n; i++) r.push({ x: x + i * (dx || 34), y }); return r; }
 function ringArc(x, y, n, span, height) {
   const r = [];
@@ -2232,6 +2540,231 @@ const LEVELS = [
     boss6: { x: 480 },
     bandeira: { x: 480, y: 460 }, inicio: { x: 360, y: 420 },
   },
+  // ---------------- FASE 7: MARÉS DA LUA (níveis 35–38; a arena 39 e a ligação da fase são a etapa 6) ----------------
+  {
+    nome: "Praia da Lua Cheia", tema: "praiaLua", par: 335, largura: 5680, moon: true,
+    plataformas: [
+      P(0, 460, 1000, 80), P(1000, 460, 800, 80),
+      CON(1180, 320, 180), CON(1450, 320, 180), P(1760, 320, 260, 80), P(2090, 392, 150, 20),
+      P(2240, 460, 160, 80), P(2400, 460, 340, 80),
+      P(2620, 60, 260, 20), P(2950, 60, 230, 20),
+      P(2740, 460, 320, 80), P(3060, 460, 340, 80),
+      P(3400, 460, 310, 80), P(3710, 460, 900, 80),
+      CON(3920, 320, 180), CON(4210, 320, 180), P(4570, 320, 260, 80), P(4900, 392, 150, 20),
+      P(5120, 460, 560, 80),
+      P(2000, 540, 340, 40), P(2260, 492, 110, 20), P(4810, 540, 340, 40), P(5070, 492, 110, 20),
+    ],
+    rota: [0, 1, 4, 5, 6, 7, 8, 9, 11, 12, 13, 16, 17, 18],
+    aneis: [].concat(ringLine(150, 420, 4), ringLine(1080, 415, 3), ringLine(1490, 280, 3), ringLine(2700, 104, 3), ringLine(3000, 104, 3), ringLine(3450, 420, 3), ringLine(3790, 415, 3), ringLine(4240, 280, 3), ringLine(5200, 420, 3)),
+    inimigos: [
+      { x: 600, y: 434, alcance: 120 }, { x: 3500, y: 434, alcance: 110 },
+    ],
+    espinhos: [{ x: 5350, y: 446, w: 90 }],
+    checkpoints: [{ x: 900, y: 460 }, { x: 1520, y: 320 }, { x: 1900, y: 320 }, { x: 2350, y: 460 }, { x: 3350, y: 460 }, { x: 3650, y: 460 }, { x: 4280, y: 320 }, { x: 5200, y: 460 }],
+    pacotes: [
+      { x: 2480, y: 420, give: "ancora" }, { x: 5450, y: 420, give: "mola" },
+    ],
+    placas: [
+      { x: 120, y: 460, texto: "A maré sobe e desce — espere no refúgio" },
+      { x: 2500, y: 460, texto: "Na faixa violeta, você cai para cima!" },
+      { x: 3450, y: 460, texto: "Conchas são refúgio seco" },
+    ],
+    dicas: [{ x: 1270, y: 250 }, { x: 2560, y: 390 }, { x: 2700, y: 150 }],
+    pads: [], barreiras: [], coracoes: [{ x: 1540, y: 282 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [],
+    gravZones: [{ x: 2620, y: 0, w: 560, h: 540, id: "p1" }],
+    gravSwitches: [],
+    tides: [
+      { x: 1000, w: 800, baseY: 460, lowY: 430, highY: 330, period: 14, phase: 0 },
+      { x: 3710, w: 900, baseY: 460, lowY: 430, highY: 330, period: 14, phase: 0 },
+    ],
+    medusas: [],
+    bandeira: { x: 5580, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Gruta Invertida", tema: "grutaLua", par: 350, largura: 5160, moon: true,
+    plataformas: [
+      P(0, 460, 680, 80), P(680, 460, 340, 80),
+      P(900, 60, 340, 20), P(1310, 60, 390, 20),
+      P(1020, 460, 560, 80), P(1580, 460, 340, 80),
+      P(1920, 460, 300, 80), P(2220, 460, 340, 80),
+      P(2440, 60, 300, 20), P(2810, 90, 300, 20), P(3180, 120, 260, 20),
+      P(2560, 460, 760, 80), P(3320, 460, 340, 80),
+      P(3660, 460, 800, 80), P(4460, 460, 700, 80),
+      P(2050, 392, 150, 20), P(3800, 392, 150, 20), P(4020, 330, 150, 20),
+    ],
+    rota: [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 12, 13, 14],
+    aneis: [].concat(ringLine(150, 420, 4), ringLine(960, 104, 3), ringLine(1400, 104, 3), ringLine(2000, 420, 3), ringLine(2520, 104, 3), ringLine(2890, 134, 3), ringLine(3240, 164, 3), ringLine(3700, 420, 3), ringLine(4060, 290, 3), ringLine(4550, 420, 4)),
+    inimigos: [
+      { x: 500, y: 434, alcance: 120 }, { x: 2000, y: 434, alcance: 110 }, { x: 3900, y: 434, alcance: 130 },
+    ],
+    espinhos: [{ x: 4700, y: 446, w: 90 }],
+    checkpoints: [{ x: 780, y: 460 }, { x: 1900, y: 460 }, { x: 2300, y: 460 }, { x: 3600, y: 460 }, { x: 4520, y: 460 }],
+    pacotes: [
+      { x: 760, y: 420, give: "ancora" }, { x: 2320, y: 420, give: "ancora" },
+      { x: 2960, y: 118, give: "ancora" }, { x: 4900, y: 420, give: "mola" },
+    ],
+    placas: [
+      { x: 120, y: 460, texto: "Na faixa violeta, você cai para cima!" },
+      { x: 700, y: 460, texto: "Toque no cristal para inverter a gravidade" },
+      { x: 2250, y: 460, texto: "Um cristal por zona: toque de novo para desfazer" },
+    ],
+    dicas: [{ x: 1120, y: 205 }, { x: 2660, y: 205 }, { x: 2960, y: 170 }],
+    pads: [], barreiras: [], coracoes: [{ x: 4095, y: 292 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [],
+    gravZones: [
+      { x: 900, y: 0, w: 800, h: 540, id: "g1" },
+      { x: 2440, y: 0, w: 1000, h: 540, id: "g2" },
+    ],
+    gravSwitches: [
+      { x: 1120, y: 270, zoneId: "g1" },
+      { x: 2660, y: 270, zoneId: "g2" },
+    ],
+    tides: [],
+    medusas: [],
+    bandeira: { x: 5060, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Mar de Prata", tema: "marPrata", par: 365, largura: 5600, moon: true,
+    plataformas: [
+      P(0, 460, 900, 80), P(900, 460, 1100, 80),
+      CON(1120, 320, 180), CON(1420, 320, 220), CON(1740, 320, 180),
+      P(1960, 320, 280, 80), P(2310, 392, 150, 20), P(2530, 460, 640, 80),
+      P(3170, 460, 1200, 80),
+      CON(3390, 320, 180), CON(3690, 320, 220), CON(4010, 320, 180),
+      P(4330, 320, 280, 80), P(4680, 392, 150, 20), P(4900, 460, 700, 80),
+      P(2220, 540, 340, 40), P(2500, 492, 110, 20), P(4590, 540, 340, 40), P(4870, 492, 110, 20),
+    ],
+    rota: [0, 1, 5, 6, 7, 8, 12, 13, 14],
+    aneis: [].concat(ringLine(150, 420, 4), ringLine(960, 415, 3), ringLine(1150, 280, 3), ringLine(1780, 280, 3), ringLine(2000, 280, 3), ringLine(2600, 420, 3), ringLine(3240, 415, 3), ringLine(3430, 280, 3), ringLine(4050, 280, 3), ringLine(4960, 420, 4)),
+    inimigos: [
+      { x: 500, y: 434, alcance: 120 }, { x: 2750, y: 434, alcance: 110 },
+    ],
+    espinhos: [{ x: 5200, y: 446, w: 90 }],
+    checkpoints: [{ x: 820, y: 460 }, { x: 1210, y: 320 }, { x: 2100, y: 320 }, { x: 2600, y: 460 }, { x: 3480, y: 320 }, { x: 4470, y: 320 }, { x: 4960, y: 460 }],
+    pacotes: [
+      { x: 1200, y: 282, give: "ancora" }, { x: 3050, y: 420, give: "ancora" }, { x: 5300, y: 420, give: "mola" },
+    ],
+    placas: [
+      { x: 120, y: 460, texto: "A maré sobe e desce — espere no refúgio" },
+      { x: 760, y: 460, texto: "Pise na medusa por cima!" },
+      { x: 2900, y: 460, texto: "A corrente empurra: use a Âncora" },
+    ],
+    dicas: [{ x: 1520, y: 180 }, { x: 3220, y: 390 }, { x: 3800, y: 180 }],
+    pads: [], barreiras: [], coracoes: [{ x: 3820, y: 282 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [],
+    gravZones: [],
+    gravSwitches: [],
+    tides: [
+      { x: 900, w: 1100, baseY: 460, lowY: 430, highY: 330, period: 14, phase: 0 },
+      { x: 3170, w: 1200, baseY: 460, lowY: 430, highY: 330, period: 14, phase: 0, currentDir: -1 },
+    ],
+    medusas: [
+      { x: 1480, y: 230, amp: 15, period: 4, phase: 0, alcance: 80 },
+      { x: 3750, y: 230, amp: 15, period: 4, phase: 0.5, alcance: 80 },
+    ],
+    bandeira: { x: 5500, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Templo da Maré", tema: "temploMare", par: 380, largura: 7320, moon: true,
+    plataformas: [
+      P(0, 460, 820, 80), P(820, 460, 800, 80),
+      CON(1000, 320, 200), CON(1300, 320, 220), P(1580, 320, 260, 80), P(1910, 392, 150, 20),
+      P(2060, 460, 120, 80), P(2180, 460, 340, 80),
+      P(2400, 60, 330, 20), P(2800, 90, 400, 20),
+      P(2520, 460, 560, 80), P(3080, 460, 340, 80), P(3420, 460, 230, 80),
+      P(3650, 460, 1000, 80),
+      CON(3850, 320, 180), CON(4130, 320, 220), P(4610, 320, 260, 80), P(4940, 392, 150, 20),
+      P(5090, 460, 90, 80), P(5180, 460, 340, 80),
+      P(5400, 60, 640, 20),
+      P(5520, 460, 400, 80), P(5920, 460, 340, 80),
+      P(6200, 90, 300, 20), P(6570, 60, 270, 20),
+      P(6260, 460, 460, 80), P(6720, 460, 340, 80), P(7060, 460, 260, 80),
+      P(1820, 540, 340, 40), P(2100, 492, 110, 20), P(4850, 540, 340, 40), P(5130, 492, 110, 20),
+    ],
+    rota: [0, 1, 4, 5, 6, 7, 8, 9, 11, 12, 13, 16, 17, 18, 19, 20, 22, 23, 24, 26, 27],
+    aneis: [].concat(ringLine(150, 420, 4), ringLine(880, 415, 3), ringLine(1040, 280, 3), ringLine(2460, 104, 3), ringLine(2880, 134, 3), ringLine(3450, 420, 3), ringLine(3720, 415, 3), ringLine(3890, 280, 3), ringLine(5480, 104, 3), ringLine(6260, 134, 3), ringLine(6640, 104, 3), ringLine(7100, 420, 3)),
+    inimigos: [
+      { x: 400, y: 434, alcance: 120 }, { x: 5250, y: 434, alcance: 120 },
+    ],
+    espinhos: [{ x: 7050, y: 446, w: 90 }],
+    checkpoints: [{ x: 740, y: 460 }, { x: 1100, y: 320 }, { x: 1700, y: 320 }, { x: 2320, y: 460 }, { x: 3350, y: 460 }, { x: 3940, y: 320 }, { x: 4730, y: 320 }, { x: 5220, y: 460 }, { x: 6120, y: 460 }, { x: 6950, y: 460 }],
+    pacotes: [
+      { x: 2280, y: 420, give: "ancora" }, { x: 3550, y: 420, give: "ancora" },
+      { x: 5300, y: 420, give: "ancora" }, { x: 6320, y: 118, give: "ancora" }, { x: 7000, y: 420, give: "mola" },
+    ],
+    placas: [
+      { x: 640, y: 460, texto: "Pise na medusa por cima!" },
+      { x: 2200, y: 460, texto: "Toque no cristal para inverter a gravidade" },
+      { x: 3600, y: 460, texto: "A corrente empurra: use a Âncora" },
+      { x: 5150, y: 460, texto: "Interruptores em cadeia: um abre o próximo" },
+    ],
+    dicas: [{ x: 1400, y: 180 }, { x: 2620, y: 205 }, { x: 3490, y: 300 }, { x: 5620, y: 205 }, { x: 6420, y: 205 }],
+    pads: [], barreiras: [], coracoes: [{ x: 4240, y: 282 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [],
+    gravZones: [
+      { x: 2400, y: 0, w: 800, h: 540, id: "t1" },
+      { x: 5400, y: 0, w: 640, h: 540, id: "t2" },
+      { x: 6200, y: 0, w: 640, h: 540, id: "t3" },
+    ],
+    gravSwitches: [
+      { x: 2620, y: 270, zoneId: "t1" },
+      { x: 5620, y: 270, zoneId: "t2" },
+      { x: 6420, y: 270, zoneId: "t3" },
+    ],
+    tides: [
+      { x: 820, w: 800, baseY: 460, lowY: 430, highY: 330, period: 14, phase: 0 },
+      { x: 3650, w: 1000, baseY: 460, lowY: 430, highY: 330, period: 14, phase: 0, currentDir: -1 },
+    ],
+    medusas: [
+      { x: 1360, y: 230, amp: 15, period: 4, phase: 0, alcance: 70 },
+      { x: 3450, y: 385, amp: 15, period: 4, phase: 0.25, alcance: 70 },
+      { x: 4190, y: 230, amp: 15, period: 4, phase: 0.5, alcance: 70 },
+    ],
+    bandeira: { x: 7220, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Arena do Leviatã", tema: "arenaLeviata", par: 395, largura: 960, moon: true,
+    plataformas: [
+      P(300, 460, 360, 80),
+      P(0, 60, 960, 20),
+      P(0, 540, 300, 80), P(660, 540, 300, 80),
+      P(120, 400, 140, 20), P(700, 400, 140, 20),
+      P(120, 140, 140, 20), P(700, 140, 140, 20),
+    ],
+    rota: [0],
+    aneis: [].concat(ringLine(120, 420, 2), ringLine(790, 420, 2), ringLine(120, 118, 2), ringLine(790, 118, 2), ringLine(460, 420, 2), ringLine(460, 118, 2), ringLine(170, 362, 2), ringLine(750, 179, 2))
+      .map((r) => ({ x: r.x, y: r.y, respawn: 6 })),
+    inimigos: [], espinhos: [],
+    checkpoints: [{ x: 350, y: 460 }],
+    pacotes: [
+      { x: 360, y: 420, give: "ancora" }, { x: 600, y: 420, give: "ancora" },
+      { x: 360, y: 104, give: "ancora" }, { x: 600, y: 104, give: "ancora" },
+      { x: 480, y: 420, give: "gota" }, { x: 480, y: 104, give: "bandeira" },
+    ],
+    placas: [
+      { x: 480, y: 460, texto: "Pise no Leviatã 5 vezes — dos dois lados!" },
+      { x: 360, y: 460, texto: "Quando a arena piscar, a gravidade vai inverter!" },
+      { x: 600, y: 460, texto: "A Âncora ignora a inversão" },
+    ],
+    dicas: [{ x: 150, y: 330 }, { x: 810, y: 330 }, { x: 190, y: 230 }, { x: 770, y: 230 }],
+    pads: [], barreiras: [], coracoes: [{ x: 480, y: 420 }, { x: 480, y: 118 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [],
+    nados: [{ x: 0, y: 470, w: 300, h: 150 }, { x: 660, y: 470, w: 300, h: 150 }],
+    gravZones: [], gravSwitches: [], tides: [], medusas: [],
+    boss7: { x: 480 },
+    bandeira: { x: 480, y: 460 }, inicio: { x: 360, y: 420 },
+  },
 ];
 
 // ---------------- Validação de completabilidade (pura) ----------------
@@ -2321,7 +2854,7 @@ function validateLevel(level) {
   const problems = [];
   const plats = level.plataformas;
   // geometria sã: valores não-finitos quebram colisão e fazem o canvas lançar
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, vinhaG: 1, estacao: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, vinhaG: 1, estacao: 1, concha: 1 };
   for (const s of plats) {
     if (![s.x, s.y, s.w, s.h].every(Number.isFinite) || s.w <= 0 || s.h <= 0) {
       problems.push(`plataforma x=${s.x} com geometria não-finita (h=${JSON.stringify(s.h)})`);
@@ -2337,7 +2870,7 @@ function validateLevel(level) {
   const route = level.rota.map((i) => plats[i]);
   for (let i = 0; i < route.length - 1; i++) {
     const need = level.rotaNecessita && level.rotaNecessita[i];
-    if (!bestReach(route[i], route[i + 1], need) && !rampLink(level, route[i], route[i + 1]) && !rampLaunchReach(level, route[i], route[i + 1]) && !swimBridge(level, route[i], route[i + 1]) && !updraftBridge(level, route[i], route[i + 1])) {
+    if (!bestReach(route[i], route[i + 1], need) && !rampLink(level, route[i], route[i + 1]) && !rampLaunchReach(level, route[i], route[i + 1]) && !swimBridge(level, route[i], route[i + 1]) && !updraftBridge(level, route[i], route[i + 1]) && !(level.moon && moonRouteBridge(level, route[i], route[i + 1]))) {
       problems.push(`salto impossível entre rota ${i} e ${i + 1} (need=${need || "pulo"})`);
     }
     if (need && need !== "spring") {
@@ -2394,8 +2927,10 @@ function validateLevel(level) {
   for (const z of level.nados || []) {
     const floor = plats.some((pl) => pl.x < z.x + z.w && pl.x + pl.w > z.x && pl.y >= z.y && pl.y <= z.y + z.h);
     if (!floor && z.y + z.h < PHYS.WORLD_H) problems.push(`zona de nado em x=${z.x} sem fundo (queda mortal)`);
-    const exitPlat = route.some((pl) => pl.x >= z.x + z.w - 40 && pl.x <= z.x + z.w + 260 && pl.y >= z.y - swimLeapHeight() + 12);
-    const entryPlat = route.some((pl) => pl.x + pl.w >= z.x - 260 && pl.x + pl.w <= z.x + 40);
+    // saída/entrada a nado: plataforma da rota encostada a qualquer dos lados
+    // (a arena do Leviatã tem água dos dois lados do chão central)
+    const exitPlat = route.some((pl) => ((pl.x >= z.x + z.w - 40 && pl.x <= z.x + z.w + 260) || (pl.x + pl.w <= z.x + 40 && pl.x + pl.w >= z.x - 260)) && pl.y >= z.y - swimLeapHeight() + 12);
+    const entryPlat = route.some((pl) => (pl.x + pl.w >= z.x - 260 && pl.x + pl.w <= z.x + 40) || (pl.x >= z.x + z.w - 40 && pl.x <= z.x + z.w + 260));
     if (!exitPlat) problems.push(`zona de nado em x=${z.x} sem saída alcançável a nado`);
     if (!entryPlat) problems.push(`zona de nado em x=${z.x} sem entrada da rota`);
     if (swimStrokeRise() < 40) problems.push("braçada de nado fraca demais para subir");
@@ -2684,6 +3219,8 @@ function validateLevel(level) {
   }
   if (level.boss6) problems.push(...validateTree(level));
   if (level.boss5) problems.push(...validateGuardian(level));
+  if (level.boss7) problems.push(...validateLeviathan(level));
+  if (level.moon) problems.push(...validateMoon(level));
   return problems;
 }
 
@@ -3061,8 +3598,621 @@ function validateBoss(level) {
   return problems;
 }
 
+// Validação do Leviatã Lunar: cabeça alcançável dos dois lados da
+// gravidade, jatos com vão seguro nos refúgios, inversão com aviso e
+// refúgios alcançáveis dentro do aviso, Âncora garantida por ciclo e
+// checkpoint seguro nos dois estados.
+function validateLeviathan(level) {
+  const problems = [];
+  const plats = level.plataformas || [];
+  const floor = plats.find((pl) => pl.type === "solid" && pl.y === LEVI.FLOOR_Y && 480 >= pl.x && 480 <= pl.x + pl.w && pl.w >= 300);
+  if (!floor) { problems.push("arena do leviatã sem chão central"); return problems; }
+  // teto andável: face inferior na faixa visível sobre toda a arena
+  const ceilFaceAt = (cx) => {
+    let best = null;
+    for (const pl of plats) {
+      if (cx < pl.x || cx > pl.x + pl.w) continue;
+      const face = pl.y + pl.h;
+      if (pl.y >= 0 && face >= MOON.CEIL_MIN_Y && face <= MOON.CEIL_MAX_Y && (best === null || face > best)) best = face;
+    }
+    return best;
+  };
+  for (let cx = 20; cx < level.largura; cx += 40) {
+    if (ceilFaceAt(cx) === null) { problems.push(`arena do leviatã sem teto andável em x=${cx} (queda para cima sem rede)`); break; }
+  }
+  // refúgios: plataformas laterais do chão (topo entre 300 e 460) e do teto
+  // (face entre 100 e 200), fora do chão central e do teto principal
+  const floorRefuges = plats.filter((pl) => pl !== floor && pl.y > 300 && pl.y < LEVI.FLOOR_Y && pl.w >= 100);
+  const ceilRefuges = plats.filter((pl) => pl.y > LEVI.CEIL_FACE && pl.y + pl.h > 100 && pl.y + pl.h <= 200 && pl.w >= 100);
+  if (!floorRefuges.length) problems.push("arena do leviatã sem refúgio no chão");
+  if (!ceilRefuges.length) problems.push("inversão insegura: arena do leviatã sem refúgio no teto");
+  const refugeCols = (refs) => refs.map((pl) => [pl.x, pl.x + pl.w]);
+  const distToCols = (x, cols) => cols.length ? Math.min(...cols.map(([a, b]) => Math.max(0, Math.max(a - x, x - b)))) : Infinity;
+  // cabeça alcançável dos dois lados, com margem >= 8px
+  const marginFloor = LEVI.LOW_Y - (floor.y - maxJumpHeight());
+  if (marginFloor < 8) problems.push(`cabeça baixa do leviatã inalcançável do chão (margem ${marginFloor.toFixed(0)}px < 8)`);
+  const ceilFace = ceilFaceAt(480);
+  const headBottomInv = LEVI.LOW_Y_INV + LEVI.HEAD_H;
+  if (ceilFace !== null && maxJumpHeight() - (headBottomInv - ceilFace) < 8) {
+    problems.push(`cabeça baixa invertida do leviatã inalcançável do teto (margem ${(maxJumpHeight() - (headBottomInv - ceilFace)).toFixed(0)}px < 8)`);
+  }
+  if (LEVI.STOMP_MARGIN < 8) problems.push("margem de pisada do leviatã pequena demais");
+  if (!((LEVI.BOUNCE * LEVI.BOUNCE) / (2 * PHYS.GRAV) > 50)) problems.push("bounce da pisada no leviatã fraco demais");
+  // janelas e telegrafias de justiça
+  if (LEVI.LOW_TIME < 3.4) problems.push(`janela de cabeça baixa do leviatã curta demais (${LEVI.LOW_TIME}s)`);
+  if (LEVI.EMERGE_WARN < 0.9) problems.push(`emergência do leviatã com telegrafia curta demais (${LEVI.EMERGE_WARN}s)`);
+  if (LEVI.SPIT_WARN < 0.9) problems.push(`jatos do leviatã com telegrafia curta demais (${LEVI.SPIT_WARN}s)`);
+  if (LEVI.FLIP_WARN < 1.0) problems.push(`inversão do leviatã com aviso curto demais (${LEVI.FLIP_WARN}s)`);
+  if (LEVI.INVULN_AFTER < 1.0) problems.push("invulnerabilidade pós-pisada do leviatã curta demais");
+  if (LEVI.HP !== 5) problems.push(`leviatã com HP != 5 (${LEVI.HP})`);
+  if (!(LEVI.SUBMERGE.length === 2 && LEVI.JETS.length === 2 && LEVI.JET_GAP.length === 2)) problems.push("leviatã com mais de uma aceleração");
+  if (!(leviPhase(5) === 0 && leviPhase(4) === 0 && leviPhase(3) === 1 && leviPhase(2) === 1 && leviPhase(1) === 1)) problems.push("aceleração única do leviatã à 2ª pisada");
+  // emergência: sobre água, longe do spawn, com teto por cima (lado invertido)
+  for (const px of LEVI.POINTS) {
+    const overWater = (level.nados || []).some((z) => px >= z.x && px <= z.x + z.w);
+    if (!overWater) problems.push(`ponto de emergência do leviatã x=${px} sem água por baixo`);
+    if (Math.abs(px - level.inicio.x) < 140) problems.push(`ponto de emergência do leviatã x=${px} em cima do spawn`);
+    if (ceilFaceAt(px) === null) problems.push(`ponto de emergência do leviatã x=${px} sem teto (lado invertido)`);
+  }
+  // água dos dois lados: nadável, com fundo e saída por leap para o chão
+  const waters = level.nados || [];
+  if (!waters.some((z) => z.x + z.w <= floor.x + 40)) problems.push("arena do leviatã sem água do lado esquerdo");
+  if (!waters.some((z) => z.x >= floor.x + floor.w - 40)) problems.push("arena do leviatã sem água do lado direito");
+  for (const z of waters) {
+    const basin = plats.some((pl) => pl.x < z.x + z.w && pl.x + pl.w > z.x && pl.y >= 500 && pl.y <= z.y + z.h);
+    if (!basin) problems.push(`água em x=${z.x} sem fundo de bacia`);
+    if (!(floor.y >= z.y - swimLeapHeight() + 12)) problems.push(`água em x=${z.x} sem saída por leap para o chão central`);
+  }
+  // jatos: voo >= reação + fuga e vão seguro (nunca cobrem os refúgios)
+  const flee = (LEVI.JET_R + PHYS.PLAYER_W) / PHYS.SPEED;
+  const tMin = leviJetFlightTime(0);
+  if (tMin < LEVI.MIN_REACTION + flee) problems.push(`jato do leviatã sem janela de reação+fuga (${tMin.toFixed(2)}s)`);
+  const derivedSafe = floorRefuges.concat(ceilRefuges).map((pl) => [pl.x - 48, pl.x + pl.w + 48]);
+  for (let tx = 0; tx <= level.largura; tx += 20) {
+    const x = leviJetTargetX(tx);
+    if (derivedSafe.some(([a, b]) => x > a && x < b)) { problems.push(`jato do leviatã pode cobrir um refúgio (alvo ${tx})`); break; }
+  }
+  // inversão: refúgio do lado alvo alcançável dentro do aviso, de qualquer
+  // posição jogável (chão, teto, refúgios e superfície da água)
+  const reach = PHYS.SPEED * LEVI.FLIP_WARN;
+  const reachSwim = PHYS.SPEED * SWIM.SPEED_MULT * LEVI.FLIP_WARN;
+  const ceilCols = refugeCols(ceilRefuges), floorCols = refugeCols(floorRefuges);
+  let flipBad = 0;
+  const flipCheck = (x, cols, maxDist, onde) => {
+    if (distToCols(x, cols) > maxDist) {
+      flipBad++;
+      if (flipBad <= 3) problems.push(`inversão insegura: de ${onde} em x=${x} não se alcança refúgio dentro do aviso de ${LEVI.FLIP_WARN}s`);
+    }
+  };
+  for (let x = floor.x + 17; x < floor.x + floor.w; x += 40) flipCheck(x, ceilCols, reach, "chão central");
+  for (const pl of floorRefuges) flipCheck(pl.x + pl.w / 2, ceilCols, reach, "refúgio do chão");
+  for (let x = 17; x < level.largura; x += 40) flipCheck(x, floorCols, reach, "teto");
+  for (const pl of ceilRefuges) flipCheck(pl.x + pl.w / 2, floorCols, reach, "refúgio do teto");
+  for (const z of waters) for (let x = z.x + 17; x < z.x + z.w; x += 40) flipCheck(x, ceilCols, reachSwim, "água");
+  if (flipBad > 3) problems.push(`inversão insegura: ${flipBad} posições sem refúgio alcançável dentro do aviso`);
+  // Âncora garantida: pacotes dos dois lados + pacote de ciclo em faixa segura
+  const ancora = (level.pacotes || []).filter((pk) => pk.give === "ancora");
+  if (!ancora.some((pk) => pk.y > 300)) problems.push("arena do leviatã sem pacote de Âncora do lado do chão");
+  if (!ancora.some((pk) => pk.y < 200)) problems.push("arena do leviatã sem pacote de Âncora do lado do teto");
+  for (const px of LEVI.CYCLE_PACK_X) {
+    if (px < floor.x || px > floor.x + floor.w) problems.push(`pacote de ciclo do leviatã em x=${px} fora do chão central`);
+    if (ceilFaceAt(px) === null) problems.push(`pacote de ciclo do leviatã em x=${px} sem teto por cima`);
+  }
+  // anéis com respawn: >= 6, com >= 2 perto da cabeça de cada lado
+  const respawnRings = (level.aneis || []).filter((r) => r.respawn > 0);
+  if (respawnRings.length < 6) problems.push(`arena do leviatã com poucos anéis com respawn (${respawnRings.length})`);
+  const nearHead = (cy) => respawnRings.filter((r) => LEVI.POINTS.some((px) => Math.abs(r.x - px) <= 140) && Math.abs(r.y - cy) <= 80).length;
+  if (nearHead(LEVI.LOW_Y + LEVI.HEAD_H / 2) < 2) problems.push("anéis com respawn perto da cabeça (lado do chão) insuficientes");
+  if (nearHead(LEVI.LOW_Y_INV + LEVI.HEAD_H / 2) < 2) problems.push("anéis com respawn perto da cabeça (lado do teto) insuficientes");
+  // checkpoint seguro nos dois estados: apoio no chão e teto por cima
+  const cpOk = (level.checkpoints || []).some((c) => c.x >= floor.x && c.x <= floor.x + floor.w && Math.abs(c.y - floor.y) <= 26 && ceilFaceAt(c.x) !== null);
+  if (!cpOk) problems.push("arena do leviatã sem checkpoint seguro nos dois estados de gravidade");
+  // ensino
+  const teach = (level.placas || []).some((s) => Math.abs(s.x - 480) <= 460);
+  if (!teach) problems.push("arena do leviatã sem placa de ensino");
+  return problems;
+}
+
+// ---------------- Fase 7: validador espelhado + grafo de estados ----------------
+// Modelo de dados (o runtime é a etapa 4; aqui só se valida):
+//  tides: [{x,w,baseY,lowY,highY,period,phase}] — baseY = fundo fixo;
+//    lowY = y da superfície em maré baixa (maior = água mais baixa);
+//    highY = y da superfície em maré alta. Zona de nado derivada:
+//    {x, y: tideSurfaceAt(tide,t), w, h: baseY - superfície}.
+//  gravSwitches: [{x,y,zoneId}] — cristal de gravidade; (x,y) é o ponto de
+//    disparo, tocável de pé ou em salto a partir da superfície vizinha (a
+//    caixa espelhada: do chão ou do teto conforme a posição); alterna o
+//    estado das zonas com esse zoneId/group (resolveGravSign já o lê).
+//  medusas: [{x,y,amp,period,phase,alcance}] — patrulha horizontal em
+//    [x, x+alcance] com o topo a oscilar y±amp em senoide; pisada mata.
+//  plataformas "concha": sólidos sempre (refúgios secos de maré).
+// Decisões fechadas (brief §6): água (nados/marés), medusas e rampas/loops
+// são proibidos dentro de zonas de gravidade invertida — o validador acusa
+// qualquer interseção de retângulos.
+const MOON_WALKABLE = { solid: 1, movel: 1, gelo: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, vinhaG: 1, estacao: 1, concha: 1 };
+const TIDE_PHASES = ["low", "rise", "high", "fall"];
+function moonRectsHit(a, b) { return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+function moonIntervalGap(a, b) { return Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w))); }
+function moonSwitchMatches(sw, zone) {
+  return sw.zone === zone ||
+    (sw.zoneId != null && zone.id != null && sw.zoneId === zone.id) ||
+    (sw.group != null && zone.group != null && sw.group === zone.group);
+}
+function moonZoneSwitched(level, zone, mask) { // espelho de zoneSwitched com máscara de cristais
+  if (zone.switched) return true;
+  const sws = level.gravSwitches || [];
+  for (let i = 0; i < sws.length; i++) if ((mask & (1 << i)) && moonSwitchMatches(sws[i], zone)) return true;
+  return false;
+}
+function moonZoneSignAt(level, px, py, mask) { // sinal efetivo num ponto (sem Âncora/chefe/nado)
+  for (const z of level.gravZones || []) {
+    if (px >= z.x && px < z.x + z.w && py >= z.y && py < z.y + z.h) {
+      const base = z.sign === 1 || z.sign === -1 ? z.sign : -1;
+      return moonZoneSwitched(level, z, mask) ? -base : base;
+    }
+  }
+  return 1;
+}
+function moonMasks(level) { // máscaras de cristais a considerar (cap defensivo)
+  const n = (level.gravSwitches || []).length;
+  const mask0 = (level.gravSwitches || []).reduce((m, sw, i) => m | ((sw.on || sw.active) ? (1 << i) : 0), 0);
+  if (n <= 4) { const out = []; for (let m = 0; m < (1 << n); m++) out.push(m); return { mask0, all: out }; }
+  const all = [mask0]; for (let i = 0; i < n; i++) all.push(mask0 ^ (1 << i));
+  return { mask0, all };
+}
+// Superfícies do grafo: tops (side+1) e bottoms (side-1) das plataformas
+// sólidas, cortadas nas fronteiras das zonas de gravidade e das marés (o
+// sinal e a submersão são homogéneos dentro de cada segmento). Plataformas
+// móveis/de calor/vinhas geram segmentos nos dois extremos do vaivém.
+function moonSegments(level) {
+  const cuts = new Set();
+  for (const z of level.gravZones || []) { cuts.add(z.x); cuts.add(z.x + z.w); }
+  for (const t of level.tides || []) { cuts.add(t.x); cuts.add(t.x + t.w); }
+  const segs = [];
+  (level.plataformas || []).forEach((p, pi) => {
+    if (!MOON_WALKABLE[p.type] || ![p.x, p.y, p.w, p.h].every(Number.isFinite)) return;
+    const rects = gravRects(p);
+    const extremes = rects.length > 1 ? [rects[0], rects[rects.length - 1]] : rects;
+    for (const r of extremes) {
+      const xs = [r.x, r.x + r.w];
+      cuts.forEach((c) => { if (c > r.x && c < r.x + r.w) xs.push(c); });
+      xs.sort((a, b) => a - b);
+      for (let i = 0; i < xs.length - 1; i++) {
+        const x0 = xs[i], x1 = xs[i + 1];
+        if (x1 - x0 < 24) continue; // estreito demais para estar de pé
+        const rect = { x: x0, y: r.y, w: x1 - x0, h: r.h };
+        segs.push({ plat: p, pi, side: 1, x: x0, w: x1 - x0, y: r.y, rect });
+        segs.push({ plat: p, pi, side: -1, x: x0, w: x1 - x0, y: r.y + r.h, rect });
+      }
+    }
+  });
+  return segs;
+}
+function moonPhaseSurface(tide, phIdx) { // superfície representativa da fase amostrada
+  return phIdx === 0 ? tide.lowY : phIdx === 2 ? tide.highY : (tide.lowY + tide.highY) / 2;
+}
+function moonSegSign(level, seg, mask) {
+  return moonZoneSignAt(level, seg.x + seg.w / 2, seg.side > 0 ? seg.y - 19 : seg.y + 19, mask);
+}
+function moonSegSubmerged(level, seg, ph) { // água acima do vau sobre o topo
+  if (seg.side < 0) return false;
+  const tides = level.tides || [], mid = seg.x + seg.w / 2;
+  for (let i = 0; i < tides.length; i++) {
+    const t = tides[i];
+    if (mid >= t.x && mid < t.x + t.w && seg.y - moonPhaseSurface(t, ph[i]) > MOON.WADE_MAX) return true;
+  }
+  return false;
+}
+function moonSegValid(level, seg, mask, ph) {
+  return moonSegSign(level, seg, mask) === seg.side && !moonSegSubmerged(level, seg, ph);
+}
+function moonSwimValid(tide, phIdx) { return tide.baseY - moonPhaseSurface(tide, phIdx) >= MOON.TIDE_MIN_DEPTH; }
+function moonFallDrift(dy) { // deriva horizontal conservadora de uma queda de dy px
+  return Math.max(60, Math.min(240, PHYS.SPEED * Math.sqrt((2 * Math.max(0, dy)) / (PHYS.GRAV * PHYS.FALL_MULT)) * 0.7));
+}
+function moonGapCols(a, b) { // colunas entre os intervalos (ou a sobreposição, se gap=0)
+  if (b.x >= a.x + a.w) return [a.x + a.w, b.x];
+  if (a.x >= b.x + b.w) return [b.x + b.w, a.x];
+  return [Math.max(a.x, b.x), Math.min(a.x + a.w, b.x + b.w)];
+}
+function moonJumpBlocked(level, a, b) { // parede no vão mais alta que o arco do salto bloqueia
+  const [c0, c1] = moonGapCols(a, b);
+  if (c1 - c0 <= 0) return false;
+  for (const p of level.plataformas || []) {
+    if (p === a.plat || p === b.plat || !MOON_WALKABLE[p.type]) continue;
+    if (p.x >= c1 || p.x + p.w <= c0) continue;
+    if (a.side > 0) { // corpo no ápice: [a.y-maxJump-38, a.y-maxJump]
+      const apex = a.y - maxJumpHeight();
+      if (p.y < apex + 6 && p.y + p.h > apex - PHYS.PLAYER_H + 6) return true;
+    } else { // invertido: corpo no ápice [a.y+maxJump, a.y+maxJump+38]
+      const apex = a.y + maxJumpHeight();
+      if (p.y + p.h > apex - 6 && p.y < apex + PHYS.PLAYER_H - 6) return true;
+    }
+  }
+  return false;
+}
+function moonFallEdge(level, a, b) { // cair da superfície a para b na direção da gravidade
+  const dy = a.side > 0 ? b.y - a.y : a.y - b.y;
+  if (dy <= 4 || moonIntervalGap(a, b) > moonFallDrift(dy)) return false;
+  const [c0, c1] = moonGapCols(a, b);
+  for (const p of level.plataformas || []) { // plataforma no caminho da queda bloqueia
+    if (p === a.plat || p === b.plat || !MOON_WALKABLE[p.type]) continue;
+    if (p.x >= c1 || p.x + p.w <= c0) continue;
+    if (a.side > 0 ? (p.y > a.y + 2 && p.y < b.y - 2) : (p.y + p.h < a.y - 2 && p.y + p.h > b.y + 2)) return false;
+  }
+  return true;
+}
+function moonTransitionEdge(a, b) { // cruzar a fronteira: cai para a superfície espelhada
+  if (a.side > 0) { // cai para cima: a cabeça tem de caber sob b
+    const dy = a.y - PHYS.PLAYER_H - b.y;
+    return dy >= 0 && moonIntervalGap(a, b) <= moonFallDrift(dy);
+  }
+  const dy = b.y - (a.y + PHYS.PLAYER_H); // cai para baixo: os pés têm de caber sobre b
+  return dy >= 0 && moonIntervalGap(a, b) <= moonFallDrift(dy);
+}
+function moonToggleCapable(seg, sw) { // cristal tocável de pé ou em salto a partir do segmento
+  if (sw.x < seg.x - 24 || sw.x > seg.x + seg.w + 24) return false;
+  const reach = PHYS.PLAYER_H + maxJumpHeight() + 12;
+  return seg.side > 0 ? (sw.y >= seg.y - reach && sw.y <= seg.y + 24) : (sw.y <= seg.y + reach && sw.y >= seg.y - 24);
+}
+function moonToggleLanding(level, segs, sw, mask, ph, fromSeg) { // onde aterra depois de alternar
+  const sgn = moonZoneSignAt(level, sw.x, sw.y, mask);
+  // de pé num segmento que continua válido no novo estado: fica onde está
+  if (fromSeg && fromSeg.side === sgn && sw.x >= fromSeg.x - 24 && sw.x <= fromSeg.x + fromSeg.w + 24 && moonSegValid(level, fromSeg, mask, ph)) return fromSeg;
+  let best = null;
+  for (const s of segs) {
+    if (s.side !== sgn || sw.x < s.x || sw.x > s.x + s.w || !moonSegValid(level, s, mask, ph)) continue;
+    // a superfície de aterragem fica na direção da nova gravidade a partir do
+    // corpo que tocou o cristal (nunca o topo da plataforma de onde pendia)
+    if (sgn > 0 ? s.y < sw.y + 24 : s.y > sw.y - 24) continue;
+    if (!best || (sgn > 0 ? s.y < best.y : s.y > best.y)) best = s;
+  }
+  return best;
+}
+const moonGraphCache = new WeakMap();
+function moonGraph(level) {
+  if (moonGraphCache.has(level)) return moonGraphCache.get(level);
+  const segs = moonSegments(level);
+  const tides = (level.tides || []).filter((t) => [t.x, t.w, t.baseY, t.lowY, t.highY].every(Number.isFinite));
+  const switches = level.gravSwitches || [];
+  const { mask0 } = moonMasks(level);
+  const startPh = tides.map((t) => TIDE_PHASES.indexOf(tideStateAt(t, 0)));
+  const samePeriod = tides.every((t) => tidePeriodOf(t) === tidePeriodOf(tides[0]));
+  const validCache = new Map();
+  const segValid = (si, mask, ph) => {
+    const k = si + "|" + mask + "|" + ph.join(",");
+    if (!validCache.has(k)) validCache.set(k, moonSegValid(level, segs[si], mask, ph));
+    return validCache.get(k);
+  };
+  const segKey = (si, mask, ph) => "s" + si + "|" + mask + "|" + ph.join(",");
+  const swimKey = (ti, mask, ph) => "w" + ti + "|" + mask + "|" + ph.join(",");
+  const parseKey = (key) => {
+    const [id, mask, phs] = key.split("|");
+    return { swim: id[0] === "w", idx: Number(id.slice(1)), mask: Number(mask), ph: phs === "" ? [] : phs.split(",").map(Number) };
+  };
+  const nextPhases = (ph) => { // esperar a maré: órbita sincronizada (períodos iguais) ou deriva por maré
+    if (!ph.length) return [];
+    if (samePeriod) return [ph.map((p) => (p + 1) % 4)];
+    return ph.map((_, i) => ph.map((p, j) => (j === i ? (p + 1) % 4 : p)));
+  };
+  function neighbors(key, frozen) {
+    const { swim, idx, mask, ph } = parseKey(key);
+    const out = [];
+    const pushSeg = (si, m, p) => { if (segValid(si, m, p)) out.push(segKey(si, m, p)); };
+    const pushSwim = (ti, m, p) => { if (moonSwimValid(tides[ti], p[ti])) out.push(swimKey(ti, m, p)); };
+    if (!swim) {
+      const seg = segs[idx];
+      for (let j = 0; j < segs.length; j++) {
+        if (j === idx || !segValid(j, mask, ph)) continue;
+        const o = segs[j];
+        if (o.side === seg.side) {
+          if (o.plat === seg.plat) out.push(segKey(j, mask, ph)); // andar / transporte do vaivém
+          else if ((reachGravDir(seg.rect, o.rect, undefined, seg.side) && !moonJumpBlocked(level, seg, o)) || moonFallEdge(level, seg, o)) out.push(segKey(j, mask, ph));
+        } else if (moonTransitionEdge(seg, o) && !moonJumpBlocked(level, seg, o)) out.push(segKey(j, mask, ph));
+      }
+      tides.forEach((t, ti) => { // entrar na água
+        if (seg.side > 0 && moonIntervalGap(seg, t) <= 120 && seg.y <= t.baseY + 40 && seg.y >= moonPhaseSurface(t, ph[ti]) - 260) pushSwim(ti, mask, ph);
+      });
+      switches.forEach((sw, i) => { // alternar cristal
+        if (!Number.isFinite(sw.x) || !Number.isFinite(sw.y) || !moonToggleCapable(seg, sw)) return;
+        const nm = mask ^ (1 << i);
+        const land = moonToggleLanding(level, segs, sw, nm, ph, seg);
+        if (land) out.push(segKey(segs.indexOf(land), nm, ph));
+      });
+      if (!frozen) for (const np of nextPhases(ph)) { // esperar a maré
+        if (segValid(idx, mask, np)) out.push(segKey(idx, mask, np));
+        else tides.forEach((t, ti) => { // a água subiu sobre os pés: passa a nadar
+          const mid = seg.x + seg.w / 2;
+          if (mid >= t.x && mid < t.x + t.w) pushSwim(ti, mask, np);
+        });
+      }
+    } else {
+      const tide = tides[idx], surf = moonPhaseSurface(tide, ph[idx]);
+      for (let j = 0; j < segs.length; j++) { // sair a nado (braçada + leap)
+        const o = segs[j];
+        if (o.side > 0 && segValid(j, mask, ph) && o.y >= surf - swimLeapHeight() + 12 && moonIntervalGap(o, tide) <= MOON.SWIM_EXIT_GAP) out.push(segKey(j, mask, ph));
+      }
+      tides.forEach((t, ti) => { if (ti !== idx && moonIntervalGap(tide, t) <= 60) pushSwim(ti, mask, ph); });
+      switches.forEach((sw, i) => { // cristal tocável a nadar
+        if (!Number.isFinite(sw.x) || !Number.isFinite(sw.y)) return;
+        if (sw.x < tide.x - 24 || sw.x > tide.x + tide.w + 24 || sw.y < surf - 60 || sw.y > tide.baseY) return;
+        const nm = mask ^ (1 << i);
+        const land = moonToggleLanding(level, segs, sw, nm, ph);
+        if (land) out.push(segKey(segs.indexOf(land), nm, ph));
+      });
+      if (!frozen) for (const np of nextPhases(ph)) {
+        if (moonSwimValid(tide, np[idx])) out.push(swimKey(idx, mask, np));
+        else for (let j = 0; j < segs.length; j++) { // a água baixou: aterra no fundo
+          const o = segs[j];
+          if (o.side > 0 && segValid(j, mask, np) && o.x < tide.x + tide.w && o.x + o.w > tide.x && Math.abs(o.y - tide.baseY) <= 60) out.push(segKey(j, mask, np));
+        }
+      }
+    }
+    return out;
+  }
+  const supportSeg = (px, py) => { // segmento de apoio de um ponto (início/checkpoint/bandeira)
+    let best = null;
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      if (px < s.x || px > s.x + s.w || Math.abs(s.y - py) > 26) continue;
+      if (!best || Math.abs(s.y - py) < Math.abs(segs[best].y - py)) best = i;
+    }
+    return best;
+  };
+  const startSeg = supportSeg(level.inicio.x + PHYS.PLAYER_W / 2, level.inicio.y + PHYS.PLAYER_H);
+  const flagSeg = supportSeg(level.bandeira.x, level.bandeira.y);
+  const respawnSegs = new Set();
+  if (startSeg != null) respawnSegs.add(startSeg);
+  for (const cp of level.checkpoints || []) { const s = supportSeg(cp.x, cp.y); if (s != null) respawnSegs.add(s); }
+  const adjacency = new Map(), visited = new Set();
+  let startKey = null;
+  if (startSeg != null && segValid(startSeg, mask0, startPh)) {
+    startKey = segKey(startSeg, mask0, startPh);
+    const queue = [startKey]; visited.add(startKey);
+    while (queue.length) {
+      const k = queue.shift();
+      const ns = neighbors(k, false);
+      adjacency.set(k, ns);
+      for (const n of ns) if (!visited.has(n)) { visited.add(n); queue.push(n); }
+    }
+  }
+  // Alcançabilidade reversa: da bandeira/respawns para trás sobre as arestas.
+  const safe = new Set();
+  if (visited.size) {
+    const rev = new Map();
+    for (const [k, ns] of adjacency) for (const n of ns) { if (!rev.has(n)) rev.set(n, []); rev.get(n).push(k); }
+    const queue = [];
+    for (const k of visited) {
+      const p = parseKey(k);
+      if (!p.swim && (p.idx === flagSeg || respawnSegs.has(p.idx))) { safe.add(k); queue.push(k); }
+    }
+    while (queue.length) {
+      const k = queue.shift();
+      for (const prev of rev.get(k) || []) if (!safe.has(prev)) { safe.add(prev); queue.push(prev); }
+    }
+  }
+  const traps = [...visited].filter((k) => !safe.has(k));
+  const flagReached = flagSeg != null && [...visited].some((k) => { const p = parseKey(k); return !p.swim && p.idx === flagSeg; });
+  function frozenReachable(ph) { // BFS com a maré congelada numa fase (sem esperar)
+    const seen = new Set();
+    if (startSeg == null || !segValid(startSeg, mask0, ph)) return seen;
+    const queue = [segKey(startSeg, mask0, ph)]; seen.add(queue[0]);
+    while (queue.length) {
+      const k = queue.shift();
+      for (const n of neighbors(k, true)) if (!seen.has(n)) { seen.add(n); queue.push(n); }
+    }
+    return seen;
+  }
+  const graph = { segs, tides, switches, mask0, startPh, startSeg, flagSeg, respawnSegs, visited, adjacency, safe, traps, flagReached, supportSeg, segValid, neighbors, parseKey, frozenReachable };
+  moonGraphCache.set(level, graph);
+  return graph;
+}
+function moonRouteBridge(level, aPlat, bPlat) { // a rota lunar liga aPlat a bPlat pelo grafo?
+  const g = moonGraph(level);
+  const queue = [...g.visited].filter((k) => { const p = g.parseKey(k); return !p.swim && g.segs[p.idx].plat === aPlat; });
+  const seen = new Set(queue);
+  while (queue.length) {
+    const k = queue.shift();
+    const p = g.parseKey(k);
+    if (!p.swim && g.segs[p.idx].plat === bPlat) return true;
+    for (const n of g.adjacency.get(k) || []) if (!seen.has(n)) { seen.add(n); queue.push(n); }
+  }
+  return false;
+}
+function validateMoon(level) {
+  const problems = [];
+  if (!level || !level.moon) return problems;
+  const plats = (level.plataformas || []).filter((p) => MOON_WALKABLE[p.type]);
+  const zones = level.gravZones || [], tides = level.tides || [], switches = level.gravSwitches || [], medusas = level.medusas || [];
+  const finiteRect = (r) => r && [r.x, r.y, r.w, r.h].every(Number.isFinite) && r.w > 0 && r.h > 0;
+  for (const z of zones) if (!finiteRect(z)) problems.push(`zona de gravidade em x=${z && z.x} com geometria inválida`);
+  for (const t of tides) if (!t || ![t.x, t.w, t.baseY, t.lowY, t.highY].every(Number.isFinite) || t.w <= 0) problems.push(`maré em x=${t && t.x} com geometria inválida`);
+  for (const sw of switches) if (!sw || !Number.isFinite(sw.x) || !Number.isFinite(sw.y)) problems.push("cristal de gravidade com geometria inválida");
+  for (const m of medusas) if (!m || ![m.x, m.y, m.amp, m.period].every(Number.isFinite)) problems.push(`medusa em x=${m && m.x} com geometria inválida`);
+  const okZones = zones.filter(finiteRect), okTides = tides.filter((t) => t && [t.x, t.w, t.baseY, t.lowY, t.highY].every(Number.isFinite) && t.w > 0);
+  const { mask0, all: masks } = moonMasks(level);
+  const invertible = (z) => masks.some((m) => { const base = z.sign === 1 || z.sign === -1 ? z.sign : -1; return (moonZoneSwitched(level, z, m) ? -base : base) === -1; });
+  const invZones = okZones.filter(invertible);
+  // Proibições: água, medusas e rampas/loops fora das zonas invertidas.
+  for (const z of level.nados || []) for (const gz of invZones) {
+    if (finiteRect(z) && moonRectsHit(z, gz)) problems.push(`nado em x=${z.x} intersecta zona invertida em x=${gz.x}`);
+  }
+  for (const t of okTides) for (const gz of invZones) {
+    if (moonRectsHit({ x: t.x, y: t.highY, w: t.w, h: t.baseY - t.highY }, gz)) problems.push(`maré em x=${t.x} intersecta zona invertida em x=${gz.x}`);
+  }
+  for (const m of medusas) {
+    if (!m || ![m.x, m.y, m.amp, m.period].every(Number.isFinite)) continue;
+    const rect = { x: m.x - MOON.MEDUSA_STOMP_MARGIN, y: m.y - m.amp, w: (m.alcance || 0) + (m.w || MOON.MEDUSA_W) + 2 * MOON.MEDUSA_STOMP_MARGIN, h: 2 * m.amp + (m.h || MOON.MEDUSA_H) };
+    for (const gz of invZones) if (moonRectsHit(rect, gz)) problems.push(`medusa em x=${m.x} dentro de zona invertida em x=${gz.x}`);
+  }
+  for (const r of level.rampas || []) {
+    const rect = { x: Math.min(r.x1, r.x2), y: Math.min(r.y1, r.y2), w: Math.abs(r.x2 - r.x1), h: Math.abs(r.y2 - r.y1) };
+    for (const gz of invZones) if (moonRectsHit(rect, gz)) problems.push(`rampa em x=${r.x1} dentro de zona invertida em x=${gz.x}`);
+  }
+  for (const lp of level.loops || []) {
+    const rect = { x: lp.cx - lp.r, y: lp.cy - lp.r, w: 2 * lp.r, h: 2 * lp.r };
+    for (const gz of invZones) if (moonRectsHit(rect, gz)) problems.push(`loop em x=${lp.cx} dentro de zona invertida em x=${gz.x}`);
+  }
+  const g = moonGraph(level);
+  const segs = g.segs;
+  // Zonas invertidas: transições, tetos andáveis, ensino e checkpoints.
+  const transitionPlat = (bx) => plats.find((p) => p.x < bx && p.x + p.w > bx && p.w >= MOON.TRANSITION_MIN && bx - p.x >= 36 && p.x + p.w - bx >= 36);
+  for (const z of invZones) {
+    for (const bx of [z.x, z.x + z.w]) {
+      if (bx <= 0 || bx >= level.largura) continue;
+      const tp = transitionPlat(bx);
+      if (!tp) { problems.push(`zona invertida em x=${z.x} sem plataforma de transição >= ${MOON.TRANSITION_MIN}px no extremo x=${bx}`); continue; }
+      const linked = masks.some((m) => segs.some((a) => a.plat === tp && a.side > 0 && moonSegValid(level, a, m, g.startPh) &&
+        segs.some((b) => b.side < 0 && b.x < z.x + z.w && b.x + b.w > z.x && moonSegValid(level, b, m, g.startPh) && (moonTransitionEdge(a, b) || moonTransitionEdge(b, a)))));
+      if (!linked) problems.push(`transição em x=${bx} sem ligação ao teto da zona invertida em x=${z.x}`);
+      for (let cx = Math.max(z.x, tp.x) + 10; cx < Math.min(z.x + z.w, tp.x + tp.w); cx += 20) {
+        const ceil = segs.some((s) => s.side < 0 && s.y < 280 && cx >= s.x && cx <= s.x + s.w);
+        if (!ceil) { problems.push(`coluna de queda invertida sem teto em x=${cx} (zona em x=${z.x})`); break; }
+      }
+    }
+    const ceils = segs.filter((s) => s.side < 0 && s.y < 280 && s.x < z.x + z.w && s.x + s.w > z.x).sort((a, b) => a.x - b.x);
+    for (const s of ceils) {
+      if (s.plat.y < 0 || s.y < MOON.CEIL_MIN_Y || s.y > MOON.CEIL_MAX_Y) {
+        problems.push(`teto andável em x=${s.x} fora da faixa visível (face inferior y=${s.y}, faixa ${MOON.CEIL_MIN_Y}–${MOON.CEIL_MAX_Y})`);
+      }
+    }
+    for (let i = 0; i < ceils.length - 1; i++) {
+      const a = ceils[i], b = ceils[i + 1];
+      if (b.x - (a.x + a.w) > 0 && !reachGravDir(a.rect, b.rect, undefined, -1) && !reachGravDir(b.rect, a.rect, undefined, -1)) {
+        problems.push(`vão no teto entre x=${a.x + a.w} e x=${b.x} maior que o alcance invertido (zona em x=${z.x})`);
+      }
+    }
+    if (ceils.length) {
+      const last = ceils[ceils.length - 1];
+      if (last.x + last.w < z.x + z.w) {
+        const exit = segs.some((s) => s.side > 0 && s.x + s.w > z.x + z.w && moonTransitionEdge(last, s));
+        if (!exit) problems.push(`teto da zona em x=${z.x} termina em x=${last.x + last.w} sem saída (vão no teto)`);
+      }
+      const first = ceils[0];
+      if (first.x > z.x) {
+        const entry = segs.some((s) => s.side > 0 && s.x < z.x && moonTransitionEdge(s, first));
+        if (!entry) problems.push(`teto da zona em x=${z.x} começa em x=${first.x} sem entrada (vão no teto)`);
+      }
+    } else problems.push(`zona invertida em x=${z.x} sem teto andável`);
+  }
+  if (invZones.length) {
+    const firstX = Math.min(...invZones.map((z) => z.x));
+    const teach = (level.placas || []).map((p) => p.x).concat((level.dicas || []).map((d) => d.x));
+    if (!teach.some((x) => x <= firstX + 20 && firstX - x < 460)) problems.push(`primeira zona invertida em x=${firstX} sem placa de ensino a <460px`);
+  }
+  for (const cp of level.checkpoints || []) {
+    const top = segs.some((s) => s.side > 0 && cp.x >= s.x && cp.x <= s.x + s.w && Math.abs(s.y - cp.y) <= 26);
+    if (!top) problems.push(`checkpoint em x=${cp.x} sem apoio`);
+    for (const z of invZones) {
+      if (Math.abs(cp.x - z.x) < 30 || Math.abs(cp.x - (z.x + z.w)) < 30) problems.push(`checkpoint em x=${cp.x} em faixa de aterragem invertida (zona em x=${z.x})`);
+      if (cp.x >= z.x - 60 && cp.x <= z.x + z.w + 60) {
+        const ceil = segs.some((s) => s.side < 0 && cp.x >= s.x && cp.x <= s.x + s.w && s.y >= MOON.CEIL_MIN_Y && s.y <= MOON.CEIL_MAX_Y);
+        if (!ceil) problems.push(`checkpoint em x=${cp.x} junto a zona invertida sem apoio no teto (dois sinais)`);
+      }
+    }
+  }
+  // Marés: ciclo, subida vencível, fundo, refúgios e respawn seco.
+  const phLow = okTides.map(() => 0), phHigh = okTides.map(() => 2);
+  const frozenLow = okTides.length ? g.frozenReachable(phLow) : new Set();
+  const frozenHigh = okTides.length ? g.frozenReachable(phHigh) : new Set();
+  const segInFrozen = (set, si) => [...set].some((k) => { const p = g.parseKey(k); return !p.swim && p.idx === si; });
+  for (const t of okTides) {
+    if (!(t.highY < t.lowY)) problems.push(`maré em x=${t.x} com highY >= lowY`);
+    if (t.lowY > t.baseY) problems.push(`maré em x=${t.x} com superfície de baixa abaixo do fundo`);
+    if (t.baseY - t.highY < MOON.TIDE_MIN_DEPTH) problems.push(`maré em x=${t.x} rasa demais em maré alta (${t.baseY - t.highY}px)`);
+    if (tideRiseSpeed(t) > MOON.TIDE_RISE_MAX + 1e-9) problems.push(`subida da maré em x=${t.x} rápida demais (${tideRiseSpeed(t).toFixed(1)}px/s > ${MOON.TIDE_RISE_MAX})`);
+    for (const tt of [0, 1.7, 5.5, 9.2, 12.8]) {
+      if (Math.abs(tideSurfaceAt(t, tt) - tideSurfaceAt(t, tt + tidePeriodOf(t))) > 1e-9) { problems.push(`maré em x=${t.x} com ciclo que não fecha`); break; }
+    }
+    for (let cx = t.x + 10; cx < t.x + t.w; cx += 40) {
+      if (!plats.some((p) => cx >= p.x && cx <= p.x + p.w && Math.abs(p.y - t.baseY) <= 24)) { problems.push(`maré em x=${t.x} sem fundo em x=${cx}`); break; }
+    }
+    const refuges = plats.filter((p) => p.y <= t.highY && p.w >= 60 && p.x < t.x + t.w + 200 && p.x + p.w > t.x - 200);
+    if (!refuges.length) problems.push(`maré em x=${t.x} sem refúgio seco em maré alta`);
+    const depthLow = t.baseY - t.lowY;
+    const tReact = depthLow >= MOON.TIDE_DANGER_DEPTH ? tideDurations(t).rise : (MOON.TIDE_DANGER_DEPTH - depthLow) / tideRiseSpeed(t);
+    if (tReact < 1.0) problems.push(`maré em x=${t.x} com tempo de reação curto demais (${tReact.toFixed(2)}s)`);
+    const maxDist = PHYS.SPEED * SWIM.SPEED_MULT * tReact;
+    if (refuges.length) {
+      for (let cx = t.x + 10; cx < t.x + t.w; cx += 40) {
+        const d = Math.min(...refuges.map((p) => Math.max(0, Math.max(p.x - cx, cx - (p.x + p.w)))));
+        if (d > maxDist) { problems.push(`maré em x=${t.x}: coluna x=${cx} sem refúgio alcançável dentro do tempo de reação (${d.toFixed(0)}px > ${maxDist.toFixed(0)}px)`); break; }
+      }
+      for (const ri of level.rota || []) {
+        const p = (level.plataformas || [])[ri];
+        if (!p || !(p.x < t.x + t.w && p.x + p.w > t.x) || p.y <= t.highY) continue;
+        const d = Math.min(...refuges.map((r) => moonIntervalGap(p, r)));
+        if (d > maxDist) problems.push(`segmento da rota em x=${p.x} sem refúgio de maré alcançável`);
+      }
+    }
+    const exitOk = segs.some((s) => s.side > 0 && s.y >= t.highY - swimLeapHeight() + 12 && s.y <= t.highY + MOON.WADE_MAX && moonIntervalGap(s, t) <= MOON.SWIM_EXIT_GAP);
+    if (!exitOk) problems.push(`maré em x=${t.x} sem saída a nado em maré alta`);
+    const entryOk = segs.some((s) => s.side > 0 && s.y <= t.baseY + 40 && moonIntervalGap(s, t) <= 160);
+    if (!entryOk) problems.push(`maré em x=${t.x} sem entrada da rota`);
+    const spawns = [{ x: level.inicio.x, y: level.inicio.y + PHYS.PLAYER_H }].concat(level.checkpoints || []);
+    for (const sp of spawns) {
+      if (sp.x >= t.x && sp.x <= t.x + t.w && sp.y > t.highY) problems.push(`respawn em x=${sp.x} submerso em maré alta (maré em x=${t.x})`);
+    }
+  }
+  if (okTides.length) {
+    if (g.flagSeg == null || !segInFrozen(frozenLow, g.flagSeg)) problems.push("bandeira inalcançável em maré baixa (grafo congelado)");
+    if (g.flagSeg == null || !segInFrozen(frozenHigh, g.flagSeg)) problems.push("bandeira inalcançável em maré alta (grafo congelado)");
+    for (const cp of level.checkpoints || []) {
+      const si = g.supportSeg(cp.x, cp.y);
+      if (si == null) continue;
+      if (!segInFrozen(frozenLow, si)) problems.push(`checkpoint em x=${cp.x} inalcançável em maré baixa`);
+      if (!segInFrozen(frozenHigh, si)) problems.push(`checkpoint em x=${cp.x} inalcançável em maré alta`);
+    }
+  }
+  // Cristais: alcançáveis nos dois sinais e no estado que criam, com apoio.
+  switches.forEach((sw, i) => {
+    if (!Number.isFinite(sw.x) || !Number.isFinite(sw.y)) return;
+    if (!okZones.some((z) => moonSwitchMatches(sw, z))) problems.push(`cristal em x=${sw.x} sem zona de gravidade correspondente`);
+    const toggleNodes = (mask) => [...g.visited].filter((k) => { const p = g.parseKey(k); return !p.swim && p.mask === mask && moonToggleCapable(segs[p.idx], sw); });
+    if (!toggleNodes(mask0).length) problems.push(`cristal em x=${sw.x} inalcançável`);
+    if (!toggleNodes(mask0 ^ (1 << i)).length) problems.push(`cristal em x=${sw.x} sem retorno no estado que cria (soft-lock)`);
+    const anySide = (side) => [...g.visited].some((k) => { const p = g.parseKey(k); return !p.swim && segs[p.idx].side === side && moonToggleCapable(segs[p.idx], sw); });
+    if (!anySide(1)) problems.push(`cristal em x=${sw.x} inalcançável com gravidade normal`);
+    if (!anySide(-1)) problems.push(`cristal em x=${sw.x} inalcançável com gravidade invertida`);
+    const unsafe = [...g.visited].some((k) => {
+      const p = g.parseKey(k);
+      return !p.swim && moonToggleCapable(segs[p.idx], sw) && !moonToggleLanding(level, segs, sw, p.mask ^ (1 << i), p.ph, segs[p.idx]);
+    });
+    if (unsafe) problems.push(`cristal em x=${sw.x} sem apoio seguro após alternar`);
+  });
+  // Medusas: senoide sã, topo pisável todo o ciclo e refúgio por baixo.
+  for (const m of medusas) {
+    if (!m || ![m.x, m.y, m.amp, m.period].every(Number.isFinite)) continue;
+    const w = m.w || MOON.MEDUSA_W, h = m.h || MOON.MEDUSA_H, alc = m.alcance || 0;
+    if (m.amp < 0 || m.amp > MOON.MEDUSA_MAX_AMP) problems.push(`medusa em x=${m.x} com amplitude inválida (${m.amp}px)`);
+    if (m.period < MOON.MEDUSA_MIN_PERIOD || m.period > MOON.MEDUSA_MAX_PERIOD) problems.push(`medusa em x=${m.x} com período inválido (${m.period}s)`);
+    if (medusaVMax(m) > MOON.MEDUSA_MAX_VSPEED) problems.push(`medusa em x=${m.x} rápida demais na vertical (${medusaVMax(m).toFixed(0)}px/s)`);
+    if (m.period / 4 < 0.7) problems.push(`medusa em x=${m.x} com reação curta demais (quarto de ciclo ${(m.period / 4).toFixed(2)}s < 0,7s)`);
+    const cover = plats.filter((p) => p.x <= m.x - MOON.MEDUSA_STOMP_MARGIN && p.x + p.w >= m.x + alc + w + MOON.MEDUSA_STOMP_MARGIN && p.y > m.y + m.amp + h)
+      .sort((a, b) => a.y - b.y)[0];
+    if (!cover) { problems.push(`medusa em x=${m.x} sem plataforma por baixo da patrulha (margem ±${MOON.MEDUSA_STOMP_MARGIN}px)`); continue; }
+    if (!(cover.y - maxJumpHeight() < m.y - m.amp - 2)) problems.push(`topo da medusa em x=${m.x} inalcançável no topo do ciclo`);
+    if (m.y + m.amp + h > cover.y - 6) problems.push(`medusa em x=${m.x} toca a plataforma no fundo do ciclo`);
+    for (const t of okTides) {
+      if (m.x < t.x + t.w && m.x + alc + w > t.x && cover.y > t.highY) problems.push(`medusa em x=${m.x} sem refúgio seco em maré alta`);
+    }
+  }
+  // Grafo de estados: rota até à bandeira e ausência de armadilhas.
+  if (g.startSeg == null) problems.push("início sem superfície de apoio no grafo lunar");
+  if (g.flagSeg == null) problems.push("bandeira sem superfície de apoio no grafo lunar");
+  if (g.startSeg != null && !g.flagReached) problems.push("grafo lunar: bandeira inalcançável a partir do início");
+  g.traps.slice(0, 3).forEach((k) => {
+    const p = g.parseKey(k);
+    const phName = p.ph.length ? p.ph.map((i) => TIDE_PHASES[i]).join("/") : "sem maré";
+    if (p.swim) problems.push(`grafo lunar: armadilha de estado a nadar na maré em x=${g.tides[p.idx].x} (máscara ${p.mask}, maré ${phName}) sem caminho para a bandeira nem respawn`);
+    else problems.push(`grafo lunar: armadilha de estado em x=${segs[p.idx].x} (${segs[p.idx].side > 0 ? "chão" : "teto"}, máscara ${p.mask}, maré ${phName}) sem caminho para a bandeira nem respawn`);
+  });
+  if (g.traps.length > 3) problems.push(`grafo lunar: ${g.traps.length} nós em armadilha de estado no total`);
+  return problems;
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments, NATURE, TREE, vinePeriod, vineStateAt, vineGrow01, vineRectAt, vineSpeed, vineHoldStart, vineCrossTime, nextSeason, seedHop, treePhase, treeSeasonAttack, validateTree, VG, VO, EST };
+  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments, NATURE, TREE, vinePeriod, vineStateAt, vineGrow01, vineRectAt, vineSpeed, vineHoldStart, vineCrossTime, nextSeason, seedHop, treePhase, treeSeasonAttack, validateTree, LEVI, leviPhase, leviJetFlightTime, leviJetVelocity, leviJetTargetX, leviHeadBox, validateLeviathan, VG, VO, EST, MOON, gravZoneAt, zoneSwitched, zoneSign, resolveGravSign, gravStepVy, jumpVelocity, jumpCutVy, glideClampVy, coyoteStarts, bounceVy, landingY, headBumpY, sideExempt, stompHit, surfacePlatY, resizedY, outOfWorld, tideSurfaceAt, tideStateAt, tidePeriodOf, tideRiseSpeed, tideZoneAt, tideCurrentAt, medusaTopAt, medusaVMax, medusaXAt, medusaBoxAt, zoneBaseSign, gravZoneOnlySign, gravApplyDecision, gravSwitchBox, canReachGrav, bestReachGrav, validateMoon, CON };
 }
 
 /* ============================================================
@@ -3088,8 +4238,9 @@ if (typeof document !== "undefined") {
     if (!G.level) return "";
     if (G.level.bonus) return T("hudBonus", { name: levelName(LANG, G.levelIdx) });
     const ph = phaseOf(G.levelIdx);
-    return T("hudLevel", { n: localNumber(G.levelIdx), name: levelName(LANG, G.levelIdx) }) +
-      " · " + T("phaseTitle", { n: ph + 1, name: phaseName(LANG, ph) });
+    const base = T("hudLevel", { n: localNumber(G.levelIdx), name: levelName(LANG, G.levelIdx) });
+    if (ph < 0) return base; // nível ainda fora da cadeia (Fase 7 antes da etapa 6): sem fase no HUD
+    return base + " · " + T("phaseTitle", { n: ph + 1, name: phaseName(LANG, ph) });
   }
   function renderFinishText() {
     const f = G.lastFinish; if (!f) return;
@@ -3170,7 +4321,12 @@ if (typeof document !== "undefined") {
     lume: () => { beep(659, 0.2, "sine", 0.05, 988); setTimeout(() => beep(988, 0.24, "sine", 0.04, 1318), 90); },
     florescer: () => { beep(523, 0.18, "sine", 0.05, 784); setTimeout(() => beep(784, 0.22, "sine", 0.04, 1047), 80); },
     season: () => { beep(392, 0.14, "triangle", 0.05, 587); },
+    ancora: () => { beep(220, 0.2, "triangle", 0.06, 165); setTimeout(() => beep(330, 0.22, "sine", 0.05, 440), 90); },
+    anchorWarn: () => beep(740, 0.1, "sine", 0.035, 660),
+    gravSwitch: () => { beep(523, 0.12, "sine", 0.05, 784); setTimeout(() => beep(392, 0.16, "sine", 0.045, 262), 60); },
     root: () => { beep(98, 0.22, "sawtooth", 0.05, 65); },
+    leviWarn: () => { beep(392, 0.14, "sine", 0.05, 587); setTimeout(() => beep(392, 0.14, "sine", 0.05, 587), 160); },
+    leviFlip: () => { beep(784, 0.16, "sine", 0.055, 392); setTimeout(() => beep(523, 0.22, "sine", 0.05, 262), 90); },
   };
 
   // ---------- estado ----------
@@ -3178,9 +4334,10 @@ if (typeof document !== "undefined") {
     screen: "menu", levelIdx: 0, level: null,
     player: null, cam: { x: 0, y: 0 }, time: 0, ringsGot: 0,
     hand: [], cardCd: 0, tempPlats: [], particles: [], keys: {}, paused: false,
-    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, tree: null, rainT: 0, lumeT: 0, bloomT: 0, finished: false, shake: 0, shakeMag: 0,
+    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, tree: null, leviathan: null, rainT: 0, lumeT: 0, bloomT: 0, anchorT: 0, finished: false, shake: 0, shakeMag: 0,
   };
   window.__cc = G; // gancho de testes (harness lê o estado do jogo)
+  G.startLevel = startLevel; // gancho de testes: entrar em níveis ainda fora da cadeia (Fase 7, etapa 5)
 
   function cloneLevel(idx) {
     const L = JSON.parse(JSON.stringify(LEVELS[idx]));
@@ -3243,6 +4400,16 @@ if (typeof document !== "undefined") {
       s.gone = L._seasons[s.group] !== s.season;
     }
     if (L._estPlats.length) L._hasGone = true;
+    // Fase 7: zonas de gravidade, cristais, marés e medusas (plumbing;
+    // comportamento nas etapas seguintes). Níveis antigos: defaults seguros.
+    L.gravZones = L.gravZones || []; L.gravSwitches = L.gravSwitches || [];
+    L.tides = L.tides || []; L.medusas = L.medusas || [];
+    L._gravZones = L.gravZones;
+    L._gravSwitches = L.gravSwitches;
+    L._gravSwitches.forEach((sw) => { sw.cd = sw.cd || 0; if (sw.on == null) sw.on = false; sw.touching = false; sw.flashT = 0; });
+    L._tides = L.tides;
+    L._medusas = L.medusas;
+    L._medusas.forEach((m) => { m.dead = false; m.dying = 0; m._box = medusaBoxAt(m, 0); });
     return L;
   }
 
@@ -3266,10 +4433,13 @@ if (typeof document !== "undefined") {
       dashT: 0, invuln: 0, shield: false, spawn: { x: G.level.inicio.x, y: G.level.inicio.y },
       runT: 0, boostT: 0,
       loop: null, charge: 0, charging: false, tilt: 0, ball: false, spinA: 0, onRamp: null, _prevFeet: null,
-      surgeT: 0, swimming: false, swimZone: null, splashT: 0, glideT: 0, glideDashT: 0,
+      surgeT: 0, swimming: false, swimZone: null, swimTide: null, splashT: 0, glideT: 0, glideDashT: 0, grav: 1, _prevZoneSign: 1, _gravPending: false, _pendingSign: null,
     };
     G.cam.x = 0;
-    G.finished = false; G.shake = 0; G.rainT = 0; G.lumeT = 0; G.bloomT = 0;
+    G.finished = false; G.shake = 0; G.rainT = 0; G.lumeT = 0; G.bloomT = 0; G.anchorT = 0; G.leviathan = null;
+    G._anchorJustOn = false; G._anchorWarned = false;
+    G.player.grav = resolveGravSign(G.level, G.player, G); // sinal resolvido no ponto de spawn
+    G.player._prevZoneSign = gravZoneOnlySign(G.level, G.player);
     G.boss = null;
     G.serpent = G.level.boss2 ? makeSerpent() : null;
     G.phoenix = G.level.boss3 ? makePhoenix() : null;
@@ -3278,6 +4448,8 @@ if (typeof document !== "undefined") {
     if (G.guardian) guardianCyclePack();
     G.tree = G.level.boss6 ? makeTree() : null;
     if (G.tree) treeCyclePack();
+    G.leviathan = G.level.boss7 ? makeLeviathan() : null;
+    if (G.leviathan) leviathanCyclePack();
     if (G.level.boss) {
       G.boss = makeBoss(G.level.boss);
       const fl = G.level.plataformas.find((pl) => pl.x === 0 && pl.x + pl.w >= G.level.largura);
@@ -3301,15 +4473,15 @@ if (typeof document !== "undefined") {
   });
   window.addEventListener("keyup", (e) => {
     G.keys[e.code] = false;
-    if ((e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") && G.player && !G.player.swimming && G.player.vy < -PHYS.JUMP_CUT) {
-      G.player.vy = -PHYS.JUMP_CUT; // pulo de altura variável
+    if ((e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") && G.player && !G.player.swimming) {
+      G.player.vy = jumpCutVy(G.player.vy, G.player.grav || 1); // pulo de altura variável (espelhado)
     }
   });
   function bindTouch(id, code) {
     const el = $(id);
     if (!el) return;
     el.addEventListener("pointerdown", (e) => { e.preventDefault(); G.keys[code] = true; if (code === "jump") G.player && (G.player.buffer = PHYS.BUFFER); });
-    el.addEventListener("pointerup", (e) => { e.preventDefault(); G.keys[code] = false; if (code === "jump" && G.player && !G.player.swimming && G.player.vy < -PHYS.JUMP_CUT) G.player.vy = -PHYS.JUMP_CUT; });
+    el.addEventListener("pointerup", (e) => { e.preventDefault(); G.keys[code] = false; if (code === "jump" && G.player && !G.player.swimming) G.player.vy = jumpCutVy(G.player.vy, G.player.grav || 1); });
     el.addEventListener("pointerleave", () => { G.keys[code] = false; });
   }
   bindTouch("#btn-esq", "left"); bindTouch("#btn-dir", "right"); bindTouch("#btn-pulo", "jump"); bindTouch("#btn-baixo", "down");
@@ -3330,19 +4502,19 @@ if (typeof document !== "undefined") {
     const p = G.player;
     G.cardCd = 0.35;
     sfx.card();
-    if (id === "mola") { p.vy = -PHYS.MOLA_JUMP; p.onGround = false; burst(p.x + p.w / 2, p.y + p.h, "#e2543e", 8); }
+    if (id === "mola") { p.vy = bounceVy(PHYS.MOLA_JUMP, p.grav || 1); p.onGround = false; burst(p.x + p.w / 2, p.grav < 0 ? p.y : p.y + p.h, "#e2543e", 8); }
     else if (id === "giro") { p.dashT = PHYS.DASH_TIME; burst(p.x + p.w / 2, p.y + p.h / 2, "#3e9be2", 8); }
     else if (id === "anel") { p.rings += 5; sfx.ring(); burst(p.x + p.w / 2, p.y, "#f5b301", 10); }
     else if (id === "brasa") { p.form = "fogo"; p.formT = 8; }
     else if (id === "gota") { p.form = "agua"; p.formT = 8; }
     else if (id === "broto") {
       p.form = "planta"; p.formT = 8;
-      G.tempPlats.push({ x: p.x + p.w / 2 - 55, y: p.y + p.h + 2, w: 110, h: 18, type: "vinha", ttl: 5 });
+      G.tempPlats.push({ x: p.x + p.w / 2 - 55, y: surfacePlatY(p, 18, p.grav || 1), w: 110, h: 18, type: "vinha", ttl: 5 });
     } else if (id === "evolucao") {
       p.form = "grande"; p.formT = 10;
-      p.y -= (52 - p.h); p.w = 46; p.h = 52;
+      p.y = resizedY(p, 52, p.grav || 1); p.w = 46; p.h = 52; // cresce ancorado na face da superfície
     } else if (id === "correnteza") {
-      p.surgeT = SWIM.SURGE_TIME; p.vx = p.face * SWIM.SURGE_SPEED; p.vy = Math.min(p.vy, 40);
+      p.surgeT = SWIM.SURGE_TIME; p.vx = p.face * SWIM.SURGE_SPEED; p.vy = p.grav < 0 ? Math.max(p.vy, -40) : Math.min(p.vy, 40);
       burst(p.x + p.w / 2 - p.face * 12, p.y + p.h / 2, "#39c2ff", 10);
     } else if (id === "chuva") {
       G.rainT = FIRE.RAIN_TIME; // chuva breve: apaga cortinas/escudo e cria crosta na lava
@@ -3350,7 +4522,7 @@ if (typeof document !== "undefined") {
       burst(p.x + p.w / 2, p.y - 30, "#9fd4ff", 12);
     } else if (id === "vendaval") {
       p.glideT = WIND.GLIDE_TIME; p.glideDashT = WIND.GLIDE_DASH_TIME;
-      p.vx = p.face * WIND.GLIDE_DASH_SPEED; p.vy = Math.min(p.vy, 0); p.onGround = false; p.standing = null;
+      p.vx = p.face * WIND.GLIDE_DASH_SPEED; p.vy = p.grav < 0 ? Math.max(p.vy, 0) : Math.min(p.vy, 0); p.onGround = false; p.standing = null;
       burst(p.x + p.w / 2 - p.face * 12, p.y + p.h / 2, "#aee3ff", 10);
     } else if (id === "lume") {
       G.lumeT = LIGHT.GLOW_TIME; // luz intensa: visão larga e cristais próximos acendem
@@ -3360,9 +4532,14 @@ if (typeof document !== "undefined") {
     } else if (id === "florescer") {
       G.bloomT = NATURE.BLOOM_TIME; // vinhas próximas crescem já + ponte de folhas
       sfx.florescer();
-      G.tempPlats.push({ x: p.x + p.w / 2 - NATURE.BLOOM_BRIDGE_W / 2, y: p.y + p.h + 2, w: NATURE.BLOOM_BRIDGE_W, h: 18, type: "vinha", ttl: NATURE.BLOOM_BRIDGE_TTL });
+      G.tempPlats.push({ x: p.x + p.w / 2 - NATURE.BLOOM_BRIDGE_W / 2, y: surfacePlatY(p, 18, p.grav || 1), w: NATURE.BLOOM_BRIDGE_W, h: 18, type: "vinha", ttl: NATURE.BLOOM_BRIDGE_TTL });
       bloomActivate();
       burst(p.x + p.w / 2, p.y + p.h / 2, "#a8e063", 14, "spark");
+    } else if (id === "ancora") {
+      G.anchorT = MOON.ANCHOR_TIME; // gravidade normal 5s + imunidade a correntes
+      G._anchorJustOn = true; G._anchorWarned = false; // ativação voluntária aplica já
+      sfx.ancora();
+      burst(p.x + p.w / 2, p.y + p.h / 2, "#a8c8ff", 12, "spark");
     } else if (id === "bandeira") { p.shield = true; }
     G.hand.splice(i, 1);
     G.hand.push(drawCard());
@@ -3375,9 +4552,10 @@ if (typeof document !== "undefined") {
       G.particles.push({ x, y, vx: (Math.random() - 0.5) * 220, vy: -Math.random() * 180, ttl: 0.5, cor, kind: kind || "dot" });
     }
   }
-  function dust(x, y, n) { // poeira rasteira ao aterrar/virar/pular
+  function dust(x, y, n, grav) { // poeira rasteira ao aterrar/virar/pular (grav espelha a saída)
+    const g = grav || 1;
     for (let i = 0; i < n; i++) {
-      G.particles.push({ x: x + (Math.random() - 0.5) * 26, y: y - 2, vx: (Math.random() - 0.5) * 130, vy: -20 - Math.random() * 50, ttl: 0.32, cor: "#d9c8a8" });
+      G.particles.push({ x: x + (Math.random() - 0.5) * 26, y: y - 2 * g, vx: (Math.random() - 0.5) * 130, vy: g * (-20 - Math.random() * 50), ttl: 0.32, cor: "#d9c8a8" });
     }
   }
   function approach(v, target, step) {
@@ -3393,7 +4571,7 @@ if (typeof document !== "undefined") {
     else { p.hearts -= 1; }
     p.invuln = 1.4;
     p.vx = (p.x + p.w / 2 < fromX ? -1 : 1) * 260;
-    p.vy = -380;
+    p.vy = bounceVy(380, p.grav || 1); // knockback para longe da superfície
     updateHud();
     if (p.hearts <= 0) gameOver();
   }
@@ -3411,6 +4589,15 @@ if (typeof document !== "undefined") {
     }
     p.x = p.spawn.x; p.y = p.spawn.y; p.vx = 0; p.vy = 0; p.invuln = 1.5;
     p.loop = null; p.onGround = false; p.standing = null;
+    // arena do Leviatã: o respawn repõe a gravidade normal e cancela a
+    // inversão pendente (decisão §6.5 do brief da Fase 7)
+    if (G.leviathan && !G.leviathan.dead) {
+      G.leviathan.gravSign = 1;
+      G.leviathan.state = "submerso"; G.leviathan.t = 1.2; G.leviathan.jets = [];
+      G.leviathan.headY = LEVI.WATER_Y + 40;
+    }
+    p.grav = resolveGravSign(G.level, p, G); // sinal resolvido no ponto de spawn
+    p._prevZoneSign = gravZoneOnlySign(G.level, p); p._gravPending = false; p._pendingSign = null;
     G.cam.x = Math.max(0, p.x - VW / 2);
   }
 
@@ -3487,18 +4674,48 @@ if (typeof document !== "undefined") {
     if (p.coyote > 0) p.coyote -= dt;
     if (p.boostT > 0) p.boostT -= dt;
     if (p.surgeT > 0) p.surgeT -= dt;
-    // nado: dentro de uma zona de água profunda (pés abaixo da superfície)
-    p.swimZone = null;
+    if (G.anchorT > 0) { // Âncora (Fase 7): força gravidade normal; telégrafo no último segundo
+      G.anchorT -= dt;
+      if (G.anchorT <= MOON.ANCHOR_WARN && G.anchorT > 0 && !G._anchorWarned) { G._anchorWarned = true; sfx.anchorWarn(); }
+      if (G.anchorT < 0) G.anchorT = 0;
+    }
+    // nado: dentro de uma zona de água profunda (pés abaixo da superfície);
+    // as marés derivam a zona de tideSurfaceAt(G.time) a cada passo
+    const wasSwimming = p.swimming;
+    p.swimZone = null; p.swimTide = null;
     for (const z of L.nados) {
       if (p.x + p.w > z.x && p.x < z.x + z.w && p.y + p.h > z.y + 10 && p.y < z.y + z.h) { p.swimZone = z; break; }
     }
-    p.swimming = !!p.swimZone && !p.onGround;
+    if (!p.swimZone) for (const td of L._tides || []) {
+      const z = tideZoneAt(td, G.time);
+      if (z.h > 0 && p.x + p.w > z.x && p.x < z.x + z.w && p.y + p.h > z.y + 10 && p.y < z.y + z.h) { p.swimZone = z; p.swimTide = td; break; }
+    }
+    // «submerso de pé»: a vau até WADE_MAX anda-se; mais fundo, o nado engata
+    // mesmo apoiado (a maré a subir sobre quem está no fundo), com flutuação.
+    if (p.swimZone) {
+      const submergedStanding = p.onGround && p.y + p.h > p.swimZone.y + MOON.WADE_MAX;
+      p.swimming = !p.onGround || submergedStanding;
+      if (p.swimming && !wasSwimming && submergedStanding) {
+        p.vy = Math.min(p.vy, -MOON.SWIM_BUOY); // pequeno impulso de flutuação ao engatar
+        burst(p.x + p.w / 2, p.swimZone.y + 6, "#bfe8ff", 5);
+      }
+    } else p.swimming = false;
+    // gravidade deste passo: inversão adiada (cristal/chefe/expiração da
+    // Âncora só aplicam ao pousar; fronteira de zona e ativação da Âncora já)
+    {
+      const zoneSignNow = gravZoneOnlySign(L, p);
+      const targetSign = resolveGravSign(L, p, G);
+      const dec = gravApplyDecision(p._prevZoneSign == null ? zoneSignNow : p._prevZoneSign, zoneSignNow, targetSign, p.grav || 1, p.onGround, G._anchorJustOn);
+      p.grav = dec.sign; p._gravPending = dec.pending; p._pendingSign = dec.pending ? targetSign : null;
+      p._prevZoneSign = zoneSignNow;
+      G._anchorJustOn = false;
+    }
     if (p.splashT > 0) p.splashT -= dt;
     if (p.loopCd > 0) p.loopCd -= dt;
     if (p.formT > 0) {
       p.formT -= dt;
       if (p.formT <= 0) {
-        if (p.form === "grande") { p.y += (p.h - PHYS.PLAYER_H); p.w = PHYS.PLAYER_W; p.h = PHYS.PLAYER_H; }
+        if (p.form === "grande") { p.y = resizedY(p, PHYS.PLAYER_H, p.grav || 1); p.w = PHYS.PLAYER_W; p.h = PHYS.PLAYER_H; }
         p.form = null;
       }
     }
@@ -3603,7 +4820,7 @@ if (typeof document !== "undefined") {
         p.vx = p.face * spindashSpeed(p.charge);
         p.charging = false; p.charge = 0;
         sfx.launch(); burst(p.x + p.w / 2, p.y + p.h - 4, "#ffd54d", 12, "spark");
-      } else if (!p.onGround) { p.charging = false; p.charge = 0; }
+      } else if (!p.onGround || p.grav < 0) { p.charging = false; p.charge = 0; } // arranque desativado invertido
       else {
         p.charge = Math.min(1, p.charge + dt / SONIC.CHARGE_TIME);
         if (p.buffer > 0) { p.charge = Math.min(1, p.charge + 0.3); p.buffer = 0; sfx.charge(); }
@@ -3611,7 +4828,7 @@ if (typeof document !== "undefined") {
         p.vx = 0;
         if (Math.random() < 0.55) G.particles.push({ x: p.x + p.w / 2 - p.face * 16, y: p.y + p.h - 6, vx: -p.face * (60 + Math.random() * 90), vy: -20 - Math.random() * 50, ttl: 0.3, cor: "#ffd54d", kind: "spark" });
       }
-    } else if (inputDown() && p.onGround && Math.abs(p.vx) < 80 && p.dashT <= 0) {
+    } else if (inputDown() && p.onGround && p.grav > 0 && Math.abs(p.vx) < 80 && p.dashT <= 0) {
       p.charging = true; p.charge = 0.25; p.vx = 0; p.buffer = 0;
     }
     if (p.glideDashT > 0) {
@@ -3646,9 +4863,9 @@ if (typeof document !== "undefined") {
       else if (p.onGround) rate = dir !== 0 ? PHYS.ACCEL_GROUND * (reversing ? PHYS.TURN_MULT : 1) : PHYS.DECEL_GROUND;
       else if (excess) rate = 140; // no ar, o momentum quase não se perde
       else rate = PHYS.ACCEL_AIR * (reversing ? 1.6 : 1);
-      if (reversing && p.onGround && Math.abs(p.vx) > 160) dust(p.x + p.w / 2, p.y + p.h, 3);
+      if (reversing && p.onGround && Math.abs(p.vx) > 160) dust(p.x + p.w / 2, p.grav < 0 ? p.y : p.y + p.h, 3, p.grav);
       p.vx = approach(p.vx, target, rate * dt);
-      if (p.onGround && p.onRamp && !p.charging) { // gravidade tangencial da rampa
+      if (p.onGround && p.onRamp && p.grav > 0 && !p.charging) { // gravidade tangencial da rampa (só gravidade normal)
         const a = slopeAccel(p.onRamp);
         p.vx += a * dt;
         if (Math.abs(p.vx) > SONIC.MOMENTUM_MAX && Math.sign(p.vx) === Math.sign(a)) p.vx = Math.sign(p.vx) * SONIC.MOMENTUM_MAX;
@@ -3665,17 +4882,16 @@ if (typeof document !== "undefined") {
         p.vy += PHYS.GRAV * SWIM.GRAV_MULT * dt;
         if (p.vy > SWIM.MAX_SINK) p.vy = SWIM.MAX_SINK;
       } else {
-        p.vy += PHYS.GRAV * (p.vy > 0 ? PHYS.FALL_MULT : 1) * dt;
-        if (p.vy > PHYS.MAX_FALL) p.vy = PHYS.MAX_FALL;
+        p.vy = gravStepVy(p.vy, p.grav, dt); // gravidade espelhada (grav=1: idêntico ao original)
       }
       // planar do Vendaval: segurar o pulo cai devagar
       const holdingJump = !!(G.keys.Space || G.keys.ArrowUp || G.keys.KeyW || G.keys.jump);
-      if (p.glideT > 0 && holdingJump && !p.onGround && p.vy > WIND.GLIDE_FALL) {
-        p.vy = WIND.GLIDE_FALL;
-        if (Math.random() < 0.5) G.particles.push({ x: p.x + p.w / 2 - p.face * 16, y: p.y + p.h - 4, vx: -p.vx * 0.2, vy: 24, ttl: 0.3, cor: "#aee3ff", kind: "spark" });
+      if (p.glideT > 0 && holdingJump && !p.onGround && p.vy * p.grav > WIND.GLIDE_FALL) {
+        p.vy = glideClampVy(p.vy, p.grav); // planar: teto de queda na direção da gravidade
+        if (Math.random() < 0.5) G.particles.push({ x: p.x + p.w / 2 - p.face * 16, y: p.grav < 0 ? p.y + 4 : p.y + p.h - 4, vx: -p.vx * 0.2, vy: 24 * p.grav, ttl: 0.3, cor: "#aee3ff", kind: "spark" });
       }
-      // térmicas: a coluna de ar quente sobe o jogador
-      for (const t of L.termicas) {
+      // térmicas: a coluna de ar quente sobe o jogador (só com gravidade normal)
+      if (p.grav > 0) for (const t of L.termicas) {
         if (p.x + p.w > t.x && p.x < t.x + t.w && p.y + p.h > t.y && p.y < t.y + t.h) {
           // em pé dentro da coluna também levanta (sem exigir pulo preciso)
           p.vy = p.onGround ? Math.min(p.vy, -140) : updraftVy(p.vy, dt);
@@ -3693,9 +4909,9 @@ if (typeof document !== "undefined") {
       p.buffer = 0; p.squash = -0.1; sfx.jump();
       burst(p.x + p.w / 2, Math.min(p.y + p.h, z.y + 8), "#bfe8ff", 5);
     } else if (!p.charging && p.buffer > 0 && (p.onGround || p.coyote > 0)) {
-      p.vy = -PHYS.JUMP - (p.onRamp ? launchBoost(p.vx, p.onRamp) : 0); // rampa a subir lança
+      p.vy = jumpVelocity(p.grav, p.onRamp && p.grav > 0 ? launchBoost(p.vx, p.onRamp) : 0); // rampa a subir lança (só gravidade normal)
       p.onGround = false; p.coyote = 0; p.buffer = 0; p.squash = -0.14; sfx.jump();
-      dust(p.x + p.w / 2, p.y + p.h, 4);
+      dust(p.x + p.w / 2, p.grav < 0 ? p.y : p.y + p.h, 4, p.grav);
     }
 
     // eixo X
@@ -3705,7 +4921,7 @@ if (typeof document !== "undefined") {
     for (const s of solids()) {
       if (!overlap(p, s)) continue;
       if (interactBarrier(s)) continue;
-      if (p.y + p.h <= s.y + 12) continue; // em cima do topo (ou a descer uma rampa): não bloqueia de lado
+      if (sideExempt(p, s, p.grav)) continue; // apoiado na face da superfície (ou a descer uma rampa): não bloqueia de lado
       if (p.vx > 0) p.x = s.x - p.w; else if (p.vx < 0) p.x = s.x + s.w;
     }
     // rajadas de vento: empurram durante o sopro (dash atravessa)
@@ -3728,17 +4944,19 @@ if (typeof document !== "undefined") {
     for (const s of solids()) {
       if (!overlap(p, s)) continue;
       if (interactBarrier(s)) continue;
-      if (p.vy > 0) { p.y = s.y - p.h; p.vy = 0; p.onGround = true; p.standing = s; }
-      else if (p.vy < 0) { p.y = s.y + s.h; p.vy = 0; }
+      if (p.vy * p.grav > 0) { p.y = landingY(s, p, p.grav); p.vy = 0; p.onGround = true; p.standing = s; }
+      else if (p.vy * p.grav < 0) { p.y = headBumpY(s, p, p.grav); p.vy = 0; }
     }
-    if (p.onGround && !p.standing) { // pousou exatamente na borda: procura o apoio
+    if (p.onGround && !p.standing) { // pousou exatamente na borda: procura o apoio na face certa
       for (const s of solids()) {
-        if (p.x + p.w > s.x && p.x < s.x + s.w && Math.abs(p.y + p.h - s.y) < 2) { p.standing = s; break; }
+        const apoiado = p.grav > 0 ? Math.abs(p.y + p.h - s.y) < 2 : Math.abs(p.y - (s.y + s.h)) < 2;
+        if (p.x + p.w > s.x && p.x < s.x + s.w && apoiado) { p.standing = s; break; }
       }
     }
     // rampas: superfície inclinada de sentido único (pousa por cima, atravessa por baixo)
+    // sem aterragem em rampa com gravidade invertida (proibido por validação na Fase 7)
     p.onRamp = null;
-    if (p.vy >= -40) {
+    if (p.grav > 0 && p.vy >= -40) {
       for (const r of L.rampas) {
         const cxp = p.x + p.w / 2;
         const lo = Math.min(r.x1, r.x2), hi = Math.max(r.x1, r.x2);
@@ -3752,10 +4970,11 @@ if (typeof document !== "undefined") {
       }
     }
     if (!wasGround && p.onGround) { // aterragem: poeira + squash conforme a queda
-      p.squash = Math.min(0.22, fallSpeed / 4200);
-      if (fallSpeed > 420) dust(p.x + p.w / 2, p.y + p.h, 6);
+      const fallToward = fallSpeed * p.grav; // velocidade em direção à superfície
+      p.squash = Math.min(0.22, fallToward / 4200);
+      if (fallToward > 420) dust(p.x + p.w / 2, p.grav < 0 ? p.y : p.y + p.h, 6, p.grav);
     }
-    if (wasGround && !p.onGround && p.vy >= 0) p.coyote = PHYS.COYOTE;
+    if (coyoteStarts(wasGround, p.onGround, p.vy, p.grav)) p.coyote = PHYS.COYOTE;
     if (p.onGround) p.coyote = PHYS.COYOTE;
     tryLoopEntry();
     } // fim do movimento fora do loop
@@ -3803,6 +5022,7 @@ if (typeof document !== "undefined") {
           if (G.eagle && G.eagle.cyclePack === pk) G.eagle.cyclePack = null;
           if (G.guardian && G.guardian.cyclePack === pk) G.guardian.cyclePack = null;
           if (G.tree && G.tree.cyclePack === pk) G.tree.cyclePack = null;
+          if (G.leviathan && G.leviathan.cyclePack === pk) G.leviathan.cyclePack = null;
         }
       }
     }
@@ -3829,10 +5049,10 @@ if (typeof document !== "undefined") {
           if ((u < 0.06 || u > 0.94) && Math.random() < 0.6) burst(e.x + e.w / 2, e.y + 6, "#bfe8ff", 3);
         }
         if (!e.submerged && overlap(p, { x: e.x, y: e.py, w: e.w, h: e.h })) {
-          const stomp = p.vy > 60 && (p.y + p.h) - e.py < 20;
+          const stomp = stompHit(p, { y: e.py, h: e.h }, p.grav, 60, 20);
           if (stomp || p.dashT > 0 || p.surgeT > 0 || p.glideDashT > 0 || p.form === "fogo" || p.form === "grande") {
             e.dead = true; e.dying = 0.45; sfx.stomp(); burst(e.x + e.w / 2, e.py + 10, "#ffd54d", 6, "star");
-            if (stomp) p.vy = -560;
+            if (stomp) p.vy = bounceVy(560, p.grav);
           } else hurt(e.x + e.w / 2);
         }
         continue;
@@ -3861,10 +5081,10 @@ if (typeof document !== "undefined") {
           }
         }
         if (overlap(p, { x: e.x, y: e.py, w: e.w, h: e.h })) {
-          const stomp = p.vy > 60 && (p.y + p.h) - e.py < 20;
+          const stomp = stompHit(p, { y: e.py, h: e.h }, p.grav, 60, 20);
           if (stomp || p.dashT > 0 || p.surgeT > 0 || p.glideDashT > 0 || p.form === "fogo" || p.form === "grande") {
             e.dead = true; e.dying = 0.45; sfx.stomp(); burst(e.x + e.w / 2, e.py + 10, "#ffd54d", 8, "star");
-            if (stomp) p.vy = -560;
+            if (stomp) p.vy = bounceVy(560, p.grav);
           } else hurt(e.x + e.w / 2);
         }
         continue;
@@ -3891,10 +5111,10 @@ if (typeof document !== "undefined") {
           }
         }
         if (overlap(p, { x: e.x, y: e.py, w: e.w, h: e.h })) {
-          const stomp = p.vy > 60 && (p.y + p.h) - e.py < 20;
+          const stomp = stompHit(p, { y: e.py, h: e.h }, p.grav, 60, 20);
           if (stomp || p.dashT > 0 || p.surgeT > 0 || p.glideDashT > 0 || p.form === "fogo" || p.form === "grande") {
             e.dead = true; e.dying = 0.45; sfx.stomp(); burst(e.x + e.w / 2, e.py + 10, "#a8e063", 8, "star");
-            if (stomp) p.vy = -560;
+            if (stomp) p.vy = bounceVy(560, p.grav);
           } else hurt(e.x + e.w / 2);
         }
         continue;
@@ -3915,10 +5135,10 @@ if (typeof document !== "undefined") {
           e.vy = approach(e.vy, 0, 140 * dt);
         }
         if (!(e.spawnT > 0) && overlap(p, { x: e.x, y: e.py, w: e.w, h: e.h })) {
-          const stomp = p.vy > 40 && (p.y + p.h) - e.py < 22;
+          const stomp = stompHit(p, { y: e.py, h: e.h }, p.grav, 40, 22);
           if (stomp || p.dashT > 0 || p.surgeT > 0 || p.glideDashT > 0 || p.form === "fogo" || p.form === "grande") {
             e.dead = true; e.dying = 0.3; sfx.glass(); burst(e.x + e.w / 2, e.py + 10, "#c9b8ff", 8, "star");
-            if (stomp) p.vy = -560;
+            if (stomp) p.vy = bounceVy(560, p.grav);
             if (e.tipo === "eco") {
               for (const sgn of [-1, 1]) {
                 ecoSpawn.push({ tipo: "ecoFrag", x: e.x + e.w / 2 + sgn * 10 - 10, y: e.py + 6, py: e.py + 6, x0: e.x, alcance: 0, dir: sgn, vx: sgn * LIGHT.ECHO_FRAG_SPEED, vy: -40, ttl: LIGHT.ECHO_FRAG_TIME, w: 20, h: 20, dead: false, dying: 0, spawnT: 0, t: 0 });
@@ -3932,10 +5152,10 @@ if (typeof document !== "undefined") {
       if (e.x > e.x0 + e.alcance) e.dir = -1;
       if (e.x < e.x0 - e.alcance) e.dir = 1;
       if (overlap(p, e)) {
-        const stomp = p.vy > 60 && (p.y + p.h) - e.y < 20;
+        const stomp = stompHit(p, e, p.grav, 60, 20);
         if (stomp || p.dashT > 0 || p.surgeT > 0 || p.glideDashT > 0 || p.form === "fogo" || p.form === "grande") {
           e.dead = true; e.dying = 0.45; sfx.stomp(); burst(e.x + 15, e.y + 10, "#ffd54d", 6, "star");
-          if (stomp) p.vy = -560;
+          if (stomp) p.vy = bounceVy(560, p.grav);
         } else hurt(e.x + e.w / 2);
       }
     }
@@ -3945,13 +5165,15 @@ if (typeof document !== "undefined") {
     // natureza (Fase 6): vinhas que crescem e totens de estação
     if (G.bloomT > 0) G.bloomT -= dt;
     updateNature(dt);
+    // lua (Fase 7): cristais de gravidade, medusas e correntes de maré
+    updateMoon(dt);
     // espinhos
     for (const s of L.espinhos) {
       if (overlap(p, { x: s.x + 4, y: s.y + 6, w: s.w - 8, h: 12 })) hurt(s.x + s.w / 2);
     }
-    // correntes de água: empurram de leve; a forma de água ignora
+    // correntes de água: empurram de leve; forma de água, Correnteza e Âncora ignoram
     for (const c of L.correntes) {
-      if (p.form !== "agua" && p.surgeT <= 0 && overlap(p, c)) {
+      if (p.form !== "agua" && p.surgeT <= 0 && G.anchorT <= 0 && overlap(p, c)) {
         p.x += c.forca * dt;
         if (p.x < 0) p.x = 0;
         if (p.x > L.largura - p.w) p.x = L.largura - p.w;
@@ -3959,10 +5181,11 @@ if (typeof document !== "undefined") {
     }
     // molas (springs): lançam para cima ao tocar
     for (const m of L.molas) {
-      if (m.cd <= 0 && p.vy >= -80 && overlap(p, { x: m.x - 16, y: m.y - 18, w: 32, h: 22 })) {
+      const springBox = p.grav > 0 ? { x: m.x - 16, y: m.y - 18, w: 32, h: 22 } : { x: m.x - 16, y: m.y - 4, w: 32, h: 22 };
+      if (m.cd <= 0 && p.vy * p.grav >= -80 && overlap(p, springBox)) {
         m.cd = 0.35;
-        p.vy = -MECH.SPRING_V; p.onGround = false; p.standing = null; p.squash = -0.16;
-        sfx.jump(); burst(m.x, m.y - 6, "#e2543e", 8);
+        p.vy = bounceVy(MECH.SPRING_V, p.grav); p.onGround = false; p.standing = null; p.squash = -0.16;
+        sfx.jump(); burst(m.x, p.grav > 0 ? m.y - 6 : m.y + 6, "#e2543e", 8);
       }
     }
     // perigos: lava e água
@@ -3989,12 +5212,13 @@ if (typeof document !== "undefined") {
     updateEagle(dt);
     updateGuardian(dt);
     updateTree(dt);
+    updateLeviathan(dt);
     // bandeira final (nas arenas, só depois de o chefe cair)
     if (Math.abs(p.x + p.w / 2 - L.bandeira.x) < 30 && Math.abs(p.y + p.h - L.bandeira.y) < 170) {
-      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead))) { finishLevel(); return; }
+      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead))) { finishLevel(); return; }
     }
     // caiu
-    if (p.y > PHYS.WORLD_H) respawn(true);
+    if (outOfWorld(p)) respawn(true); // caiu para baixo ou para cima (WORLD_TOP)
 
     // câmara com avanço na direção do movimento (vê-se mais caminho à frente)
     const look = Math.max(-110, Math.min(110, p.face * 44 + p.vx * 0.14));
@@ -4009,7 +5233,7 @@ if (typeof document !== "undefined") {
   // ---------- loops: pista circular paramétrica ----------
   function tryLoopEntry() {
     const p = G.player;
-    if (!p.onGround || p.loop || (p.loopCd || 0) > 0) return;
+    if (!p.onGround || p.loop || (p.loopCd || 0) > 0 || p.grav < 0) return; // loops desativados invertido
     for (const lp of G.level.loops) {
       const bottom = lp.cy + lp.r;
       if (Math.abs(p.y + p.h - bottom) < 10 && Math.abs(p.x + p.w / 2 - lp.cx) < 18 && Math.abs(p.vx) >= SONIC.LOOP_MIN) {
@@ -4103,7 +5327,7 @@ if (typeof document !== "undefined") {
   function bossStomp() {
     const b = G.boss, p = G.player;
     b.hp--; b.stompedOnce = true; b.flashT = 0.35;
-    p.vy = -BOSS.BOUNCE; p.onGround = false; p.standing = null;
+    p.vy = bounceVy(BOSS.BOUNCE, p.grav || 1); p.onGround = false; p.standing = null;
     sfx.bossHit();
     burst(b.x + BOSS.W / 2, b.y + 4, "#ffd54d", 14, "star");
     G.shake = 0.22; G.shakeMag = 5;
@@ -4222,10 +5446,10 @@ if (typeof document !== "undefined") {
     const b = G.boss, p = G.player;
     if (b.state === "morto") return;
     if (!overlap(p, { x: b.x, y: b.y, w: BOSS.W, h: BOSS.H })) return;
-    const headHit = p.vy > 40 && (p.y + p.h) - b.y < 30; // a cair sobre a cabeça
+    const headHit = stompHit(p, { y: b.y, h: BOSS.H }, p.grav || 1, 40, 30); // a cair sobre a cabeça
     if (headHit) {
       if (b.invulnT <= 0) bossStomp();
-      else { p.vy = -380; p.onGround = false; } // ricochete suave, sem contar nem magoar
+      else { p.vy = bounceVy(380, p.grav || 1); p.onGround = false; } // ricochete suave, sem contar nem magoar
     } else if (b.state !== "atordoado") {
       hurt(b.x + BOSS.W / 2); // tocar no corpo magoa (atordoado é seguro)
     }
@@ -4259,7 +5483,7 @@ if (typeof document !== "undefined") {
   function serpentStomp() {
     const s = G.serpent, p = G.player;
     s.hp--; s.stompedOnce = true; s.flashT = 0.35;
-    p.vy = -SERP.BOUNCE; p.onGround = false; p.standing = null;
+    p.vy = bounceVy(SERP.BOUNCE, p.grav || 1); p.onGround = false; p.standing = null;
     sfx.bossHit(); burst(s.x, s.headY + 4, "#ffd54d", 14, "star");
     G.shake = 0.22; G.shakeMag = 5;
     if (s.hp <= 0) {
@@ -4329,10 +5553,10 @@ if (typeof document !== "undefined") {
     if (s.state === "emerge" || s.state === "cospe" || s.state === "baixa") {
       const hb = serpentHeadBox(s);
       if (overlap(p, hb)) {
-        const headHit = p.vy > 40 && (p.y + p.h) - hb.y < 30;
+        const headHit = stompHit(p, hb, p.grav || 1, 40, 30);
         if (headHit) {
           if (s.invulnT <= 0) serpentStomp();
-          else { p.vy = -380; p.onGround = false; }
+          else { p.vy = bounceVy(380, p.grav || 1); p.onGround = false; }
         } else hurt(s.x);
       }
     }
@@ -4360,7 +5584,7 @@ if (typeof document !== "undefined") {
   function phoenixStomp() {
     const ph = G.phoenix, p = G.player;
     ph.hp--; ph.stompedOnce = true; ph.flashT = 0.35;
-    p.vy = -PHX.BOUNCE; p.onGround = false; p.standing = null;
+    p.vy = bounceVy(PHX.BOUNCE, p.grav || 1); p.onGround = false; p.standing = null;
     sfx.bossHit();
     burst(ph.x, ph.y + 4, "#ffd54d", 14, "star");
     G.shake = 0.22; G.shakeMag = 5;
@@ -4490,27 +5714,27 @@ if (typeof document !== "undefined") {
     const shieldBox = { x: box.x - 12, y: box.y - 12, w: box.w + 24, h: box.h + 24 };
     const perchTop = PHX.PERCH_Y + PHX.H;
     if (ph.shield && ph.state === "pousa" && overlap(p, shieldBox)) {
-      if (p.form === "agua") { dousePhoenix(); p.vy = -380; p.onGround = false; }
+      if (p.form === "agua") { dousePhoenix(); p.vy = bounceVy(380, p.grav || 1); p.onGround = false; }
       else if (p.onGround && Math.abs(p.y + p.h - perchTop) < 8) {
         p.x = pcx < ph.x ? shieldBox.x - p.w : shieldBox.x + shieldBox.w;
         p.vx = 0;
       } else hurt(ph.x);
     } else if (ph.state === "sobe" && overlap(p, box)) {
-      p.vy = -380; p.onGround = false; // a subir para o poleiro não magoa: ricochete
+      p.vy = bounceVy(380, p.grav || 1); p.onGround = false; // a subir para o poleiro não magoa: ricochete
     } else if (ph.state === "exposta" && overlap(p, { x: box.x - PHX.STOMP_MARGIN, y: box.y - 6, w: box.w + PHX.STOMP_MARGIN * 2, h: box.h + 6 })) {
-      const headHit = p.vy > 40 && (p.y + p.h) - box.y < 34;
+      const headHit = stompHit(p, box, p.grav || 1, 40, 34);
       if (headHit) {
         if (ph.invulnT <= 0) phoenixStomp();
-        else { p.vy = -380; p.onGround = false; }
+        else { p.vy = bounceVy(380, p.grav || 1); p.onGround = false; }
       } else if (p.onGround) {
         // aterrou ao lado durante a janela: sem dano, empurrado para a faixa
         p.x = pcx < ph.x ? box.x - PHX.STOMP_MARGIN - p.w : box.x + box.w + PHX.STOMP_MARGIN;
         p.vx = 0;
-      } else { p.vy = -380; p.onGround = false; } // toque lateral no ar: ricochete suave
+      } else { p.vy = bounceVy(380, p.grav || 1); p.onGround = false; } // toque lateral no ar: ricochete suave
     } else if (overlap(p, box)) {
-      const headHit = p.vy > 40 && (p.y + p.h) - box.y < 30;
+      const headHit = stompHit(p, box, p.grav || 1, 40, 30);
       if (headHit && ph.state !== "pousa") {
-        p.vy = -380; p.onGround = false; // ricochete na cabeça em voo/rasante, sem contar
+        p.vy = bounceVy(380, p.grav || 1); p.onGround = false; // ricochete na cabeça em voo/rasante, sem contar
       } else hurt(ph.x);
     }
   }
@@ -4538,7 +5762,7 @@ if (typeof document !== "undefined") {
   function eagleStomp() {
     const eg = G.eagle, p = G.player;
     eg.hp--; eg.stompedOnce = true; eg.flashT = 0.35;
-    p.vy = -EAG.BOUNCE; p.onGround = false; p.standing = null;
+    p.vy = bounceVy(EAG.BOUNCE, p.grav || 1); p.onGround = false; p.standing = null;
     sfx.bossHit();
     burst(eg.x, eg.y + 4, "#ffd54d", 14, "star");
     G.shake = 0.22; G.shakeMag = 5;
@@ -4668,30 +5892,30 @@ if (typeof document !== "undefined") {
     const perchTop = EAG.PERCH_Y + EAG.H;
     if (eg.shield && eg.state === "pousa" && overlap(p, shieldBox)) {
       // o escudo é vento: empurra e faz ricochete, nunca magoa — só o dash o quebra
-      if (p.glideDashT > 0 || p.dashT > 0) { breakEagleShield(); p.vy = -380; p.onGround = false; }
+      if (p.glideDashT > 0 || p.dashT > 0) { breakEagleShield(); p.vy = bounceVy(380, p.grav || 1); p.onGround = false; }
       else if (p.onGround && Math.abs(p.y + p.h - perchTop) < 8) {
         p.x = pcx < eg.x ? shieldBox.x - p.w : shieldBox.x + shieldBox.w;
         p.vx = 0;
       } else {
-        p.vy = (p.vy > 40 && (p.y + p.h) - box.y < 34) ? -380 : 120; // sobre o escudo ricocheteia; de lado/baixo é empurrado para fora
+        p.vy = stompHit(p, box, p.grav || 1, 40, 34) ? bounceVy(380, p.grav || 1) : 120 * (p.grav || 1); // sobre o escudo ricocheteia; de lado/baixo é empurrado para fora
         p.vx = (pcx < eg.x ? -1 : 1) * 160;
         p.onGround = false;
       }
     } else if (eg.state === "sobe" && overlap(p, box)) {
-      p.vy = -380; p.onGround = false; // a subir para o poleiro não magoa: ricochete
+      p.vy = bounceVy(380, p.grav || 1); p.onGround = false; // a subir para o poleiro não magoa: ricochete
     } else if (eg.state === "exposta" && overlap(p, { x: box.x - EAG.STOMP_MARGIN, y: box.y - 6, w: box.w + EAG.STOMP_MARGIN * 2, h: box.h + 6 })) {
-      const headHit = p.vy > 40 && (p.y + p.h) - box.y < 34;
+      const headHit = stompHit(p, box, p.grav || 1, 40, 34);
       if (headHit) {
         if (eg.invulnT <= 0) eagleStomp();
-        else { p.vy = -380; p.onGround = false; }
+        else { p.vy = bounceVy(380, p.grav || 1); p.onGround = false; }
       } else if (p.onGround) {
         p.x = pcx < eg.x ? box.x - EAG.STOMP_MARGIN - p.w : box.x + box.w + EAG.STOMP_MARGIN;
         p.vx = 0;
-      } else { p.vy = -380; p.onGround = false; }
+      } else { p.vy = bounceVy(380, p.grav || 1); p.onGround = false; }
     } else if (overlap(p, box)) {
-      const headHit = p.vy > 40 && (p.y + p.h) - box.y < 30;
+      const headHit = stompHit(p, box, p.grav || 1, 40, 30);
       if (headHit && eg.state !== "pousa") {
-        p.vy = -380; p.onGround = false; // ricochete na cabeça em voo/mergulho, sem contar
+        p.vy = bounceVy(380, p.grav || 1); p.onGround = false; // ricochete na cabeça em voo/mergulho, sem contar
       } else hurt(eg.x);
     }
   }
@@ -4841,6 +6065,53 @@ if (typeof document !== "undefined") {
     }
   }
 
+  // ---------- lua (Fase 7): cristais de gravidade, medusas, marés ----------
+  function updateMoon(dt) {
+    const L = G.level, p = G.player;
+    if (!L.moon) return;
+    // cristais de gravidade: disparo por entrada (padrão F5), CD por cristal.
+    // A carta Lume NÃO alterna cristais de gravidade (decisão do brief).
+    for (const sw of L._gravSwitches || []) {
+      if (sw.cd > 0) sw.cd -= dt;
+      if (sw.flashT > 0) sw.flashT -= dt;
+      const touching = overlap(p, gravSwitchBox(sw));
+      if (touching && !sw.touching && sw.cd <= 0) {
+        sw.cd = MOON.GRAV_SWITCH_CD;
+        sw.on = !sw.on;
+        sw.flashT = 0.3;
+        sfx.gravSwitch();
+        burst(sw.x, sw.y, sw.on ? "#8be9ff" : "#c9b8ff", 12, "spark");
+      }
+      sw.touching = touching;
+    }
+    // medusas lunares: patrulha paramétrica (não caem com inversões)
+    for (const m of L._medusas || []) {
+      if (m.dying > 0) m.dying -= dt;
+      m._box = medusaBoxAt(m, G.time);
+      if (m.dead) continue;
+      const box = m._box;
+      const wide = { x: box.x - MOON.MEDUSA_STOMP_MARGIN, y: box.y - 6, w: box.w + MOON.MEDUSA_STOMP_MARGIN * 2, h: box.h + 6 };
+      if (overlap(p, wide)) {
+        const stomp = p.grav > 0 && stompHit(p, box, 1, 40, 24); // pisada só com gravidade normal
+        if (stomp || p.dashT > 0 || p.surgeT > 0 || p.glideDashT > 0 || p.form === "fogo" || p.form === "grande") {
+          m.dead = true; m.dying = 0.45; sfx.stomp();
+          burst(box.x + box.w / 2, box.y + 8, "#a8c8ff", 10, "star");
+          if (stomp) { p.vy = bounceVy(560, 1); p.onGround = false; p.standing = null; }
+        } else if (overlap(p, box)) hurt(box.x + box.w / 2); // contacto lateral/inferior
+      }
+    }
+    // correntes de maré: empurram quem nada na subida/descida; Âncora, forma
+    // de água e Correnteza imunizam (mesmo portão das correntes estáticas)
+    if (p.swimming && p.swimTide && p.form !== "agua" && p.surgeT <= 0 && G.anchorT <= 0) {
+      const cur = tideCurrentAt(p.swimTide, G.time);
+      if (cur !== 0) {
+        p.x += cur * dt;
+        if (p.x < 0) p.x = 0;
+        if (p.x > L.largura - p.w) p.x = L.largura - p.w;
+      }
+    }
+  }
+
   // ---------- chefe da Fase 6: Árvore Anciã ----------
   function makeTree() {
     return {
@@ -4893,7 +6164,7 @@ if (typeof document !== "undefined") {
     tr.hp -= 1;
     tr.flashT = 0.3; tr.invulnT = TREE.INVULN_AFTER;
     tr.stompedOnce = true;
-    p.vy = -TREE.BOUNCE; p.onGround = false;
+    p.vy = bounceVy(TREE.BOUNCE, p.grav || 1); p.onGround = false;
     G.shake = 0.25; G.shakeMag = 6;
     sfx.bossHit(); sfx.bossThud();
     burst(480, TREE.CORE.y + 20, "#ff8fc7", 22, "star");
@@ -4992,16 +6263,177 @@ if (typeof document !== "undefined") {
     if (tr.state === "aberto") {
       const core = TREE.CORE;
       const coreBox = { x: core.x - TREE.STOMP_MARGIN, y: core.y - 34, w: core.w + TREE.STOMP_MARGIN * 2, h: core.h + 34 };
-      const headHit = p.vy > 40 && (p.y + p.h) - core.y < 34;
+      const headHit = stompHit(p, core, p.grav || 1, 40, 34);
       if (tr.invulnT <= 0 && headHit && overlap(p, coreBox)) { stompTree(); return; }
     }
     if (overlap(p, box)) {
-      const headHit = p.vy > 40 && (p.y + p.h) - box.y < 30;
-      if (headHit) { p.vy = -380; p.onGround = false; } // ricochete na copa, sem contar nem magoar
+      const headHit = stompHit(p, box, p.grav || 1, 40, 30);
+      if (headHit) { p.vy = bounceVy(380, p.grav || 1); p.onGround = false; } // ricochete na copa, sem contar nem magoar
       else {
         const pcx = p.x + p.w / 2;
         p.x = pcx < 480 ? box.x - p.w : box.x + box.w;
         p.vx = 0;
+      }
+    }
+  }
+
+  // ---------- chefe da Fase 7: Leviatã Lunar ----------
+  // Máquina: submerso -> emergeWarn (bolhas/sombra) -> emerge -> spitWarn
+  // (recua + mira) -> cospe (jatos espelhados) -> baixa (janela de pisada)
+  // -> submerge -> submerso. A cada 2 pisadas: flipwarn (1s) inverte
+  // gravSign; a inversão adiada aplica-se ao pousar (gravApplyDecision) e
+  // a Âncora ignora-a (resolveGravSign). Contacto corporal empurra sem
+  // magoar; só os jatos magoam (a forma de água é imune).
+  function leviSubmergedY(grav) { return grav < 0 ? LEVI.CEIL_FACE - LEVI.HEAD_H - 16 : LEVI.WATER_Y + 40; }
+  function leviHighY(grav) { return grav < 0 ? LEVI.HIGH_Y_INV : LEVI.HIGH_Y; }
+  function leviLowY(grav) { return grav < 0 ? LEVI.LOW_Y_INV : LEVI.LOW_Y; }
+  function makeLeviathan() {
+    return {
+      hp: LEVI.HP, state: "submerso", t: 1.4, x: LEVI.POINTS[1], headY: leviSubmergedY(1),
+      gravSign: 1, jets: [], jetsLeft: 0, jetT: 0, invulnT: 0, flashT: 0, bob: 0,
+      cycle: 0, cyclePack: null, stomps: 0,
+      msgKey: "leviHint", msgT: 3.6, barW: 1, dead: false, stompedOnce: false, face: -1,
+    };
+  }
+  function leviathanCyclePack() { // Âncora garantida do lado do jogador + anéis desse lado
+    const lv = G.leviathan, L = G.level;
+    if (!lv) return;
+    if (lv.cyclePack) { const i = L.pacotes.indexOf(lv.cyclePack); if (i >= 0) L.pacotes.splice(i, 1); }
+    const pcx = G.player ? G.player.x + G.player.w / 2 : 480;
+    const px = pcx < 480 ? LEVI.CYCLE_PACK_X[0] : LEVI.CYCLE_PACK_X[1];
+    const py = lv.gravSign < 0 ? LEVI.CYCLE_PACK_Y_INV : LEVI.CYCLE_PACK_Y;
+    lv.cyclePack = { x: px, y: py, give: "ancora", cd: 0, cycle: true };
+    L.pacotes.push(lv.cyclePack);
+    for (const r of L.aneis) if (r.respawn && (lv.gravSign < 0 ? r.y < 240 : r.y > 300)) { r.got = false; r.respawnT = 0; }
+    lv.cycle++;
+  }
+  function leviathanHeadBox(lv) { return { x: lv.x - LEVI.HEAD_W / 2, y: lv.headY, w: LEVI.HEAD_W, h: LEVI.HEAD_H }; }
+  function leviathanSpit() {
+    const lv = G.leviathan, p = G.player;
+    const mx = lv.x + lv.face * 30, my = lv.headY + LEVI.HEAD_H / 2;
+    const tx = leviJetTargetX(p.x + p.w / 2), ty = p.y + p.h / 2;
+    const v = leviJetVelocity(mx, my, tx, ty, lv.gravSign);
+    lv.jets.push({ x: mx, y: my, vx: v.vx, vy: v.vy });
+    sfx.spit(); burst(mx, my, "#7cc4ff", 5);
+  }
+  function stompLeviathan() {
+    const lv = G.leviathan, p = G.player;
+    lv.hp -= 1; lv.stomps += 1;
+    lv.flashT = 0.3; lv.invulnT = LEVI.INVULN_AFTER;
+    lv.stompedOnce = true;
+    p.vy = bounceVy(LEVI.BOUNCE, p.grav || 1); p.onGround = false; p.standing = null;
+    G.shake = 0.25; G.shakeMag = 6;
+    sfx.bossHit(); sfx.bossThud();
+    burst(lv.x, lv.headY + LEVI.HEAD_H / 2, "#aee3ff", 22, "star");
+    if (lv.hp <= 0) {
+      lv.state = "morto"; lv.t = 1.8; lv.dead = true; lv.jets = [];
+      lv.gravSign = 1; // a arena normaliza: o jogador volta ao chão e à bandeira
+      lv.msgKey = "leviDown"; lv.msgT = 2.4;
+      sfx.bossDie();
+      burst(lv.x, lv.headY + 24, "#aee3ff", 26); burst(lv.x, lv.headY + 24, "#5a7fd4", 18);
+      G.shake = 0.5; G.shakeMag = 8;
+    } else {
+      lv.msgKey = ["leviFour", "leviThree", "leviTwo", "leviOne"][LEVI.HP - lv.hp - 1] || "leviOne";
+      lv.msgT = 2.2;
+      lv.state = lv.stomps % 2 === 0 ? "flipwarn" : "recupera";
+      lv.t = lv.state === "flipwarn" ? LEVI.FLIP_WARN : 0.6;
+      if (lv.state === "flipwarn") { lv.msgKey = "leviFlip"; lv.msgT = LEVI.FLIP_WARN + 0.6; sfx.leviWarn(); }
+      leviathanCyclePack();
+    }
+  }
+  function updateLeviathan(dt) {
+    const lv = G.leviathan;
+    if (!lv) return;
+    const p = G.player;
+    const ph = leviPhase(lv.hp);
+    if (lv.msgT > 0) lv.msgT -= dt;
+    if (lv.flashT > 0) lv.flashT -= dt;
+    if (lv.invulnT > 0) lv.invulnT -= dt;
+    lv.bob += dt;
+    lv.barW += (lv.hp / LEVI.HP - lv.barW) * Math.min(1, dt * 5);
+    lv.face = p && p.x + p.w / 2 < lv.x ? -1 : 1;
+    if (lv.state === "morto") {
+      lv.t -= dt; lv.headY += 55 * dt; // afunda-se no adeus
+      if (Math.random() < 0.3) burst(lv.x + (Math.random() - 0.5) * 60, Math.max(LEVI.WATER_Y, lv.headY + 20), "#aee3ff", 3);
+      if (lv.t <= 0) finishLevel();
+      return;
+    }
+    const grav = lv.gravSign;
+    if (lv.state === "submerso") {
+      lv.headY = leviSubmergedY(grav);
+      lv.t -= dt;
+      if (lv.t <= 0) { lv.state = "emergeWarn"; lv.t = LEVI.EMERGE_WARN; sfx.leviWarn(); }
+    } else if (lv.state === "emergeWarn") { // bolhas/sombra na coluna de emergência
+      lv.headY = leviSubmergedY(grav);
+      lv.t -= dt;
+      const by = grav < 0 ? LEVI.CEIL_FACE + 6 : LEVI.WATER_Y - 4;
+      if (Math.random() < 0.5) burst(lv.x + (Math.random() - 0.5) * 44, by, "#bfe8ff", 2);
+      if (lv.t <= 0) { lv.state = "emerge"; lv.t = LEVI.RISE_TIME; sfx.spit(); }
+    } else if (lv.state === "emerge") {
+      lv.t -= dt;
+      const u = 1 - Math.max(0, lv.t) / LEVI.RISE_TIME;
+      lv.headY = leviSubmergedY(grav) + (leviHighY(grav) - leviSubmergedY(grav)) * u;
+      if (lv.t <= 0) { lv.state = "spitWarn"; lv.t = LEVI.SPIT_WARN; lv.msgKey = "leviSpit"; lv.msgT = 1.4; sfx.leviWarn(); }
+    } else if (lv.state === "spitWarn") { // cabeça recua e mira (telegrafia dos jatos)
+      lv.t -= dt;
+      const back = Math.min(1, (LEVI.SPIT_WARN - lv.t) / 0.3) * 10;
+      lv.headY = leviHighY(grav) + (grav < 0 ? -back : back) + Math.sin(lv.bob * 4) * 2;
+      if (lv.t <= 0) { lv.state = "cospe"; lv.jetsLeft = LEVI.JETS[ph]; lv.jetT = 0.1; lv.t = LEVI.JETS[ph] * LEVI.JET_GAP[ph] + 0.4; }
+    } else if (lv.state === "cospe") {
+      lv.headY = leviHighY(grav) + Math.sin(lv.bob * 4) * 4;
+      lv.jetT -= dt;
+      if (lv.jetsLeft > 0 && lv.jetT <= 0) { leviathanSpit(); lv.jetsLeft--; lv.jetT = LEVI.JET_GAP[ph]; }
+      lv.t -= dt;
+      if (lv.t <= 0) { lv.state = "baixa"; lv.t = LEVI.LOW_TIME + 0.3; lv.msgKey = "leviLow"; lv.msgT = 1.6; }
+    } else if (lv.state === "baixa") { // janela de pisada (▼ + anel de tempo)
+      lv.t -= dt;
+      const u = Math.min(1, (LEVI.LOW_TIME + 0.3 - lv.t) / 0.3);
+      lv.headY = leviHighY(grav) + (leviLowY(grav) - leviHighY(grav)) * u + Math.sin(lv.bob * 5) * 3;
+      if (lv.t <= 0) { lv.state = "submerge"; lv.t = 0.35; }
+    } else if (lv.state === "submerge" || lv.state === "recupera") {
+      lv.t -= dt;
+      lv.headY += (leviSubmergedY(grav) - lv.headY) * Math.min(1, dt * 8);
+      if (lv.t <= 0) {
+        lv.state = "submerso"; lv.t = LEVI.SUBMERGE[ph];
+        lv.x = lv.x === LEVI.POINTS[0] ? LEVI.POINTS[1] : LEVI.POINTS[0]; // alterna a bacia
+      }
+    } else if (lv.state === "flipwarn") { // aviso de inversão: arena pisca, setas e som
+      lv.t -= dt;
+      lv.headY += (leviSubmergedY(grav) - lv.headY) * Math.min(1, dt * 8);
+      if (Math.random() < 0.4) burst(lv.x + (Math.random() - 0.5) * 60, grav < 0 ? LEVI.CEIL_FACE + 8 : LEVI.WATER_Y - 6, "#c9b8ff", 2);
+      if (lv.t <= 0) {
+        lv.gravSign = -grav;
+        lv.state = "submerso"; lv.t = LEVI.SUBMERGE[ph];
+        lv.x = lv.x === LEVI.POINTS[0] ? LEVI.POINTS[1] : LEVI.POINTS[0];
+        lv.msgKey = "leviFlipped"; lv.msgT = 2.2;
+        sfx.leviFlip(); G.shake = 0.3; G.shakeMag = 5;
+        leviathanCyclePack(); // Âncora do novo lado do jogador
+      }
+    }
+    // jatos de maré (balística espelhada; a forma de água é imune)
+    lv.jets = lv.jets.filter((j) => {
+      j.vy += LEVI.JET_GRAV * lv.gravSign * dt; j.x += j.vx * dt; j.y += j.vy * dt;
+      if (j.y > PHYS.WORLD_H || j.y + LEVI.JET_R < PHYS.WORLD_TOP || j.x < -20 || j.x > G.level.largura + 20) return false;
+      if (Math.abs(p.x + p.w / 2 - j.x) < p.w / 2 + LEVI.JET_R && Math.abs(p.y + p.h / 2 - j.y) < p.h / 2 + LEVI.JET_R) {
+        if (p.form === "agua") { burst(j.x, j.y, "#7cc4ff", 8); sfx.pack(); }
+        else hurt(j.x);
+        return false;
+      }
+      return true;
+    });
+    // cabeça: pisada só na janela baixa; contacto corporal empurra sem magoar
+    if (lv.state === "emerge" || lv.state === "spitWarn" || lv.state === "cospe" || lv.state === "baixa") {
+      const hb = leviathanHeadBox(lv);
+      const wide = { x: hb.x - LEVI.STOMP_MARGIN, y: hb.y - 34, w: hb.w + LEVI.STOMP_MARGIN * 2, h: hb.h + 68 };
+      const headHit = stompHit(p, hb, p.grav || 1, 40, 30);
+      if (lv.state === "baixa" && lv.invulnT <= 0 && headHit && overlap(p, wide)) { stompLeviathan(); return; }
+      if (overlap(p, hb)) {
+        if (headHit) { p.vy = bounceVy(380, p.grav || 1); p.onGround = false; p.standing = null; } // ricochete, sem contar nem magoar
+        else {
+          const pcx = p.x + p.w / 2;
+          p.x = pcx < lv.x ? hb.x - p.w : hb.x + hb.w;
+          p.vx = 0;
+        }
       }
     }
   }
@@ -5056,7 +6488,7 @@ if (typeof document !== "undefined") {
     gd.hp -= 1;
     gd.flashT = 0.3; gd.invulnT = GUARD.INVULN_AFTER;
     gd.stompedOnce = true;
-    p.vy = -GUARD.BOUNCE; p.onGround = false;
+    p.vy = bounceVy(GUARD.BOUNCE, p.grav || 1); p.onGround = false;
     G.shake = 0.25; G.shakeMag = 6;
     sfx.bossHit(); sfx.bossThud();
     burst(480, GUARD.CORE.y + 20, "#c9b8ff", 22, "star");
@@ -5130,12 +6562,12 @@ if (typeof document !== "undefined") {
       // caixa de pisada estende-se acima do núcleo: cair sobre o Guardião
       // aberto conta a pisada antes de o topo da casca ricochetear
       const coreBox = { x: core.x - GUARD.STOMP_MARGIN, y: core.y - 34, w: core.w + GUARD.STOMP_MARGIN * 2, h: core.h + 34 };
-      const headHit = p.vy > 40 && (p.y + p.h) - core.y < 34;
+      const headHit = stompHit(p, core, p.grav || 1, 40, 34);
       if (gd.invulnT <= 0 && headHit && overlap(p, coreBox)) { stompGuardian(); return; }
     }
     if (overlap(p, box)) {
-      const headHit = p.vy > 40 && (p.y + p.h) - box.y < 30;
-      if (headHit) { p.vy = -380; p.onGround = false; } // ricochete na casca, sem contar nem magoar
+      const headHit = stompHit(p, box, p.grav || 1, 40, 30);
+      if (headHit) { p.vy = bounceVy(380, p.grav || 1); p.onGround = false; } // ricochete na casca, sem contar nem magoar
       else { // aterrar ao lado da casca: empurrão lateral sem dano
         const pcx = p.x + p.w / 2;
         p.x = pcx < 480 ? box.x - p.w : box.x + box.w;
@@ -5195,9 +6627,15 @@ if (typeof document !== "undefined") {
     raizes:    { sky: ["#3d7d8c", "#cfe8d8"], far: "#4a8a72", mid: "#2f6b52", plat: "#5d4a33", platDark: "#42331f", platTop: "#4da35a", platTopDark: "#357a41", sun: "#e8f7d8", glow: "rgba(190,240,200,.45)" },
     coracao:   { sky: ["#5a4a8c", "#f7c98a"], far: "#7a5a7d", mid: "#4c5a45", plat: "#6b4a33", platDark: "#4c3018", platTop: "#66b84f", platTopDark: "#478f38", sun: "#ffd9a0", glow: "rgba(255,200,150,.5)" },
     arvore:    { sky: ["#2c4a3d", "#a8d8a8"], far: "#3d6b52", mid: "#24443a", plat: "#5d4a33", platDark: "#42331f", platTop: "#57b34c", platTopDark: "#3f8f38", sun: "#e8f7d8", glow: "rgba(200,240,190,.5)" },
+    praiaLua:  { sky: ["#0d1b3d", "#2c4a7d"], far: "#1e3a5f", mid: "#16304f", plat: "#8a6a4a", platDark: "#63492e", platTop: "#e8d8a8", platTopDark: "#c4ad72", sun: "#f4f7ff", glow: "rgba(190,215,255,.5)" },
+    grutaLua:  { sky: ["#0a0620", "#241447"], far: "#1c0f3d", mid: "#120826", plat: "#3d2c63", platDark: "#281a45", platTop: "#a8c8ff", platTopDark: "#6f8fd4", sun: "#d9ccff", glow: "rgba(160,140,255,.5)" },
+    marPrata:  { sky: ["#10243d", "#3a6a8c"], far: "#2c5570", mid: "#1e3f56", plat: "#5a6a72", platDark: "#3f4c54", platTop: "#d8e8ee", platTopDark: "#a8c2cc", sun: "#ffffff", glow: "rgba(210,235,255,.55)" },
+    temploMare:{ sky: ["#0d2b33", "#2c5f5a"], far: "#1e4a44", mid: "#143630", plat: "#6a5a3b", platDark: "#4c3f28", platTop: "#e8cf8a", platTopDark: "#b89a4e", sun: "#fff3b0", glow: "rgba(255,230,160,.5)" },
+    arenaLeviata:{ sky: ["#081226", "#1e3a6e"], far: "#16294d", mid: "#0e1c38", plat: "#2c4468", platDark: "#1b2c47", platTop: "#8fd8e8", platTopDark: "#5a9ec4", sun: "#eaf6ff", glow: "rgba(150,210,255,.55)" },
   };
   const CRYSTAL_THEMES = { quartzo: 1, espelhos: 1, abismo: 1, catedral: 1, guardiao: 1 };
   const NATURE_THEMES = { sementes: 1, estacoes: 1, raizes: 1, coracao: 1, arvore: 1 };
+  const MOON_THEMES = { praiaLua: 1, grutaLua: 1, marPrata: 1, temploMare: 1, arenaLeviata: 1 };
 
   // caches de desenho: tudo o que é estático é pré-renderizado uma vez
   const _cache = {};
@@ -5265,6 +6703,38 @@ if (typeof document !== "undefined") {
           }
           g.fillStyle = "rgba(139,233,255,.75)";
           for (let i = 0; i < 22; i++) { g.beginPath(); g.arc(rnd(i * 17) * 512, 60 + rnd(i * 23) * 380, 1.8, 0, 7); g.fill(); }
+          g.fillStyle = th.far;
+        }
+      } else if (MOON_THEMES[tema]) { // Marés da Lua: gruta, templo/arena ou mar prateado ao longe
+        if (tema === "grutaLua") { // gruta lunar: estalactites e estalagmites
+          for (let i = 0; i < 7; i++) {
+            const x = 30 + i * 74 + rnd(i * 11) * 22, h = 70 + rnd(i * 5) * 110, w = 13 + rnd(i * 3) * 11;
+            g.beginPath(); g.moveTo(x - w, 0); g.lineTo(x, h); g.lineTo(x + w, 0); g.closePath(); g.fill();
+            const h2 = 50 + rnd(i * 7) * 80;
+            g.beginPath(); g.moveTo(x - w, VH); g.lineTo(x + 8, VH - h2); g.lineTo(x + w + 6, VH); g.closePath(); g.fill();
+          }
+          g.fillStyle = "rgba(190,170,255,.7)"; // poeira violeta da gruta
+          for (let i = 0; i < 18; i++) { g.beginPath(); g.arc(rnd(i * 17) * 512, 70 + rnd(i * 23) * 360, 1.7, 0, 7); g.fill(); }
+          g.fillStyle = th.far;
+        } else if (tema === "temploMare" || tema === "arenaLeviata") { // pilares do templo / da arena
+          for (let i = 0; i < 5; i++) {
+            const x = 24 + i * 104 + rnd(i * 7) * 16, w = 30 + rnd(i * 3) * 12, h = 210 + rnd(i * 11) * 130;
+            g.fillRect(x, VH - h, w, h);
+            g.fillRect(x - 6, VH - h - 14, w + 12, 14); // capitel
+            g.fillRect(x - 4, VH - 18, w + 8, 18); // base
+            g.fillStyle = "rgba(255,230,160,.5)"; // fenda de luz lunar na coluna
+            g.fillRect(x + w / 2 - 2, VH - h + 18, 4, h - 40);
+            g.fillStyle = th.far;
+          }
+          g.beginPath(); g.moveTo(10, VH - 300); g.lineTo(256, VH - 348); g.lineTo(502, VH - 300); g.lineTo(502, VH - 282); g.lineTo(10, VH - 282); g.closePath(); g.fill(); // frontão
+        } else { // praia/mar: dunas e o reflexo da lua no mar
+          g.beginPath(); g.moveTo(0, VH);
+          for (let x = 0; x <= 512; x += 64) g.lineTo(x, 360 - rnd(x + 13) * 70);
+          g.lineTo(512, VH); g.closePath(); g.fill();
+          g.fillStyle = "rgba(216,236,255,.4)"; // trilho prateado do reflexo
+          for (let i = 0; i < 12; i++) { const y = 392 + i * 12; g.fillRect(236 + Math.sin(i * 2.1) * 14 - i * 2, y, 44 + i * 3, 3); }
+          g.fillStyle = "rgba(255,255,255,.5)"; // brilhos na água
+          for (let i = 0; i < 20; i++) { g.beginPath(); g.arc(rnd(i * 19) * 512, 400 + rnd(i * 7) * 120, 1.8, 0, 7); g.fill(); }
           g.fillStyle = th.far;
         }
       } else if (NATURE_THEMES[tema]) { // floresta: troncos altos e copas sobrepostas
@@ -5505,6 +6975,34 @@ if (typeof document !== "undefined") {
           g.beginPath(); g.moveTo(x, VH - h); g.lineTo(x + w * 0.5, VH - h * 0.35); g.lineTo(x, VH - h * 0.5); g.closePath(); g.fill();
           g.fillStyle = th.mid;
         }
+      } else if (MOON_THEMES[tema]) { // margem lunar próxima: cristais, colunas partidas ou espuma e conchas
+        g.fillRect(0, VH - 24, 384, 24);
+        if (tema === "grutaLua") { // cristais violeta próximos
+          for (let i = 0; i < 7; i++) {
+            const x = 20 + i * 56 + rnd(i * 13) * 16, h = 30 + rnd(i * 5) * 52, w = 9 + rnd(i) * 8;
+            g.beginPath(); g.moveTo(x - w, VH); g.lineTo(x, VH - h); g.lineTo(x + w, VH); g.closePath(); g.fill();
+            g.fillStyle = "rgba(200,180,255,.55)";
+            g.beginPath(); g.moveTo(x, VH - h); g.lineTo(x + w * 0.5, VH - h * 0.35); g.lineTo(x, VH - h * 0.5); g.closePath(); g.fill();
+            g.fillStyle = th.mid;
+          }
+        } else if (tema === "temploMare" || tema === "arenaLeviata") { // colunas partidas do templo
+          for (let i = 0; i < 5; i++) {
+            const x = 18 + i * 78 + rnd(i * 9) * 14, h = 34 + rnd(i * 5) * 54;
+            g.fillRect(x, VH - h, 22, h);
+            g.fillRect(x - 3, VH - h - 7, 28, 7);
+            g.beginPath(); g.moveTo(x + 22, VH - h + 6); g.lineTo(x + 34, VH - h + 22); g.lineTo(x + 22, VH - h + 30); g.fill();
+          }
+        } else { // praia/mar: cristas de espuma e conchas na areia
+          g.strokeStyle = "rgba(230,245,255,.75)"; g.lineWidth = 3; g.lineCap = "round";
+          for (let i = 0; i < 5; i++) {
+            const x = 26 + i * 80 + rnd(i * 7) * 18, y = VH - 34 - rnd(i * 3) * 14;
+            g.beginPath(); g.arc(x, y, 17, Math.PI * 1.08, Math.PI * 1.92); g.stroke();
+            g.beginPath(); g.arc(x + 22, y + 7, 11, Math.PI * 1.08, Math.PI * 1.92); g.stroke();
+          }
+          g.fillStyle = "#ffe9d6"; // conchinhas
+          for (let i = 0; i < 6; i++) { g.beginPath(); g.ellipse(30 + rnd(i * 29) * 330, VH - 12 - rnd(i * 7) * 10, 5.5, 3.4, 0.4, 0, 7); g.fill(); }
+          g.fillStyle = th.mid;
+        }
       } else if (NATURE_THEMES[tema]) { // arbustos, flores e raízes próximas
         g.fillRect(0, VH - 26, 384, 26);
         for (let i = 0; i < 8; i++) {
@@ -5698,6 +7196,15 @@ if (typeof document !== "undefined") {
       ctx.beginPath(); ctx.moveTo(mx, my - 34); ctx.lineTo(mx + 20, my); ctx.lineTo(mx, my + 34); ctx.lineTo(mx - 20, my); ctx.closePath(); ctx.fill();
       ctx.fillStyle = "rgba(255,255,255,.75)";
       ctx.beginPath(); ctx.moveTo(mx, my - 34); ctx.lineTo(mx + 20, my); ctx.lineTo(mx, my); ctx.closePath(); ctx.fill();
+    } else if (MOON_THEMES[tema]) { // lua cheia grande sobre as marés
+      drawLayer(starTile(), 0.12, 0);
+      const mx = 792 - mod(G.cam.x * 0.03, 80), my = 88;
+      drawGlow(mx, my, 150, th.glow, 0.95);
+      ctx.fillStyle = th.sun; ctx.beginPath(); ctx.arc(mx, my, 36, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(180,195,220,.65)"; // crateras
+      ctx.beginPath(); ctx.arc(mx - 11, my - 7, 7, 0, 7); ctx.arc(mx + 9, my + 11, 5.4, 0, 7); ctx.arc(mx + 14, my - 13, 4, 0, 7); ctx.fill();
+      ctx.strokeStyle = "rgba(230,242,255,.4)"; ctx.lineWidth = 2.4; // halo a respirar
+      ctx.beginPath(); ctx.arc(mx, my, 46 + Math.sin(t * 0.8) * 2, 0, 7); ctx.stroke();
     } else if (tema === "fortaleza" || tema === "noite") {
       drawLayer(starTile(), 0.12, 0);
       const mx = 800 - mod(G.cam.x * 0.03, 80), my = 84;
@@ -5718,7 +7225,7 @@ if (typeof document !== "undefined") {
     drawLayer(farTile(tema, th), 0.25, 0);
     // nuvens a derivar devagar, espaçadas de forma determinística:
     // várias já visíveis no primeiro ecrã de cada fase (incl. arranque da Fase 1)
-    const nClouds = CRYSTAL_THEMES[tema] ? 0 : tema === "fortaleza" ? 2 : 6;
+    const nClouds = CRYSTAL_THEMES[tema] ? 0 : (tema === "fortaleza" || MOON_THEMES[tema]) ? 2 : 6;
     const span = VW + 360, spacing = span / nClouds;
     for (let i = 0; i < nClouds; i++) {
       const sp = cloudSprite(i % 3);
@@ -5726,7 +7233,7 @@ if (typeof document !== "undefined") {
       const x = mod(i * spacing + 60 - G.cam.x * 0.3 - drift, span) - 180;
       const y = 20 + ((i * 47) % 96);
       const sc = 0.85 + (i % 3) * 0.16;
-      ctx.globalAlpha = tema === "fortaleza" ? 0.22 : tema === "arena" ? 0.55 : 0.97;
+      ctx.globalAlpha = tema === "fortaleza" ? 0.22 : MOON_THEMES[tema] ? 0.32 : tema === "arena" ? 0.55 : 0.97;
       ctx.drawImage(sp, x, y, sp.width * sc, sp.height * sc);
     }
     ctx.globalAlpha = 1;
@@ -5740,6 +7247,17 @@ if (typeof document !== "undefined") {
         ctx.globalAlpha = 0.3 + 0.5 * Math.abs(Math.sin(t * 1.4 + seed));
         ctx.fillStyle = i % 3 ? "#8be9ff" : "#c9b8ff";
         ctx.beginPath(); ctx.arc(x, y, 1.8, 0, 7); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    } else if (MOON_THEMES[tema]) { // motas prateadas a flutuar sobre a maré
+      const cols = ["#d8ecff", "#a8c8ff", "#ffffff", "#ffe9c9"];
+      for (let i = 0; i < 22; i++) {
+        const seed = i * 47.3;
+        const x = mod(rnd(seed) * VW + Math.sin(t * 0.9 + seed) * 24, VW);
+        const y = mod(rnd(seed + 1) * VH - t * (7 + rnd(seed + 2) * 9), VH);
+        ctx.globalAlpha = 0.3 + 0.5 * Math.abs(Math.sin(t * 1.5 + seed));
+        ctx.fillStyle = cols[i % 4];
+        ctx.beginPath(); ctx.arc(x, y, 1.9, 0, 7); ctx.fill();
       }
       ctx.globalAlpha = 1;
     } else if (NATURE_THEMES[tema]) { // pétalas e folhas a cair na floresta
@@ -5901,6 +7419,7 @@ if (typeof document !== "undefined") {
     else if (id === "chuva") { ctx.beginPath(); ctx.arc(-3, -5, 5.4, 0, 7); ctx.arc(3.4, -6.4, 6.4, 0, 7); ctx.fill(); ctx.beginPath(); ctx.moveTo(-6, 2); ctx.lineTo(-7.4, 7); ctx.moveTo(0, 2); ctx.lineTo(-1.4, 7); ctx.moveTo(6, 2); ctx.lineTo(4.6, 7); ctx.stroke(); }
     else if (id === "vendaval") { ctx.beginPath(); ctx.moveTo(-11, -4); ctx.lineTo(3, -4); ctx.arc(5.4, -4, 2.8, Math.PI, 0); ctx.moveTo(-11, 1); ctx.lineTo(7, 1); ctx.arc(8.6, 1, 2.2, Math.PI, 0); ctx.moveTo(-11, 6); ctx.lineTo(-1, 6); ctx.stroke(); }
     else if (id === "lume") { ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(6, -2); ctx.lineTo(0, 11); ctx.lineTo(-6, -2); ctx.closePath(); ctx.fill(); ctx.beginPath(); ctx.moveTo(-11, -9); ctx.lineTo(-8, -6); ctx.moveTo(11, -9); ctx.lineTo(8, -6); ctx.moveTo(-12, 1); ctx.lineTo(-8, 1); ctx.moveTo(12, 1); ctx.lineTo(8, 1); ctx.stroke(); }
+    else if (id === "ancora") { ctx.beginPath(); ctx.arc(0, -8, 3, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0, -5); ctx.lineTo(0, 10); ctx.moveTo(-6, -2); ctx.lineTo(6, -2); ctx.moveTo(-8, 3); ctx.quadraticCurveTo(-8, 10, 0, 10); ctx.quadraticCurveTo(8, 10, 8, 3); ctx.moveTo(-8, 3); ctx.lineTo(-10.5, 6); ctx.moveTo(8, 3); ctx.lineTo(10.5, 6); ctx.stroke(); }
     else if (id === "florescer") { for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * (Math.PI * 2 / 5); ctx.beginPath(); ctx.ellipse(Math.cos(a) * 5.4, Math.sin(a) * 5.4, 4.6, 3, a, 0, 7); ctx.fill(); } ctx.beginPath(); ctx.arc(0, 0, 3, 0, 7); ctx.fill(); ctx.beginPath(); ctx.moveTo(0, 8); ctx.lineTo(0, 12); ctx.stroke(); }
     else { ctx.font = "bold 15px system-ui"; ctx.textAlign = "center"; ctx.fillText("?", 0, 5); }
     ctx.restore();
@@ -6135,6 +7654,7 @@ if (typeof document !== "undefined") {
     // cristais da Fase 5: contornos fantasma, interruptores, espelhos, alvos e luz
     seg(() => drawCrystalWorld(t, vis));
     seg(() => drawNatureWorld(t, vis)); // fantasmas das vinhas/estações e totens (Fase 6)
+    seg(() => drawMoonWorld(t, vis)); // zonas de gravidade, marés e cristais lunares (Fase 7)
     // plataformas
     for (const s of solids()) { if (vis(s.x, s.w)) seg(() => drawPlat(s, th, t, L.tema)); }
     // rampas e loops (peças de pista do pacote velocidade)
@@ -6198,7 +7718,7 @@ if (typeof document !== "undefined") {
     // bandeira final a ondular (na arena, só aparece quando o golem cai)
     seg(() => {
     const b = L.bandeira;
-    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead))) {
+    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead))) {
       drawGlow(b.x + 16, b.y - 92, 52, "rgba(255,220,120,.45)", 0.7);
       ctx.strokeStyle = "#37474f"; ctx.lineWidth = 4.4; ctx.lineCap = "round";
       ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - 112); ctx.stroke();
@@ -6273,6 +7793,7 @@ if (typeof document !== "undefined") {
       const sp = Math.abs(Math.sin(t * 2.8 + pk.x));
       if (sp > 0.75) { ctx.fillStyle = "rgba(255,255,255,.9)"; starGlyph(pk.x + 13, pk.y - 14 + bob, 4, t * 2); ctx.fill(); }
     } });
+    seg(() => drawMedusas(t, vis)); // medusas lunares (Fase 7)
     // inimigos com cara, pés e animação de pisado
     seg(() => { for (const e of L.inimigos) {
       if (!vis(e.x - 6, e.w + 12)) continue;
@@ -6450,6 +7971,7 @@ if (typeof document !== "undefined") {
     seg(() => drawEagle(t));
     seg(() => drawGuardian(t));
     seg(() => drawTree(t));
+    seg(() => drawLeviathan(t));
     seg(() => drawBeams(t)); // feixes por cima do chefe, atrás do jogador
     // fantasmas do dash (atrás do jogador)
     seg(() => {
@@ -6486,6 +8008,7 @@ if (typeof document !== "undefined") {
     }
     seg(() => drawBossProjectiles(t)); // brasas e ondas por cima, bem visíveis
     seg(() => drawSerpentJets(t));
+    seg(() => drawLeviathanJets(t));
     seg(() => drawPhoenixEmbers(t));
     seg(() => drawEagleFeathers(t));
     // chuva da carta Chuva: riscos a cair na zona à volta do jogador
@@ -6535,6 +8058,121 @@ if (typeof document !== "undefined") {
     ctx.beginPath(); ctx.moveTo(x - w, yBase); ctx.lineTo(x, yBase - h); ctx.lineTo(x + w, yBase); ctx.closePath(); ctx.fill();
     ctx.fillStyle = "rgba(255,255,255,.55)";
     ctx.beginPath(); ctx.moveTo(x, yBase - h); ctx.lineTo(x + w * 0.45, yBase - h * 0.3); ctx.lineTo(x, yBase - h * 0.45); ctx.closePath(); ctx.fill();
+  }
+  function drawMoonWorld(t, vis) { // Fase 7: zonas de gravidade, marés e cristais
+    const L = G.level, p = G.player;
+    if (!L || !L.moon) return;
+    // zonas de gravidade: faixa com brilho lunar e setas da direção da queda
+    for (const z of L._gravZones || []) {
+      if (!vis(z.x, z.w)) continue;
+      const sign = zoneSign(L, z);
+      const pendingHere = p && p._gravPending && gravZoneAt(L, p) === z;
+      const flash = pendingHere && Math.floor(G.time / MOON.GRAV_TELEGRAPH) % 2 === 0;
+      ctx.fillStyle = sign < 0 ? "rgba(96,110,230,.13)" : "rgba(120,200,255,.08)";
+      roundRect(z.x, z.y, z.w, z.h, 10); ctx.fill();
+      ctx.strokeStyle = flash ? "rgba(255,210,90,.95)" : sign < 0 ? "rgba(150,160,255,.55)" : "rgba(140,210,255,.45)";
+      ctx.lineWidth = flash ? 3 : 2; ctx.stroke();
+      // setas a indicar para onde se cai (para cima dentro da zona invertida)
+      ctx.fillStyle = sign < 0 ? "rgba(190,200,255,.75)" : "rgba(170,225,255,.6)";
+      ctx.font = "bold 17px system-ui"; ctx.textAlign = "center";
+      const drift = mod(G.time * 26, 54);
+      for (let ax = z.x + 26; ax < z.x + z.w - 10; ax += 54) {
+        for (let ay = z.y + 30; ay < z.y + z.h - 12; ay += 54) {
+          const yy = sign < 0 ? ay + 54 - drift : ay + drift;
+          ctx.fillText(sign < 0 ? "▲" : "▼", ax, yy);
+        }
+      }
+    }
+    // marés: corpo de água translúcido, superfície animada e brilho lunar
+    for (const td of L._tides || []) {
+      if (!vis(td.x, td.w)) continue;
+      const surf = tideSurfaceAt(td, G.time);
+      if (!Number.isFinite(surf) || td.baseY - surf <= 0) continue;
+      const st = tideStateAt(td, G.time);
+      const grd = ctx.createLinearGradient(0, surf, 0, td.baseY);
+      grd.addColorStop(0, "rgba(110,180,245,.5)"); grd.addColorStop(1, "rgba(30,90,190,.68)");
+      ctx.fillStyle = grd;
+      ctx.beginPath(); ctx.moveTo(td.x, surf + 5);
+      for (let x = td.x; x <= td.x + td.w; x += 20) ctx.lineTo(x, surf + 5 + Math.sin(t * 2.4 + x * 0.07) * 3);
+      ctx.lineTo(td.x + td.w, td.baseY); ctx.lineTo(td.x, td.baseY); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "rgba(230,245,255,.85)"; ctx.lineWidth = 2.4; ctx.lineCap = "round";
+      ctx.beginPath();
+      for (let x = td.x; x <= td.x + td.w; x += 20) { const y = surf + 5 + Math.sin(t * 2.4 + x * 0.07) * 3; x === td.x ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+      ctx.stroke();
+      drawGlow(td.x + td.w / 2, surf + 4, td.w * 0.4, "rgba(190,215,255,.4)", 0.55 + Math.sin(t * 1.8 + td.x) * 0.12); // brilho lunar
+      ctx.fillStyle = "rgba(255,255,255,.45)"; // bolhas a subir
+      for (let i = 0; i < Math.floor(td.w / 90); i++) {
+        const bx = td.x + 30 + i * 90 + Math.sin(t * 1.8 + i * 7) * 8;
+        const by = surf + 18 + mod(rnd(i * 7 + td.x) * 90 + t * 16, Math.max(24, td.baseY - surf - 24));
+        ctx.beginPath(); ctx.arc(bx, by, 2.6, 0, 7); ctx.fill();
+      }
+      // corrente da subida/descida: setas a correr na direção do empurrão
+      const cur = tideCurrentAt(td, G.time);
+      if (cur !== 0) {
+        ctx.fillStyle = "rgba(220,245,255,.85)"; ctx.font = "bold 19px system-ui"; ctx.textAlign = "center";
+        const dirS = cur > 0 ? 1 : -1, off = mod(t * 60 * dirS, 44);
+        for (let x = td.x + 16 + (dirS > 0 ? off : 44 - off); x < td.x + td.w - 8; x += 44) ctx.fillText(dirS > 0 ? "»" : "«", x, surf + 34);
+      }
+      // telegrafia da fase: ▲ a subir · ▼ a descer junto às bordas
+      ctx.fillStyle = "rgba(230,245,255,.8)"; ctx.font = "bold 15px system-ui"; ctx.textAlign = "center";
+      if (st === "rise") ctx.fillText("▲", td.x + 16, surf - 10 + Math.sin(t * 4) * 2);
+      else if (st === "fall") ctx.fillText("▼", td.x + 16, surf - 10 + Math.sin(t * 4) * 2);
+    }
+    // cristais de gravidade: azul = gravidade normal, violeta = invertida
+    for (const sw of L._gravSwitches || []) {
+      if (!vis(sw.x - 34, 68)) continue;
+      const zone = (L._gravZones || []).find((z) => (sw.zoneId != null && z.id === sw.zoneId) || (sw.group != null && z.group === sw.group));
+      const sign = zone ? zoneSign(L, zone) : sw.on ? 1 : -1;
+      const pendingHere = p && p._gravPending && zone && gravZoneAt(L, p) === zone;
+      const flashing = (sw.flashT > 0) || (pendingHere && Math.floor(G.time / MOON.GRAV_TELEGRAPH) % 2 === 0);
+      const bob = Math.sin(t * 2.6 + sw.x) * 2;
+      drawGlow(sw.x, sw.y + bob, flashing ? 58 : 42, sign > 0 ? "rgba(120,210,255,.5)" : "rgba(160,130,255,.5)", flashing ? 0.95 : 0.7);
+      ctx.save(); ctx.translate(sw.x, sw.y + bob); ctx.rotate(Math.sin(t * 1.4 + sw.x) * 0.12);
+      ctx.fillStyle = sign > 0 ? "#7cc4ff" : "#a78bfa";
+      ctx.beginPath(); ctx.moveTo(0, -20); ctx.lineTo(12, 0); ctx.lineTo(0, 20); ctx.lineTo(-12, 0); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.85)";
+      ctx.beginPath(); ctx.moveTo(0, -20); ctx.lineTo(12, 0); ctx.lineTo(0, 0); ctx.closePath(); ctx.fill();
+      ctx.restore();
+      ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+      ctx.fillText(sign > 0 ? "▼" : "▲", sw.x, sw.y + 36 + bob); // direção da queda atual
+    }
+  }
+  function drawMedusas(t, vis) { // medusa lunar: sino translúcido e tentáculos
+    const L = G.level;
+    if (!L || !L.moon) return;
+    for (const m of L._medusas || []) {
+      if (m.dead && !(m.dying > 0)) continue;
+      const box = medusaBoxAt(m, G.time);
+      if (!vis(box.x - 20, box.w + 40)) continue;
+      const cx = box.x + box.w / 2, top = box.y;
+      ctx.save();
+      if (m.dying > 0) ctx.globalAlpha = Math.min(1, m.dying * 2.4);
+      drawGlow(cx, top + 12, 42, "rgba(168,200,255,.45)", 0.7);
+      // tentáculos ondulantes
+      ctx.strokeStyle = "rgba(150,190,255,.8)"; ctx.lineWidth = 2.6; ctx.lineCap = "round";
+      for (let i = 0; i < 5; i++) {
+        const tx = box.x + 5 + i * (box.w - 10) / 4;
+        ctx.beginPath(); ctx.moveTo(tx, top + 16);
+        ctx.quadraticCurveTo(tx + Math.sin(t * 5 + i * 1.7 + m.x) * 4, top + 26, tx + Math.sin(t * 4 + i * 2.3 + m.x) * 5, top + 36);
+        ctx.stroke();
+      }
+      // sino lunar translúcido
+      const grd = ctx.createRadialGradient(cx - 6, top + 4, 3, cx, top + 10, 26);
+      grd.addColorStop(0, "rgba(240,248,255,.95)"); grd.addColorStop(0.55, "rgba(168,200,255,.75)"); grd.addColorStop(1, "rgba(110,140,230,.55)");
+      ctx.fillStyle = grd;
+      ctx.beginPath();
+      ctx.moveTo(box.x - 3, top + 17);
+      ctx.quadraticCurveTo(box.x - 3, top - 4, cx, top - 5);
+      ctx.quadraticCurveTo(box.x + box.w + 3, top - 4, box.x + box.w + 3, top + 17);
+      ctx.quadraticCurveTo(cx, top + 11, box.x - 3, top + 17);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.55)";
+      ctx.beginPath(); ctx.ellipse(cx - 7, top + 4, 6, 3.4, -0.4, 0, 7); ctx.fill();
+      // olhinhos
+      ctx.fillStyle = "#2b3a6b";
+      ctx.beginPath(); ctx.arc(cx - 5, top + 10, 2, 0, 7); ctx.arc(cx + 5, top + 10, 2, 0, 7); ctx.fill();
+      ctx.restore();
+    }
   }
   function drawCrystalWorld(t, vis) {
     const L = G.level;
@@ -6817,7 +8455,8 @@ if (typeof document !== "undefined") {
   }
   function drawTreeBar() {
     const tr = G.tree;
-    if (!tr || G.screen !== "game") return;
+    if (!tr) { drawLeviathanBar(); return; }
+    if (G.screen !== "game") return;
     const w = 430, x = (VW - w) / 2, y = 12;
     ctx.fillStyle = "rgba(18,38,24,.55)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
     ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
@@ -6831,6 +8470,138 @@ if (typeof document !== "undefined") {
     ctx.strokeStyle = "rgba(18,38,24,.6)"; ctx.lineWidth = 1.6;
     for (let i = 1; i < 5; i++) { ctx.beginPath(); ctx.moveTo(x + (w / 5) * i, y + 19); ctx.lineTo(x + (w / 5) * i, y + 32); ctx.stroke(); }
     const msg = tr.msgT > 0 ? T(tr.msgKey) : (!tr.stompedOnce && !tr.dead ? T("treeHint") : "");
+    if (msg) {
+      ctx.font = "bold 15px system-ui";
+      const mw = ctx.measureText(msg).width + 28;
+      ctx.fillStyle = "rgba(255,243,214,.94)"; roundRect((VW - mw) / 2, y + 48, mw, 30, 9); ctx.fill();
+      ctx.strokeStyle = "#c9a35f"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = "#5a3d08"; ctx.fillText(msg, VW / 2, y + 69);
+    }
+  }
+  function drawLeviathan(t) {
+    const lv = G.leviathan;
+    if (!lv) return;
+    const grav = lv.gravSign;
+    const headCx = lv.x, headCy = lv.headY + LEVI.HEAD_H / 2;
+    const anchorY = grav < 0 ? LEVI.CEIL_FACE : LEVI.WATER_Y; // de onde o pescoço nasce
+    // aviso de inversão: a arena pisca e setas mostram o novo «baixo»
+    if (lv.state === "flipwarn") {
+      const flash = Math.floor(t * 8) % 2 === 0;
+      ctx.fillStyle = flash ? "rgba(150,120,255,.16)" : "rgba(150,120,255,.05)";
+      ctx.fillRect(0, 0, VW, VH);
+      ctx.fillStyle = "#e6d9ff"; ctx.font = "bold 26px system-ui"; ctx.textAlign = "center";
+      const arrow = grav > 0 ? "▲" : "▼"; // aponta para o lado onde se vai cair
+      for (const ax of [120, 320, 480, 640, 840]) ctx.fillText(arrow, ax, 270 + Math.sin(t * 8 + ax) * 6);
+      ctx.font = "bold 20px system-ui";
+      ctx.fillText("!", headCx, (grav < 0 ? LEVI.CEIL_FACE + 40 : LEVI.WATER_Y - 30) + Math.sin(t * 10) * 3);
+    }
+    // telegrafia de emergência: sombra + ondulação na coluna (água ou teto)
+    if (lv.state === "submerso" || lv.state === "emergeWarn") {
+      const warn = lv.state === "emergeWarn";
+      ctx.fillStyle = warn ? "rgba(20,60,110,.55)" : "rgba(20,60,110,.35)";
+      ctx.beginPath(); ctx.ellipse(headCx, anchorY + (grav < 0 ? 14 : 16), 34 + Math.sin(t * 4) * 4, 8, 0, 0, 7); ctx.fill();
+      ctx.strokeStyle = warn ? "rgba(255,255,255,.9)" : "rgba(255,255,255,.5)"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(headCx, anchorY + (grav < 0 ? 6 : 4), 18 + Math.sin(t * 5) * 5, 4.4, 0, 0, 7); ctx.stroke();
+      if (warn) {
+        ctx.fillStyle = "#fff"; ctx.font = "bold 22px system-ui"; ctx.textAlign = "center";
+        ctx.fillText("!", headCx, anchorY + (grav < 0 ? 44 : -16) + Math.sin(t * 10) * 3);
+      }
+      if (lv.state === "submerso") return;
+    }
+    // pescoço ondulante da água/teto até à cabeça
+    ctx.lineCap = "round";
+    for (let i = 0; i < 6; i++) {
+      const u = i / 5;
+      const ny = anchorY + (headCy - anchorY) * u;
+      const nx = headCx + Math.sin(t * 3 + u * 4.4) * 12 * (1 - u);
+      ctx.fillStyle = i % 2 ? "#2c5f9e" : "#3a7bd4";
+      ctx.beginPath(); ctx.arc(nx, ny, 16 - u * 2.4, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.35)";
+      ctx.beginPath(); ctx.arc(nx - 4, ny - 4, 4.6, 0, 7); ctx.fill();
+    }
+    ctx.fillStyle = "rgba(255,255,255,.75)"; // espuma na base
+    ctx.beginPath(); ctx.ellipse(headCx, anchorY + (grav < 0 ? -2 : 2), 28 + Math.sin(t * 6) * 4, 5.4, 0, 0, 7); ctx.fill();
+    // mira dos jatos durante a telegrafia
+    if (lv.state === "spitWarn" && G.player) {
+      const mx = headCx + lv.face * 30, my = headCy;
+      const tx = leviJetTargetX(G.player.x + G.player.w / 2), ty = G.player.y + G.player.h / 2;
+      ctx.strokeStyle = "rgba(174,227,255,.65)"; ctx.lineWidth = 2; ctx.setLineDash([6, 6]);
+      ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(tx, ty); ctx.stroke(); ctx.setLineDash([]);
+      drawGlow(mx, my, 22 + Math.sin(t * 10) * 4, "rgba(124,196,255,.55)", 0.85);
+    }
+    // cabeça com crista de lua crescente (espelhada com a gravidade)
+    ctx.save();
+    ctx.translate(headCx, headCy);
+    ctx.scale(lv.face, grav < 0 ? -1 : 1);
+    const hg = ctx.createRadialGradient(-8, -12, 6, 0, 0, 40);
+    hg.addColorStop(0, lv.flashT > 0 ? "#ffe9a8" : "#7fb8e8"); hg.addColorStop(1, lv.flashT > 0 ? "#ffb03d" : "#2c5f9e");
+    ctx.fillStyle = hg;
+    ctx.beginPath(); ctx.ellipse(0, 0, LEVI.HEAD_W / 2, LEVI.HEAD_H / 2, 0, 0, 7); ctx.fill();
+    ctx.strokeStyle = "rgba(10,30,70,.45)"; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = "#eaf6ff"; // lua crescente
+    ctx.beginPath(); ctx.arc(-6, -LEVI.HEAD_H / 2 - 4, 10, 0, 7); ctx.fill();
+    ctx.fillStyle = lv.flashT > 0 ? "#ffb03d" : "#2c5f9e";
+    ctx.beginPath(); ctx.arc(-1, -LEVI.HEAD_H / 2 - 7, 8.4, 0, 7); ctx.fill();
+    ctx.fillStyle = "#8fd8e8"; // barbatanas
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath(); ctx.moveTo(-20 + i * 11, -LEVI.HEAD_H / 2 + 5); ctx.lineTo(-14 + i * 11, -LEVI.HEAD_H / 2 - 7); ctx.lineTo(-8 + i * 11, -LEVI.HEAD_H / 2 + 5); ctx.fill();
+    }
+    const open = lv.state === "cospe" ? 8 + Math.sin(t * 14) * 2.4 : lv.state === "spitWarn" ? 4.5 : 2.4;
+    ctx.fillStyle = "#0e2a4d";
+    ctx.beginPath(); ctx.ellipse(27, 7, 11, open, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.beginPath(); ctx.moveTo(21, 3); ctx.lineTo(24, 3 + open * 0.7); ctx.lineTo(27, 3); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(29, 3); ctx.lineTo(32, 3 + open * 0.7); ctx.lineTo(35, 3); ctx.fill();
+    if (lv.flashT > 0 || lv.state === "morto") {
+      ctx.strokeStyle = "#0b2038"; ctx.lineWidth = 2.4; ctx.lineCap = "round";
+      for (const ex of [7, 21]) { ctx.beginPath(); ctx.moveTo(ex - 3.4, -11); ctx.lineTo(ex + 3.4, -4.4); ctx.moveTo(ex + 3.4, -11); ctx.lineTo(ex - 3.4, -4.4); ctx.stroke(); }
+    } else {
+      ctx.fillStyle = "#fff";
+      ctx.beginPath(); ctx.arc(9, -8, 5.6, 0, 7); ctx.arc(22, -8, 5.6, 0, 7); ctx.fill();
+      ctx.fillStyle = "#0b2038";
+      ctx.beginPath(); ctx.arc(11, -8, 2.6, 0, 7); ctx.arc(24, -8, 2.6, 0, 7); ctx.fill();
+      ctx.strokeStyle = "#0b2038"; ctx.lineWidth = 2.2; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(4, -15); ctx.lineTo(13, -12.4); ctx.moveTo(18, -12.4); ctx.lineTo(27, -15); ctx.stroke();
+    }
+    ctx.restore();
+    // janela de pisada: seta pulsante + anel de tempo
+    if (lv.state === "baixa") {
+      const frac = Math.max(0, Math.min(1, (lv.t - 0.3) / LEVI.LOW_TIME));
+      ctx.strokeStyle = "rgba(174,227,255,.95)"; ctx.lineWidth = 4; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.arc(headCx, headCy, 52, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac); ctx.stroke();
+      ctx.fillStyle = "#aee3ff"; ctx.font = "bold 30px system-ui"; ctx.textAlign = "center";
+      if (grav > 0) ctx.fillText("▼", headCx, lv.headY - 18 + Math.abs(Math.sin(t * 5)) * 8);
+      else ctx.fillText("▲", headCx, lv.headY + LEVI.HEAD_H + 34 - Math.abs(Math.sin(t * 5)) * 8);
+    }
+  }
+  function drawLeviathanJets(t) {
+    const lv = G.leviathan;
+    if (!lv) return;
+    for (const j of lv.jets) {
+      drawGlow(j.x, j.y, 20, "rgba(90,180,255,.5)", 0.8);
+      ctx.fillStyle = "#39c2ff";
+      ctx.beginPath(); ctx.arc(j.x, j.y, LEVI.JET_R, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.85)";
+      ctx.beginPath(); ctx.arc(j.x - 3, j.y - 3, 3.4, 0, 7); ctx.fill();
+      ctx.strokeStyle = "rgba(124,196,255,.7)"; ctx.lineWidth = 3; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(j.x, j.y); ctx.lineTo(j.x - j.vx * 0.045, j.y - j.vy * 0.045); ctx.stroke();
+    }
+  }
+  function drawLeviathanBar() {
+    const lv = G.leviathan;
+    if (!lv || G.screen !== "game") return;
+    const w = 430, x = (VW - w) / 2, y = 12;
+    ctx.fillStyle = "rgba(8,18,38,.55)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(T("leviName"), VW / 2, y + 13);
+    ctx.fillStyle = "rgba(255,255,255,.2)"; roundRect(x, y + 19, w, 13, 6); ctx.fill();
+    const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+    grad.addColorStop(0, "#aee3ff"); grad.addColorStop(1, "#5a7fd4");
+    ctx.fillStyle = grad;
+    if (lv.barW > 0.01) { roundRect(x, y + 19, Math.max(12, w * lv.barW), 13, 6); ctx.fill(); }
+    ctx.strokeStyle = "rgba(8,18,38,.6)"; ctx.lineWidth = 1.6;
+    for (let i = 1; i < 5; i++) { ctx.beginPath(); ctx.moveTo(x + (w / 5) * i, y + 19); ctx.lineTo(x + (w / 5) * i, y + 32); ctx.stroke(); }
+    const msg = lv.msgT > 0 ? T(lv.msgKey) : (!lv.stompedOnce && !lv.dead ? T("leviHint") : "");
     if (msg) {
       ctx.font = "bold 15px system-ui";
       const mw = ctx.measureText(msg).width + 28;
@@ -7534,6 +9305,27 @@ if (typeof document !== "undefined") {
     ctx.restore();
   }
   function drawPlat(s, th, t, tema) {
+    if (s.type === "concha") { // concha aberta de maré: sólida sempre, visível submersa
+      const cx = s.x + s.w / 2;
+      ctx.fillStyle = "rgba(20,30,60,.22)"; roundRect(s.x + 3, s.y + 8, s.w, s.h, 8); ctx.fill();
+      const grd = ctx.createLinearGradient(s.x, s.y, s.x, s.y + s.h);
+      grd.addColorStop(0, "#ffe9d6"); grd.addColorStop(0.5, "#f7c8a8"); grd.addColorStop(1, "#d98f6a");
+      ctx.fillStyle = grd; roundRect(s.x, s.y + 6, s.w, s.h - 4, 8); ctx.fill();
+      // leque da concha aberta com nervuras
+      ctx.fillStyle = "#fff3e2";
+      ctx.beginPath(); ctx.moveTo(s.x + 4, s.y + 10);
+      ctx.quadraticCurveTo(cx, s.y - 12, s.x + s.w - 4, s.y + 10);
+      ctx.quadraticCurveTo(cx, s.y + 4, s.x + 4, s.y + 10); ctx.fill();
+      ctx.strokeStyle = "rgba(190,120,80,.65)"; ctx.lineWidth = 1.8; ctx.lineCap = "round";
+      for (let i = 1; i <= 4; i++) {
+        const fx = s.x + (s.w * i) / 5;
+        ctx.beginPath(); ctx.moveTo(cx, s.y + 9); ctx.lineTo(fx, s.y + 2 - Math.sin((i / 5) * Math.PI) * 6); ctx.stroke();
+      }
+      drawGlow(cx, s.y + 6, 22, "rgba(255,240,220,.5)", 0.7); // pérola
+      ctx.fillStyle = "#ffffff"; ctx.beginPath(); ctx.arc(cx, s.y + 7, 4.2, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.8)"; roundRect(s.x + 5, s.y + 9, s.w - 10, 3, 2); ctx.fill();
+      return;
+    }
     if (s.type === "vinhaG") { // vinha que cresce: caule, folhas e setas de aviso
       const st = s.state || "dormant";
       const shake = (st === "warn" || st === "retractWarn") ? Math.sin(t * 26 + s.x) * 1.8 : 0;
@@ -7775,6 +9567,9 @@ if (typeof document !== "undefined") {
       return;
     }
     // plataformas sólidas: sombra suave + corpo com textura + topo de relva
+    // teto andável lunar: a face de apoio é a inferior — desenha espelhado
+    const moonCeil = G.level && G.level.moon && s.y + s.h <= 160;
+    if (moonCeil) { ctx.save(); ctx.translate(0, 2 * s.y + s.h); ctx.scale(1, -1); }
     const floating = s.h < 60;
     ctx.fillStyle = "rgba(20,20,40,.20)";
     roundRect(s.x + 4, s.y + (floating ? 9 : 5), s.w, s.h, 9); ctx.fill();
@@ -7817,6 +9612,7 @@ if (typeof document !== "undefined") {
         ctx.beginPath(); ctx.arc(bx, by, 2.6, 0, 7); ctx.fill();
       }
     }
+    if (moonCeil) ctx.restore();
   }
 
   function drawPlayer(t) {
@@ -7829,10 +9625,10 @@ if (typeof document !== "undefined") {
     const sq = p.squash || 0;
     const lean = Math.max(-0.12, Math.min(0.12, p.vx * 0.00026));
     const R = p.w * 0.52;
-    // sombra no chão (ajuda a pousar)
+    // sombra do lado da superfície (ajuda a pousar; invertida, fica acima da cabeça)
     if (!p.loop) {
       ctx.fillStyle = "rgba(20,20,40,.22)";
-      ctx.beginPath(); ctx.ellipse(cx, p.y + p.h + 3, R * 0.85, 4.6, 0, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx, p.grav < 0 ? p.y - 3 : p.y + p.h + 3, R * 0.85, 4.6, 0, 0, 7); ctx.fill();
     }
     // aura das Chaves: anel dourado + fragmentos em órbita (evolui com cada chave)
     const aura = auraParams(keysCount(save));
@@ -7851,7 +9647,7 @@ if (typeof document !== "undefined") {
       }
       if (save.seal) { // halo completo do Selo da 13ª Fita
         ctx.strokeStyle = "rgba(255,250,210,.95)"; ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.ellipse(cx, p.y - 8, R * 0.72, 5, 0, 0, 7); ctx.stroke();
+        ctx.beginPath(); ctx.ellipse(cx, p.grav < 0 ? p.y + p.h + 8 : p.y - 8, R * 0.72, 5, 0, 0, 7); ctx.stroke();
       }
     }
     ctx.save();
@@ -7860,10 +9656,13 @@ if (typeof document !== "undefined") {
       ctx.rotate(p.tilt || 0);
       ctx.translate(-cx, -cy);
     } else {
-      ctx.translate(cx, p.y + p.h);
+      // pivô de squash na face da superfície; invertida, flip vertical em torno do centro
+      const surfY = p.grav < 0 ? p.y : p.y + p.h;
+      ctx.translate(cx, surfY);
       ctx.rotate(lean + (p.tilt || 0));
       ctx.scale(1 + sq * 0.7, 1 - sq);
-      ctx.translate(-cx, -(p.y + p.h));
+      ctx.translate(-cx, -surfY);
+      if (p.grav < 0) { ctx.translate(cx, cy); ctx.scale(1, -1); ctx.translate(-cx, -cy); }
     }
     if (p.ball) { // bolinha de chama a girar (alta velocidade / loop / arranque)
       const ballGrad = cached("ball_" + (p.form || "base") + "_" + p.w, () => {
@@ -7989,7 +9788,7 @@ if (typeof document !== "undefined") {
     }
     // boca: sorriso, ou «o» a cair depressa
     ctx.strokeStyle = "#7a3b12"; ctx.lineWidth = 2; ctx.lineCap = "round";
-    if (!p.onGround && p.vy > 520) {
+    if (!p.onGround && p.vy * (p.grav || 1) > 520) { // «o» a cair depressa (nos dois sentidos)
       ctx.fillStyle = "#7a3b12";
       ctx.beginPath(); ctx.ellipse(cx + p.face * 2.4, cy + R * 0.3, 2.8, 3.6, 0, 0, 7); ctx.fill();
     } else {
@@ -8006,6 +9805,29 @@ if (typeof document !== "undefined") {
       starGlyph(cx + Math.cos(t * 3) * R * 1.22, cy + Math.sin(t * 3) * R * 1.22, 4.4, t * 2); ctx.fill();
     }
     ctx.restore(); // fecha inclinação/squash
+    // Âncora ativa: anel lunar + glifo; pisca no último segundo (telégrafo)
+    if (G.anchorT > 0) {
+      const warn = G.anchorT <= MOON.ANCHOR_WARN;
+      const blink = !warn || Math.floor(t * 6) % 2 === 0;
+      if (blink) {
+        ctx.strokeStyle = warn ? "rgba(255,210,90,.95)" : "rgba(140,190,255,.9)"; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.arc(cx, cy, R * 1.34, 0, Math.PI * 2); ctx.stroke();
+        drawCardGlyph("ancora", cx, p.grav < 0 ? p.y + p.h + 16 : p.y - 16, 0.95, warn ? "#ffd54d" : "#a8c8ff");
+        ctx.fillStyle = "rgba(10,20,50,.4)"; roundRect(cx - 18, p.grav < 0 ? p.y + p.h + 26 : p.y - 32, 36, 5, 2); ctx.fill();
+        ctx.fillStyle = warn ? "#ffd54d" : "#a8c8ff";
+        roundRect(cx - 17, p.grav < 0 ? p.y + p.h + 27 : p.y - 31, 34 * Math.max(0, Math.min(1, G.anchorT / MOON.ANCHOR_TIME)), 3, 2); ctx.fill();
+      }
+    }
+    // inversão pendente: anel de aviso âmbar a pulsar até pousar
+    if (p._gravPending) {
+      const pul = 1 + Math.sin(t * 10) * 0.08;
+      ctx.strokeStyle = "rgba(255,190,60,.95)"; ctx.lineWidth = 3;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath(); ctx.arc(cx, cy, R * 1.5 * pul, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#ffbe3c"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+      ctx.fillText(p._pendingSign < 0 ? "▲" : "▼", cx, p.grav < 0 ? p.y + p.h + 22 : p.y - 12);
+    }
     ctx.globalAlpha = 1;
   }
 
@@ -8024,6 +9846,7 @@ if (typeof document !== "undefined") {
     vendaval: '<svg viewBox="0 0 24 24"><path d="M3 8h12a2.8 2.8 0 1 0-2.8-2.8M3 12.5h16a2.6 2.6 0 1 1-2.6 2.6M3 17h8" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>',
     lume: '<svg viewBox="0 0 24 24"><path d="M12 2l6 9-6 11L6 11z" fill="currentColor"/><path d="M3 5l2.4 2.4M21 5l-2.4 2.4M2 12h3.4M18.6 12H22" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
     florescer: '<svg viewBox="0 0 24 24"><path d="M12 11c1.8-3.6 1.8-6.4 0-9-1.8 2.6-1.8 5.4 0 9zm0 0c3.9-1 6.3-2.8 7.4-5.6-3.1-.4-5.7 1.3-7.4 5.6zm0 0c2.6 3.1 5 4.5 8 4.4-.9-3-3.4-4.7-8-4.4zm0 0c-2.6 3.1-5 4.5-8 4.4.9-3 3.4-4.7 8-4.4zm0 0C8.1 10 5.7 8.2 4.6 5.4c3.1-.4 5.7 1.3 7.4 5.6z" fill="currentColor"/><path d="M12 15v7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+    ancora: '<svg viewBox="0 0 24 24"><circle cx="12" cy="4" r="2.2" stroke="currentColor" stroke-width="2.2" fill="none"/><path d="M12 6.5V21M5.5 10.5h13M4 14c0 4.4 3.6 7 8 7s8-2.6 8-7M4 14L2.2 17M20 14l1.8 3" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   };
 
   function renderHand() {
@@ -8104,7 +9927,7 @@ if (typeof document !== "undefined") {
       if (ph.bonus.length) order.splice(2, 0, ...ph.bonus); // bónus após o 2.º nível da fase
       for (const i of order) {
         const L = LEVELS[i];
-        if (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6) {
+        if (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6 || L.boss7) {
           const hb = document.createElement("div");
           hb.className = "mundo-titulo mundo-chefe";
           hb.textContent = T("finalBoss");
@@ -8114,12 +9937,12 @@ if (typeof document !== "undefined") {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.dataset.level = i;
-        btn.className = "fase-btn" + (locked ? " trancada" : "") + ((L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6) ? " chefe" : "") + (L.bonus ? " bonus" : "");
+        btn.className = "fase-btn" + (locked ? " trancada" : "") + ((L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6 || L.boss7) ? " chefe" : "") + (L.bonus ? " bonus" : "");
         btn.disabled = locked;
         const st = save.stars[i] || 0;
         btn.classList.add("tema-" + L.tema);
         const titulo = L.bonus ? T("bonusTitle", { name: levelName(LANG, i) }) : T("levelTitle", { n: localNumber(i), name: levelName(LANG, i) });
-        const selo = (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6) ? `<span class="fase-selo">${T("bossSeal")}</span>` : L.bonus ? `<span class="fase-selo selo-bonus">${T("bonusSeal")}</span>` : "";
+        const selo = (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6 || L.boss7) ? `<span class="fase-selo">${T("bossSeal")}</span>` : L.bonus ? `<span class="fase-selo selo-bonus">${T("bonusSeal")}</span>` : "";
         const direita = locked ? (L.bonus ? T("lockedBonus") : T("lockedPrev")) : "★".repeat(st) + "☆".repeat(3 - st);
         btn.innerHTML = `<span class="fase-info"><span class="fase-mini" aria-hidden="true"></span><strong>${titulo}</strong>${selo}</span><span class="fase-estrelas">${direita}</span>`;
         btn.addEventListener("click", () => startLevel(i));
@@ -8217,7 +10040,7 @@ if (typeof document !== "undefined") {
   // se o servidor tiver uma versão mais nova, recarrega uma única vez
   // (guarda em sessionStorage contra ciclos), para nunca ficar preso numa
   // build antiga em cache no telemóvel
-  const BUILD_VERSION = "19";
+  const BUILD_VERSION = "20";
   function checkVersion() {
     try {
       if (typeof fetch !== "function") return;
