@@ -860,6 +860,182 @@ function gravApplyDecision(prevZoneSign, zoneSign, targetSign, currentSign, onGr
 // construção (centrada), alcança-se de pé no chão ou pendurado no teto.
 function gravSwitchBox(sw) { return { x: sw.x - 24, y: sw.y - 32, w: 48, h: 64 }; }
 
+// ---------------- Fase 8: forja, tapetes e Colosso de Ferro (puro) ----------------
+// Tapetes rolantes empurram quem está em cima (vencíveis a correr); prensas-
+// martelo caem em ciclo telegrafado (pisáveis no topo recolhidas); placas-
+// forja aquecem em ciclo (fria -> aviso -> quente); carris de íman estelar
+// transportam ao longo do segmento (pula-se para sair). Metal fundido
+// reutiliza perigos "lava" + crostas da Fase 3. A carta Luar reduz a
+// magnitude da gravidade nos dois sentidos (nunca inverte).
+const FORGE = {
+  BELT_SPEED: 110,       // velocidade do tapete rolante (px/s, vencível a correr)
+  BELT_MAX_SPEED: 150,   // teto validado (< SPEED*0.45)
+  BELT_MIN_W: 120,       // largura mínima de um tapete (px)
+  PRESS_WARN: 1.0,       // telegrafia da prensa: sombra + tremor (>= 0,9s)
+  PRESS_DOWN: 0.55,      // descida do martelo (s)
+  PRESS_HOLD: 0.5,       // martelo esmagado em baixo (s)
+  PRESS_UP: 0.8,         // subida do martelo (s)
+  PRESS_REST: 1.1,       // descanso recolhida: topo pisável (s)
+  PRESS_W: 120,          // largura do martelo (px)
+  PRESS_H: 70,           // altura do martelo (px)
+  PRESS_DROP: 150,       // distância de queda do martelo (px)
+  PRESS_MIN_SAFE: 90,    // vão seguro mínimo ao lado da zona de impacto (px)
+  PLATE_COOL: 2.6,       // placa-forja fria: atravessável (>= 2s)
+  PLATE_WARN: 1.1,       // aquecimento telegrafado: brilho crescente (>= 1s)
+  PLATE_HOT: 1.6,        // placa quente: magoa ao contacto (s)
+  PLATE_MIN_W: 110,      // largura mínima de uma placa-forja (px)
+  RAIL_SPEED: 260,       // velocidade do carril de íman (px/s)
+  RAIL_MAX_SPEED: 320,   // teto validado
+  RAIL_CAPTURE: 26,      // distância de atração ao carril (px)
+  RAIL_MIN_LEN: 160,     // comprimento mínimo de um carril (px)
+  LUNAR_TIME: 4,         // carta Luar: gravidade lunar (s)
+  LUNAR_GRAV: 0.45,      // escala da gravidade sob o Luar (saltos ~2,2x mais altos)
+  LUNAR_WARN: 1.0,       // telégrafo do Luar no último segundo (s)
+  MIN_REACTION: 0.7,
+};
+// Tapete rolante: velocidade efetiva (omissão BELT_SPEED, sempre positiva).
+function beltSpeedOf(s) { return Number.isFinite(s && s.speed) && s.speed > 0 ? s.speed : FORGE.BELT_SPEED; }
+function beltPushOf(s) { return s && s.type === "tapete" ? (s.dir === -1 ? -1 : 1) * beltSpeedOf(s) : 0; } // empurrão com sinal (px/s); só tapetes empurram
+// Prensa-martelo: ciclo recolhida(rest) -> aviso(warn) -> desce(down) ->
+// esmagada(hold) -> sobe(up). press.phase (0..1) desloca o ciclo.
+function pressPeriod() { return FORGE.PRESS_REST + FORGE.PRESS_WARN + FORGE.PRESS_DOWN + FORGE.PRESS_HOLD + FORGE.PRESS_UP; }
+function pressU(pr, t) {
+  const per = pressPeriod();
+  return (((t + (pr.phase || 0) * per) % per) + per) % per;
+}
+function pressStateAt(pr, t) { // "rest" | "warn" | "down" | "hold" | "up"
+  const u = pressU(pr, t);
+  if (u < FORGE.PRESS_REST) return "rest";
+  if (u < FORGE.PRESS_REST + FORGE.PRESS_WARN) return "warn";
+  if (u < FORGE.PRESS_REST + FORGE.PRESS_WARN + FORGE.PRESS_DOWN) return "down";
+  if (u < FORGE.PRESS_REST + FORGE.PRESS_WARN + FORGE.PRESS_DOWN + FORGE.PRESS_HOLD) return "hold";
+  return "up";
+}
+// Deslocamento vertical do martelo: 0 recolhido (topo em pr.y), PRESS_DROP esmagado.
+function pressDropAt(pr, t) {
+  const u = pressU(pr, t);
+  const tDown = FORGE.PRESS_REST + FORGE.PRESS_WARN;
+  const tHold = tDown + FORGE.PRESS_DOWN;
+  const tUp = tHold + FORGE.PRESS_HOLD;
+  if (u < tDown) return 0;
+  if (u < tHold) return FORGE.PRESS_DROP * ((u - tDown) / FORGE.PRESS_DOWN);
+  if (u < tUp) return FORGE.PRESS_DROP;
+  return FORGE.PRESS_DROP * (1 - (u - tUp) / FORGE.PRESS_UP);
+}
+function pressHeadRectAt(pr, t) { return { x: pr.x, y: pr.y + pressDropAt(pr, t), w: pr.w || FORGE.PRESS_W, h: pr.h || FORGE.PRESS_H }; }
+function pressRestRect(pr) { return { x: pr.x, y: pr.y, w: pr.w || FORGE.PRESS_W, h: pr.h || FORGE.PRESS_H }; }
+// Janela segura por ciclo para atravessar por baixo: o fundo do martelo fica
+// acima da cabeça do jogador durante rest+warn e nas frações de down/up em
+// que ainda não desceu até à altura da cabeça.
+function pressSafeWindow(pr) {
+  const floorY = Number.isFinite(pr.floorY) ? pr.floorY : pr.y + FORGE.PRESS_DROP + (pr.h || FORGE.PRESS_H);
+  const headLine = floorY - PHYS.PLAYER_H; // fundo do martelo acima disto = passagem livre
+  const restBottom = pr.y + (pr.h || FORGE.PRESS_H);
+  const frac = Math.max(0, Math.min(1, (headLine - restBottom) / FORGE.PRESS_DROP));
+  return FORGE.PRESS_REST + FORGE.PRESS_WARN + FORGE.PRESS_DOWN * frac + FORGE.PRESS_UP * frac;
+}
+function pressCrossTime(pr) { return ((pr.w || FORGE.PRESS_W) + PHYS.PLAYER_W) / PHYS.SPEED; }
+// Placa-forja: ciclo fria(cool) -> aviso(warn) -> quente(hot). As fases
+// desfasadas são 0 ou 0,5 (validadas), o que fecha 4 baldes globais.
+function platePeriod() { return FORGE.PLATE_COOL + FORGE.PLATE_WARN + FORGE.PLATE_HOT; }
+function plateU(pl, t) {
+  const per = platePeriod();
+  return (((t + (pl.phase || 0) * per) % per) + per) % per;
+}
+function plateStateAt(pl, t) { // "cool" | "warn" | "hot"
+  const u = plateU(pl, t);
+  return u < FORGE.PLATE_COOL ? "cool" : u < FORGE.PLATE_COOL + FORGE.PLATE_WARN ? "warn" : "hot";
+}
+function plateHeat01(pl, t) { // 0 fria -> 1 quente (brilho do aviso + quente)
+  const u = plateU(pl, t);
+  if (u < FORGE.PLATE_COOL) return 0;
+  if (u < FORGE.PLATE_COOL + FORGE.PLATE_WARN) return (u - FORGE.PLATE_COOL) / FORGE.PLATE_WARN;
+  return 1;
+}
+function plateCrossTime(pl) { return (pl.w + PHYS.PLAYER_W) / PHYS.SPEED; }
+// Baldes globais do ciclo das placas (fases 0/0,5): 0 = A fria/B aviso,
+// 1 = A fria/B quente, 2 = A aviso/B fria, 3 = A quente/B fria.
+function plateBucketAt(t) {
+  const a = plateStateAt({ phase: 0 }, t), b = plateStateAt({ phase: 0.5 }, t);
+  if (a === "hot") return 3;
+  if (b === "hot") return 1;
+  return a === "warn" ? 2 : 0;
+}
+function plateHotInBucket(pl, bucket) {
+  const half = (pl.phase || 0) >= 0.25 && (pl.phase || 0) < 0.75;
+  return half ? bucket === 1 : bucket === 3;
+}
+// Carril de íman estelar: segmento (x1,y1)->(x2,y2); os pés seguem a linha.
+function railLen(r) { return Math.hypot(r.x2 - r.x1, r.y2 - r.y1); }
+function railPointAt(r, s) { // s em px ao longo do segmento
+  const len = railLen(r) || 1, u = Math.max(0, Math.min(1, s / len));
+  return { x: r.x1 + (r.x2 - r.x1) * u, y: r.y1 + (r.y2 - r.y1) * u };
+}
+function railClosestS(r, px, py) { // parâmetro (px) do ponto mais próximo do segmento
+  const dx = r.x2 - r.x1, dy = r.y2 - r.y1, len2 = dx * dx + dy * dy || 1;
+  const u = Math.max(0, Math.min(1, ((px - r.x1) * dx + (py - r.y1) * dy) / len2));
+  return u * Math.sqrt(len2);
+}
+function railDistTo(r, px, py) {
+  const pt = railPointAt(r, railClosestS(r, px, py));
+  return Math.hypot(px - pt.x, py - pt.y);
+}
+function railSpeedOf(r) { return Number.isFinite(r && r.speed) && r.speed > 0 ? r.speed : FORGE.RAIL_SPEED; }
+// Luar: escala da gravidade ativa (1 = normal). A expiração a meio do ar tem
+// graça até pousar (grace fica ativo enquanto !onGround).
+function lunarScale(lunarT, grace, onGround) {
+  return lunarT > 0 || (grace && !onGround) ? FORGE.LUNAR_GRAV : 1;
+}
+function lunarStepVy(vy, grav, dt) { // gravidade lunar espelhada (magnitude reduzida, sinal intacto)
+  const sc = FORGE.LUNAR_GRAV;
+  let v = vy + PHYS.GRAV * sc * (vy * grav > 0 ? PHYS.FALL_MULT : 1) * grav * dt;
+  const term = PHYS.MAX_FALL * 0.55;
+  if (v * grav > term) v = term * grav;
+  return v;
+}
+function lunarJumpHeight() { return maxJumpHeight() / FORGE.LUNAR_GRAV; }
+// Colosso de Ferro (puro): arena 960, bigorna central, 2 foles laterais.
+const COLOSSUS = {
+  HP: 6, BODY_X: 480, FLOOR_Y: 460,
+  ANVIL: { x: 415, y: 384, w: 130, h: 76 },     // bigorna central (topo pisável)
+  CORE_Y: 296, CORE_W: 64, CORE_H: 54,          // núcleo-estrela aberto (topo, ajoelhado)
+  CORE_CLOSED_Y: 262,                           // núcleo fechado (mais alto, blindado)
+  BELLOWS: [{ x: 115, y: 392 }, { x: 845, y: 392 }], // foles sobre as prateleiras (y = topo da prateleira)
+  BELLOWS_W: 72, BELLOWS_H: 26,
+  BELLOWS_TIME: 6,        // janela para pisar os 2 foles (s)
+  OPEN_TIME: 3.6,         // núcleo aberto (>= 3,4s)
+  FIST_WARN: 1.1,         // telegrafia do punho (>= 0,9s; aviso+descida cobre reação+fuga)
+  FIST_DOWN: 0.22, FIST_HOLD: 0.5, FIST_UP: 0.6,
+  FIST_W: 110, FIST_H: 170, // caixa do punho (desce até ao chão)
+  FIST_ZONES: [[250, 340], [620, 710]], // centros de mira (nunca cobrem bigorna nem prateleiras)
+  SPARK_WARN: 0.9,        // telegrafia das faíscas (>= 0,9s)
+  SPARK_Y: 70, SPARK_FALL: 430, SPARK_R: 9, SPARKS: 3,
+  IDLE: [2.2, 1.7],       // pausa entre ataques por fase (uma aceleração)
+  BOUNCE: 620, INVULN_AFTER: 1.0,
+  MIN_REACTION: 1.0,
+  STOMP_MARGIN: 10,
+  CYCLE_PACK_X: [330, 630], CYCLE_PACK_Y: 420,
+  REFUGE_ZONES: [[40, 190], [415, 545], [770, 920]], // prateleiras + bigorna (faíscas nunca miram)
+};
+function colossusPhase(hp) { return hp <= 4 ? 1 : 0; } // acelera só à 2ª pisada
+function colossusFistTargetX(tx) { // centro do punho: sempre dentro de uma zona de mira
+  const z = tx < 480 ? COLOSSUS.FIST_ZONES[0] : COLOSSUS.FIST_ZONES[1];
+  return Math.max(z[0], Math.min(z[1], tx));
+}
+function colossusSparkTargetX(tx) { // coluna da faísca: nunca sobre um refúgio (margem do raio + folga)
+  let x = Math.max(24, Math.min(936, tx));
+  for (const [z0, z1] of COLOSSUS.REFUGE_ZONES) {
+    if (x > z0 - 12 && x < z1 + 12) x = (x - z0 < z1 - x) ? z0 - 12 : z1 + 12;
+  }
+  return Math.max(24, Math.min(936, x));
+}
+function colossusCoreBox(open) {
+  const y = open ? COLOSSUS.CORE_Y : COLOSSUS.CORE_CLOSED_Y;
+  return { x: COLOSSUS.BODY_X - COLOSSUS.CORE_W / 2, y, w: COLOSSUS.CORE_W, h: COLOSSUS.CORE_H };
+}
+function colossusBellowsBox(b) { return { x: b.x - COLOSSUS.BELLOWS_W / 2, y: b.y - COLOSSUS.BELLOWS_H, w: COLOSSUS.BELLOWS_W, h: COLOSSUS.BELLOWS_H }; }
+function colossusSparkFallTime() { return (COLOSSUS.FLOOR_Y - COLOSSUS.SPARK_Y) / COLOSSUS.SPARK_FALL; }
+
 // ---------------- Jornada ao Pleroma: fases, chaves e save (puro) ----------------
 // 12 fases (4 níveis + chefe = 1 Chave) + Fase Celestial (Selo da 13ª Fita).
 // A Fase 1 é o jogo original (9 níveis + bónus); as seguintes têm 5 níveis.
@@ -871,7 +1047,7 @@ const PHASES = [
   { key: 5,  nome: "Cristais do Silêncio", levels: [25, 26, 27, 28, 29], bonus: [], cor: "#b39ddb" },
   { key: 6,  nome: "Raízes do Mundo",    levels: [30, 31, 32, 33, 34], bonus: [], cor: "#57b34c" },
   { key: 7,  nome: "Marés da Lua",       levels: [35, 36, 37, 38, 39], bonus: [], cor: "#5a7fd4" },
-  { key: 8,  nome: "Forja das Estrelas", levels: [], bonus: [], cor: "#f5b301" },
+  { key: 8,  nome: "Forja das Estrelas", levels: [40, 41, 42, 43, 44], bonus: [], cor: "#f5b301" },
   { key: 9,  nome: "Espelhos do Véu",    levels: [], bonus: [], cor: "#9b59d0" },
   { key: 10, nome: "Areias do Tempo",    levels: [], bonus: [], cor: "#e2c53a" },
   { key: 11, nome: "Coro dos Anjos",     levels: [], bonus: [], cor: "#ffd9ec" },
@@ -1009,11 +1185,12 @@ const CARDS = {
   lume:     { nome: "Lume",           desc: "Luz intensa: vê no escuro e acende cristais", cor: "#b39ddb" },
   florescer: { nome: "Florescer",     desc: "Faz crescer vinhas e pontes de folhas", cor: "#57b34c" },
   ancora:   { nome: "Âncora",        desc: "Gravidade normal por 5s: ignora inversão e correntes", cor: "#5a7fd4" },
+  luar:     { nome: "Luar",          desc: "Gravidade da lua por 4s: saltos gigantes e queda lenta", cor: "#c8d8f0" },
 };
 // Baralho base (8 cartas originais) + cartas desbloqueadas por chaves.
 const DECK = ["mola", "giro", "anel", "brasa", "gota", "broto", "evolucao", "bandeira"];
-const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume", "florescer", "ancora"]);
-const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4, florescer: 5, ancora: 6 }; // nº de chaves necessário
+const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume", "florescer", "ancora", "luar"]);
+const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4, florescer: 5, ancora: 6, luar: 7 }; // nº de chaves necessário
 function availableDeck(keysCount) {
   return ALL_CARDS.filter((id) => (CARD_UNLOCK[id] || 0) <= (keysCount || 0));
 }
@@ -1083,15 +1260,21 @@ const I18N = {
       leviDown: "The Leviathan retreats to the deep!", leviFour: "Yes! 4 stomps to go!", leviThree: "3 stomps to go!", leviTwo: "2 stomps to go!", leviOne: "Almost! 1 stomp to go!",
       leviLow: "His head is low — stomp it now!", leviFlip: "Gravity is about to flip — reach a refuge!", leviFlipped: "Gravity flipped! Walk on the ceiling!",
       leviSpit: "He is about to spit — refuges are safe from the jets!",
+      colossusName: "🔩 IRON COLOSSUS", colossusHint: "Stomp both bellows to overheat his core, then stomp the open star-core!",
+      colossusDown: "The Colossus falls!", colossusFive: "Yes! 5 stomps to go!", colossusFour: "4 stomps to go!", colossusThree: "3 stomps to go!", colossusTwo: "2 stomps to go!", colossusOne: "Almost! 1 stomp to go!",
+      colossusOpen: "The core overheated — stomp it now!", colossusClosed: "The core cooled — stomp both bellows again!",
+      colossusBellows: "Bellows pumped! Pump the other one!",
+      colossusFist: "His fist is coming down — leave the marked zone!", colossusSpark: "Sparks incoming — watch the marks!",
       detailNextPhase: " · Next: Phase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>, Key 5 unlocks <strong>Bloom</strong>, Key 6 unlocks <strong>Anchor</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
+      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>, Key 5 unlocks <strong>Bloom</strong>, Key 6 unlocks <strong>Anchor</strong>, Key 7 unlocks <strong>Moonlight</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
       help10: "<strong>10.</strong> In <strong>Phase 4</strong>: <strong>wind gusts</strong> warn you before they blow — wait on a safe ledge or run against them. <strong>Updrafts</strong> lift you: jump inside one and float up. <strong>Cloud platforms</strong> hold you (temporary ones fade — keep moving, there is always ground below). The <strong>Gale</strong> card is an air dash: use it mid-jump, then <strong>hold jump to glide</strong> across long gaps. The <strong>Storm Eagle</strong> perches behind a wind shield: a <strong>Gale</strong> or <strong>Speed Spin</strong> pack appears by the perch every cycle — dash through the shield and stomp her 5 times!",
       help9: "<strong>9.</strong> In <strong>Phase 3</strong>: cross lava lakes on <strong>crusts</strong> (temporary ones <strong>sink</strong> — keep moving!), ride <strong>heat platforms</strong> up on thermal jets and cross <strong>flame curtains</strong> while they are out — or douse them with <strong>Rain</strong>, which also crusts the lava under you. The <strong>Lesser Phoenix</strong> perches behind a flame shield: a <strong>Droplet</strong> or <strong>Rain</strong> pack appears by the perch every cycle — douse the shield and stomp her 5 times!",
       help11: "<strong>11.</strong> In <strong>Phase 5</strong>: in the <strong>dark zones</strong> you only see a circle of light around you — follow the glowing <strong>rings and light crystals</strong> (there is always safe ground below). Touch <strong>crystal switches</strong> to swap crystal platforms in pairs and open crystal doors. Cross <strong>light beams</strong> while they are off; <strong>mirrors</strong> bend beams onto target crystals that open the way. Stomp <strong>crystal echoes</strong> and they split into slow fragments. The <strong>Glow</strong> card lights up the dark and switches on nearby crystals. The <strong>Crystal Guardian</strong> opens its core only while both side crystals are lit — a <strong>Glow</strong> pack appears by the core every cycle: light both crystals and stomp the core 5 times!",
       help13: "<strong>13.</strong> In <strong>Phase 7</strong>: <strong>tides</strong> rise and fall — at low tide you walk on the seabed, at high tide you <strong>swim</strong> (tap jump to stroke up and leap out near the surface) and rest on dry <strong>shells</strong>. Rising and falling tides carry a gentle <strong>current</strong>. In <strong>gravity zones</strong> (glowing bands with arrows) gravity flips: you fall up and <strong>walk on the ceiling</strong>; touch a <strong>gravity crystal</strong> to flip its zone back. Stomp <strong>moon jellies</strong> from above as they drift. The <strong>Anchor</strong> card keeps gravity normal for 5 seconds and ignores currents — it blinks before it runs out, and gravity never flips mid-jump: it waits until you land. The <strong>Moon Leviathan</strong> flips the arena's gravity — heed the warning, reach safe ground and stomp him from both sides!",
+      help14: "<strong>14.</strong> In <strong>Phase 8</strong>: <strong>conveyor belts</strong> carry you (follow the arrows — you can always run against them). <strong>Forge hammers</strong> warn with a growing shadow before they slam: cross under them while they rest, or stand on top while they are up — there is always safe ground beside the impact zone. <strong>Metal plates</strong> heat up in a cycle: cross while they are cold, flee when they glow. Cross <strong>molten metal</strong> on crusts, like lava. Touch a <strong>magnet rail</strong> and it carries you along — jump off whenever you like. The <strong>Moonlight</strong> card gives you moon gravity for 4 seconds: giant leaps and slow falls (it blinks before it ends, and never drops you mid-jump). The <strong>Iron Colossus</strong> slams his fists and rains sparks — stomp both <strong>bellows</strong> to overheat his core, climb the anvil and stomp the open star-core 6 times!",
       help12: "<strong>12.</strong> In <strong>Phase 6</strong>: <strong>growing vines</strong> warn you before they grow — stand on one and ride it up, or wait for a vine bridge to stretch out (there is always safe ground below). Touch <strong>season totems</strong> to cycle spring → summer → autumn → winter: each season grows its own platforms (winter ones are <strong>icy</strong> — brake early!). Stomp <strong>seedlings</strong> as they hop. The <strong>Bloom</strong> card makes nearby vines grow at once and grows a leaf bridge under you. The <strong>Ancient Tree</strong> opens its heart only while both side buds are bloomed — a <strong>Bloom</strong> pack appears by the heart every cycle: bloom both buds and stomp the heart 5 times! Watch the seasons: jump the <strong>pollen waves</strong> and dodge the <strong>roots</strong> where the ground cracks.",
     },
-    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena", "Seed Valley", "Season Grove", "Root River", "Heart of the Forest", "Ancient Tree Arena", "Full Moon Beach", "Inverted Grotto", "Silver Sea", "Tide Temple", "Leviathan Arena"],
+    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena", "Seed Valley", "Season Grove", "Root River", "Heart of the Forest", "Ancient Tree Arena", "Full Moon Beach", "Inverted Grotto", "Silver Sea", "Tide Temple", "Leviathan Arena", "Forge Gates", "Metal River", "Celestial Anvil", "Heart of the Star", "Colossus Arena"],
     phases: ["The Awakening", "Primordial Waters", "Flames of the Ether", "Winds of the Heights", "Crystals of Silence", "Roots of the World", "Moon Tides", "Forge of Stars", "Mirrors of the Veil", "Sands of Time", "Choir of Angels", "Threshold of the One", "Celestial Phase"],
     keyNames: ["Earth", "Water", "Fire", "Air", "Light", "Life", "Moon", "Star", "Veil", "Time", "Sound", "One"],
     cards: {
@@ -1109,6 +1292,7 @@ const I18N = {
       lume: { name: "Glow", desc: "Intense light: see in the dark, light crystals" },
       florescer: { name: "Bloom", desc: "Grows vines and leaf bridges at once" },
       ancora: { name: "Anchor", desc: "Normal gravity for 5s: ignores flips and currents" },
+      luar: { name: "Moonlight", desc: "Moon gravity for 4s: giant leaps, slow falls" },
     },
     signs: {
       "Seta direita ou D anda": "Right arrow or D to move",
@@ -1204,7 +1388,20 @@ const I18N = {
       "Pise no Leviatã 5 vezes — dos dois lados!": "Stomp the Leviathan 5 times — from both sides!",
       "Quando a arena piscar, a gravidade vai inverter!": "When the arena flashes, gravity is about to flip!",
       "A Âncora ignora a inversão": "The Anchor ignores the flip",
-      "Refúgios estão a salvo dos jatos": "Refuges are safe from the jets"
+      "Refúgios estão a salvo dos jatos": "Refuges are safe from the jets",
+      "Tapete rolante: ele te leva — ou corre contra ele!": "Conveyor belt: it carries you — or run against it!",
+      "Martelo da forja: espera a sombra e atravessa!": "Forge hammer: wait for the shadow, then cross!",
+      "Fique no topo do martelo enquanto ele descansa!": "Stand on the hammer top while it rests!",
+      "Placa de metal: atravessa fria, foge quando brilhar!": "Metal plate: cross it cold, flee when it glows!",
+      "Metal fundido não se nada!": "Molten metal is not for swimming!",
+      "Carril de íman: encosta e ele te leva!": "Magnet rail: touch it and it carries you!",
+      "Pule do carril quando quiser!": "Jump off the rail whenever you like!",
+      "Luar: gravidade da lua, saltos gigantes!": "Moonlight: moon gravity, giant leaps!",
+      "Tudo junto: tapete, martelo, placa e carril!": "All together: belt, hammer, plate and rail!",
+      "Pise nos 2 foles e pise no núcleo do Colosso 6 vezes!": "Stomp both bellows and stomp the Colossus core 6 times!",
+      "Núcleo aberto: pise já!": "Core open: stomp now!",
+      "Os punhos marcam o chão: sai da sombra!": "His fists mark the floor: leave the shadow!",
+      "Faíscas caem do céu: olha as marcas!": "Sparks fall from the sky: watch the marks!"
 },
   },
   pt: {
@@ -1269,15 +1466,21 @@ const I18N = {
       leviDown: "O Leviatã recuou para o fundo!", leviFour: "Isso! Faltam 4 pisadas!", leviThree: "Faltam 3 pisadas!", leviTwo: "Faltam 2 pisadas!", leviOne: "Quase! Falta 1 pisada!",
       leviLow: "A cabeça baixou — pise agora!", leviFlip: "A gravidade vai inverter — alcance um refúgio!", leviFlipped: "A gravidade inverteu! Ande no teto!",
       leviSpit: "Ele vai cuspir — os refúgios estão a salvo dos jatos!",
+      colossusName: "🔩 COLOSSO DE FERRO", colossusHint: "Pise nos 2 foles para sobreaquecer o núcleo e pise no núcleo-estrela aberto!",
+      colossusDown: "O Colosso caiu!", colossusFive: "Isso! Faltam 5 pisadas!", colossusFour: "Faltam 4 pisadas!", colossusThree: "Faltam 3 pisadas!", colossusTwo: "Faltam 2 pisadas!", colossusOne: "Quase! Falta 1 pisada!",
+      colossusOpen: "O núcleo sobreaqueceu — pise agora!", colossusClosed: "O núcleo arrefeceu — pise nos 2 foles outra vez!",
+      colossusBellows: "Fole bombeado! Bombeie o outro!",
+      colossusFist: "O punho vai descer — saia da zona marcada!", colossusSpark: "Faíscas a cair — olhe as marcas!",
       detailNextPhase: " · A seguir: Fase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong>, a Chave 4 desbloqueia o <strong>Lume</strong>, a Chave 5 desbloqueia o <strong>Florescer</strong> e a Chave 6 desbloqueia a <strong>Âncora</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
+      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong>, a Chave 4 desbloqueia o <strong>Lume</strong>, a Chave 5 desbloqueia o <strong>Florescer</strong>, a Chave 6 desbloqueia a <strong>Âncora</strong> e a Chave 7 desbloqueia o <strong>Luar</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
       help10: "<strong>10.</strong> Na <strong>Fase 4</strong>: as <strong>rajadas de vento</strong> avisam antes de soprar — espere numa borda segura ou corra contra elas. As <strong>térmicas</strong> sobem você: pule dentro de uma e flutue para cima. As <strong>plataformas de nuvem</strong> seguram você (as temporárias somem — não pare muito, há sempre chão por baixo). A carta <strong>Vendaval</strong> é um dash de ar: use no meio do pulo e <strong>segure o pulo para planar</strong> sobre vãos longos. A <strong>Águia da Tempestade</strong> pousa atrás de um escudo de vento: a cada ciclo aparece um pacote de <strong>Vendaval</strong> ou <strong>Giro Rápido</strong> junto ao poleiro — atravesse o escudo com o dash e pise nela 5 vezes!",
       help9: "<strong>9.</strong> Na <strong>Fase 3</strong>: atravesse os lagos de lava pelas <strong>crostas</strong> (as temporárias <strong>afundam</strong> — não pare!), suba nas <strong>plataformas de calor</strong> com o jato térmico e atravesse as <strong>cortinas de chamas</strong> enquanto estiverem apagadas — ou apague-as com a <strong>Chuva</strong>, que também cria crosta na lava sob você. A <strong>Fénix Menor</strong> pousa atrás de um escudo de chamas: a cada ciclo aparece um pacote de <strong>Gota</strong> ou <strong>Chuva</strong> junto ao poleiro — apague o escudo e pise nela 5 vezes!",
       help11: "<strong>11.</strong> Na <strong>Fase 5</strong>: nas <strong>zonas escuras</strong> você só vê um círculo de luz à sua volta — siga os <strong>anéis e cristais de luz</strong> brilhantes (há sempre chão seguro por baixo). Toque nos <strong>interruptores de cristal</strong> para trocar as plataformas de cristal em pares e abrir portas de cristal. Atravesse os <strong>feixes de luz</strong> enquanto estiverem apagados; os <strong>espelhos</strong> desviam os feixes para cristais-alvo que abrem caminho. Pise nos <strong>ecos de cristal</strong> e eles se partem em fragmentos lentos. A carta <strong>Lume</strong> ilumina o escuro e acende os cristais próximos. O <strong>Guardião de Cristal</strong> só abre o núcleo com os dois cristais laterais acesos — a cada ciclo aparece um pacote de <strong>Lume</strong> junto ao núcleo: acenda os dois cristais e pise no núcleo 5 vezes!",
       help13: "<strong>13.</strong> Na <strong>Fase 7</strong>: as <strong>marés</strong> sobem e descem — na maré baixa você anda no fundo do mar, na maré alta você <strong>nada</strong> (toque pulo para subir e salte para fora junto à superfície) e descanse nas <strong>conchas</strong> secas. A maré a subir e a descer traz uma <strong>corrente</strong> suave. Nas <strong>zonas de gravidade</strong> (faixas brilhantes com setas) a gravidade inverte: você cai para cima e <strong>anda no teto</strong>; toque num <strong>cristal de gravidade</strong> para inverter a zona de volta. Pise nas <strong>medusas lunares</strong> por cima enquanto flutuam. A carta <strong>Âncora</strong> mantém a gravidade normal por 5 segundos e ignora correntes — ela pisca antes de acabar, e a gravidade nunca inverte a meio de um pulo: espera você pousar. O <strong>Leviatã Lunar</strong> inverte a gravidade da arena — ouça o aviso, alcance chão seguro e pise nele dos dois lados!",
+      help14: "<strong>14.</strong> Na <strong>Fase 8</strong>: os <strong>tapetes rolantes</strong> levam você (siga as setas — dá sempre para correr contra eles). Os <strong>martelos da forja</strong> avisam com uma sombra crescente antes de esmagar: atravesse por baixo enquanto descansam, ou fique no topo enquanto estiverem recolhidos — há sempre chão seguro ao lado da zona de impacto. As <strong>placas de metal</strong> aquecem em ciclo: atravesse frias, fuja quando brilharem. Atravesse o <strong>metal fundido</strong> pelas crostas, como na lava. Encoste num <strong>carril de íman</strong> e ele leva você — pule para fora quando quiser. A carta <strong>Luar</strong> dá gravidade da lua por 4 segundos: saltos gigantes e queda lenta (ela pisca antes de acabar e nunca te larga a meio do pulo). O <strong>Colosso de Ferro</strong> esmaga com os punhos e faz chover faíscas — pise nos 2 <strong>foles</strong> para sobreaquecer o núcleo, suba na bigorna e pise no núcleo-estrela aberto 6 vezes!",
       help12: "<strong>12.</strong> Na <strong>Fase 6</strong>: as <strong>vinhas que crescem</strong> avisam antes de crescer — fique em pé numa e suba com ela, ou espere uma ponte de vinha estender-se (há sempre chão seguro por baixo). Toque nos <strong>totens de estação</strong> para ciclar primavera → verão → outono → inverno: cada estação faz crescer as suas plataformas (as de inverno são de <strong>gelo</strong> — freia cedo!). Pise nas <strong>sementes</strong> enquanto saltam. A carta <strong>Florescer</strong> faz as vinhas próximas crescerem já e cria uma ponte de folhas sob você. A <strong>Árvore Anciã</strong> só abre o coração com os dois botões laterais floridos — a cada ciclo aparece um pacote de <strong>Florescer</strong> junto ao coração: faça florir os dois botões e pise no coração 5 vezes! Olhe as estações: pule as <strong>ondas de pólen</strong> e desvie das <strong>raízes</strong> onde o chão racha.",
     },
-    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião", "Vale das Sementes", "Bosque das Estações", "Rio das Raízes", "Coração da Floresta", "Arena da Árvore Anciã", "Praia da Lua Cheia", "Gruta Invertida", "Mar de Prata", "Templo da Maré", "Arena do Leviatã"],
+    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião", "Vale das Sementes", "Bosque das Estações", "Rio das Raízes", "Coração da Floresta", "Arena da Árvore Anciã", "Praia da Lua Cheia", "Gruta Invertida", "Mar de Prata", "Templo da Maré", "Arena do Leviatã", "Portas da Forja", "Rio de Metal", "Bigorna Celeste", "Coração da Estrela", "Arena do Colosso"],
     phases: ["O Despertar", "Águas Primordiais", "Chamas do Éter", "Ventos do Alto", "Cristais do Silêncio", "Raízes do Mundo", "Marés da Lua", "Forja das Estrelas", "Espelhos do Véu", "Areias do Tempo", "Coro dos Anjos", "Limiar do Uno", "Fase Celestial"],
     keyNames: ["Terra", "Água", "Fogo", "Ar", "Luz", "Vida", "Lua", "Estrela", "Véu", "Tempo", "Som", "Uno"],
     cards: {
@@ -1295,6 +1498,7 @@ const I18N = {
       lume: { name: "Lume", desc: "Luz intensa: vê no escuro e acende cristais" },
       florescer: { name: "Florescer", desc: "Faz crescer vinhas e pontes de folhas" },
       ancora: { name: "Âncora", desc: "Gravidade normal por 5s: ignora inversão e correntes" },
+      luar: { name: "Luar", desc: "Gravidade da lua por 4s: saltos gigantes e queda lenta" },
     },
     signs: {
       "Seta direita ou D anda": "Seta direita ou D anda",
@@ -1390,7 +1594,20 @@ const I18N = {
       "Pise no Leviatã 5 vezes — dos dois lados!": "Pise no Leviatã 5 vezes — dos dois lados!",
       "Quando a arena piscar, a gravidade vai inverter!": "Quando a arena piscar, a gravidade vai inverter!",
       "A Âncora ignora a inversão": "A Âncora ignora a inversão",
-      "Refúgios estão a salvo dos jatos": "Refúgios estão a salvo dos jatos"
+      "Refúgios estão a salvo dos jatos": "Refúgios estão a salvo dos jatos",
+      "Tapete rolante: ele te leva — ou corre contra ele!": "Tapete rolante: ele te leva — ou corre contra ele!",
+      "Martelo da forja: espera a sombra e atravessa!": "Martelo da forja: espera a sombra e atravessa!",
+      "Fique no topo do martelo enquanto ele descansa!": "Fique no topo do martelo enquanto ele descansa!",
+      "Placa de metal: atravessa fria, foge quando brilhar!": "Placa de metal: atravessa fria, foge quando brilhar!",
+      "Metal fundido não se nada!": "Metal fundido não se nada!",
+      "Carril de íman: encosta e ele te leva!": "Carril de íman: encosta e ele te leva!",
+      "Pule do carril quando quiser!": "Pule do carril quando quiser!",
+      "Luar: gravidade da lua, saltos gigantes!": "Luar: gravidade da lua, saltos gigantes!",
+      "Tudo junto: tapete, martelo, placa e carril!": "Tudo junto: tapete, martelo, placa e carril!",
+      "Pise nos 2 foles e pise no núcleo do Colosso 6 vezes!": "Pise nos 2 foles e pise no núcleo do Colosso 6 vezes!",
+      "Núcleo aberto: pise já!": "Núcleo aberto: pise já!",
+      "Os punhos marcam o chão: sai da sombra!": "Os punhos marcam o chão: sai da sombra!",
+      "Faíscas caem do céu: olha as marcas!": "Faíscas caem do céu: olha as marcas!"
 },
   },
 };
@@ -1418,7 +1635,7 @@ function P(x, y, w, h, type, surface) {
   if (!Number.isFinite(x)) x = 0;
   if (!Number.isFinite(y)) y = 0;
   if (!Number.isFinite(w) || w <= 0) w = 22;
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, concha: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, concha: 1, tapete: 1, forja: 1, prensa: 1 };
   if (!TIPOS[type]) type = "solid";
   if (surface !== "gelo") surface = null;
   return { x, y, w, h, type, surface };
@@ -1447,6 +1664,13 @@ function VO(x, y, w, stubW, phase) { return { x, y, w, h: 20, type: "vinhaG", su
 function EST(x, y, w, group, season) { return { x, y, w, h: 22, type: "estacao", surface: season === "inverno" ? "gelo" : null, group, season }; }
 // Fase 7: concha de maré — sólida sempre (refúgio seco em maré alta).
 function CON(x, y, w) { return { x, y, w, h: 20, type: "concha", surface: null }; }
+// Fase 8: tapete rolante (empurra na direção dir), placa-forja (aquece em
+// ciclo; phase 0 ou 0,5) e prensa-martelo (y = topo recolhido; floorY = chão
+// esmagado). A prensa é sólida: topo pisável recolhida, transporta quem está
+// em cima ao descer/subir.
+function TAP(x, y, w, dir, speed) { return { x, y, w, h: 22, type: "tapete", surface: null, dir: dir === -1 ? -1 : 1, speed: speed || FORGE.BELT_SPEED }; }
+function FORJA(x, y, w, phase) { return { x, y, w, h: 20, type: "forja", surface: null, phase: phase || 0 }; }
+function PRESS(x, floorY, phase) { return { x, y: floorY - FORGE.PRESS_DROP - FORGE.PRESS_H, w: FORGE.PRESS_W, h: FORGE.PRESS_H, type: "prensa", surface: null, floorY, phase: phase || 0 }; }
 function ringLine(x, y, n, dx) { const r = []; for (let i = 0; i < n; i++) r.push({ x: x + i * (dx || 34), y }); return r; }
 function ringArc(x, y, n, span, height) {
   const r = [];
@@ -2765,6 +2989,186 @@ const LEVELS = [
     boss7: { x: 480 },
     bandeira: { x: 480, y: 460 }, inicio: { x: 360, y: 420 },
   },
+  {
+    nome: "Portas da Forja", tema: "portasForja", par: 410, largura: 3900, forge: true,
+    plataformas: [
+      P(0, 460, 700, 80), TAP(700, 460, 360, 1), P(1060, 460, 700, 80),
+      P(1090, 360, 140, 20), PRESS(1250, 460, 0), P(1420, 300, 180, 20),
+      P(1660, 392, 150, 20), P(1870, 460, 250, 80), TAP(2120, 460, 420, -1),
+      P(2540, 460, 560, 80), P(2580, 360, 140, 20), PRESS(2750, 460, 0.5),
+      P(2930, 300, 200, 20), P(3190, 392, 150, 20), P(3400, 460, 500, 80),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+    aneis: [].concat(ringLine(150, 420, 4), ringLine(760, 420, 4), ringLine(1280, 200, 3), ringLine(1460, 262, 3), ringArc(1900, 420, 4, 200, 40), ringLine(2200, 420, 4), ringLine(2780, 200, 3), ringLine(2970, 262, 3), ringLine(3480, 420, 4)),
+    inimigos: [
+      { x: 400, y: 434, alcance: 110 }, { x: 3550, y: 434, alcance: 100 },
+    ],
+    espinhos: [{ x: 3680, y: 446, w: 90 }],
+    checkpoints: [{ x: 600, y: 460 }, { x: 1150, y: 460 }, { x: 1900, y: 460 }, { x: 2650, y: 460 }, { x: 3450, y: 460 }],
+    pacotes: [
+      { x: 300, y: 420, give: "luar" }, { x: 2250, y: 420, give: "mola" }, { x: 3500, y: 420, give: null },
+    ],
+    placas: [
+      { x: 120, y: 460, texto: "Tapete rolante: ele te leva — ou corre contra ele!" },
+      { x: 320, y: 460, texto: "Luar: gravidade da lua, saltos gigantes!" },
+      { x: 1050, y: 460, texto: "Martelo da forja: espera a sombra e atravessa!" },
+      { x: 1120, y: 360, texto: "Fique no topo do martelo enquanto ele descansa!" },
+    ],
+    dicas: [{ x: 760, y: 420 }, { x: 1310, y: 180 }, { x: 2330, y: 420 }, { x: 2810, y: 180 }],
+    pads: [], barreiras: [], coracoes: [{ x: 1725, y: 354 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    bandeira: { x: 3820, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Rio de Metal", tema: "rioMetal", par: 425, largura: 4700, forge: true,
+    plataformas: [
+      P(0, 460, 640, 80),
+      FORJA(700, 460, 150, 0), FORJA(880, 460, 150, 0.5), FORJA(1060, 460, 150, 0),
+      FORJA(1240, 460, 150, 0.5), FORJA(1420, 460, 150, 0),
+      P(1740, 460, 420, 80), HT(2220, 442, 110, 160), P(2380, 300, 170, 20),
+      P(2600, 392, 150, 20), P(2810, 460, 300, 80),
+      CRT(3130, 460, 130), FORJA(3310, 460, 150, 0.5), FORJA(3490, 460, 150, 0),
+      FORJA(3670, 460, 150, 0.5), FORJA(3850, 460, 150, 0), P(4110, 460, 590, 80),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    aneis: [].concat(ringLine(150, 420, 4), ringLine(730, 420, 3), ringLine(1090, 420, 3), ringLine(1450, 420, 3), ringLine(1800, 420, 4), ringArc(2200, 400, 4, 240, 50), ringLine(2420, 262, 3), ringLine(3160, 420, 3), ringLine(3520, 420, 3), ringLine(3880, 420, 3), ringLine(4200, 420, 4)),
+    inimigos: [
+      { x: 1950, y: 434, tipo: "brasaviva", alcance: 110 }, { x: 4300, y: 434, alcance: 110 },
+    ],
+    espinhos: [{ x: 4450, y: 446, w: 90 }],
+    checkpoints: [{ x: 560, y: 460 }, { x: 1800, y: 460 }, { x: 3060, y: 460 }, { x: 4160, y: 460 }],
+    pacotes: [
+      { x: 200, y: 420, give: "luar" }, { x: 2050, y: 420, give: "chuva" }, { x: 4200, y: 420, give: null },
+    ],
+    placas: [
+      { x: 140, y: 460, texto: "Metal fundido não se nada!" },
+      { x: 560, y: 460, texto: "Placa de metal: atravessa fria, foge quando brilhar!" },
+      { x: 1800, y: 460, texto: "Crosta temporária afunda: não pare!" },
+      { x: 2860, y: 460, texto: "Placa de metal: atravessa fria, foge quando brilhar!" },
+    ],
+    dicas: [{ x: 775, y: 400 }, { x: 1155, y: 400 }, { x: 2280, y: 300 }, { x: 3445, y: 400 }],
+    pads: [], barreiras: [], coracoes: [{ x: 2465, y: 262 }],
+    perigos: [
+      { x: 640, y: 505, w: 1100, h: 115, tipo: "lava" },
+      { x: 3110, y: 505, w: 1000, h: 115, tipo: "lava" },
+    ],
+    molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    bandeira: { x: 4620, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Bigorna Celeste", tema: "bigorna", par: 440, largura: 5100, forge: true,
+    plataformas: [
+      P(0, 460, 560, 80), P(560, 392, 140, 20), P(1430, 330, 200, 20),
+      P(1740, 360, 170, 20), P(2000, 150, 230, 20), P(3140, 460, 440, 80),
+      PRESS(3300, 460, 0), P(3200, 360, 130, 20), P(3480, 300, 180, 20),
+      P(3720, 392, 150, 20), P(3930, 460, 300, 80), P(4790, 460, 310, 80),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11],
+    aneis: [].concat(ringLine(150, 420, 4), ringLine(590, 354, 3), ringLine(800, 262, 4), ringLine(1100, 262, 3), ringLine(1520, 292, 3), ringLine(1980, 220, 3), ringLine(2070, 112, 3), [{ x: 2500, y: 188 }, { x: 2620, y: 223 }, { x: 2740, y: 258 }], ringLine(3360, 200, 3), ringLine(3520, 262, 3), ringLine(4400, 282, 4), ringLine(4830, 420, 3)),
+    inimigos: [
+      { x: 300, y: 434, alcance: 100 }, { x: 4900, y: 434, alcance: 80 },
+    ],
+    espinhos: [],
+    checkpoints: [{ x: 480, y: 460 }, { x: 1520, y: 330 }, { x: 2070, y: 150 }, { x: 3180, y: 460 }, { x: 3960, y: 460 }, { x: 4830, y: 460 }],
+    pacotes: [
+      { x: 200, y: 420, give: "luar" }, { x: 2100, y: 112, give: "mola" }, { x: 4000, y: 420, give: null },
+    ],
+    placas: [
+      { x: 140, y: 460, texto: "Carril de íman: encosta e ele te leva!" },
+      { x: 560, y: 392, texto: "Pule do carril quando quiser!" },
+      { x: 3180, y: 460, texto: "Martelo da forja: espera a sombra e atravessa!" },
+      { x: 3960, y: 460, texto: "Carril de íman: encosta e ele te leva!" },
+    ],
+    dicas: [{ x: 640, y: 240 }, { x: 1980, y: 240 }, { x: 2700, y: 200 }, { x: 3300, y: 180 }],
+    pads: [], barreiras: [], coracoes: [{ x: 2130, y: 112 }],
+    perigos: [
+      { x: 4230, y: 505, w: 560, h: 115, tipo: "lava" },
+    ],
+    molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [],
+    railes: [
+      { x1: 620, y1: 300, x2: 1420, y2: 300 },
+      { x1: 1980, y1: 360, x2: 1980, y2: 130 },
+      { x1: 2300, y1: 150, x2: 3100, y2: 380 },
+      { x1: 4290, y1: 320, x2: 4850, y2: 320 },
+    ],
+    bandeira: { x: 5020, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Coração da Estrela", tema: "coracaoEstrela", par: 455, largura: 6300, forge: true,
+    plataformas: [
+      P(0, 460, 600, 80), TAP(600, 460, 380, 1), P(980, 460, 380, 80),
+      P(1010, 360, 140, 20), PRESS(1150, 460, 0.5), P(1350, 300, 180, 20),
+      P(1590, 460, 260, 80),
+      FORJA(1910, 460, 150, 0), FORJA(2080, 460, 150, 0.5), FORJA(2290, 460, 150, 0),
+      FORJA(2490, 460, 150, 0.5), CR(2690, 460, 140), P(2900, 460, 340, 80),
+      P(3160, 392, 140, 20), P(4120, 330, 200, 20), P(4420, 460, 280, 80),
+      TAP(4700, 460, 400, -1), P(5100, 460, 560, 80), P(5140, 360, 140, 20),
+      PRESS(5310, 460, 0), P(5480, 300, 180, 20), P(5720, 392, 150, 20),
+      P(5930, 460, 370, 80),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+    aneis: [].concat(ringLine(150, 420, 4), ringLine(660, 420, 4), ringLine(1180, 200, 3), ringLine(1390, 262, 3), ringLine(1940, 420, 3), ringLine(2320, 420, 3), ringLine(2520, 420, 3), ringLine(2940, 420, 4), ringLine(3500, 262, 4), ringLine(4200, 292, 3), ringLine(4760, 420, 4), ringLine(5340, 200, 3), ringLine(5520, 262, 3), ringLine(5960, 420, 3)),
+    inimigos: [
+      { x: 300, y: 434, alcance: 100 }, { x: 3000, y: 434, tipo: "brasaviva", alcance: 100 }, { x: 6050, y: 434, alcance: 90 },
+    ],
+    espinhos: [{ x: 6100, y: 446, w: 90 }],
+    checkpoints: [{ x: 520, y: 460 }, { x: 1020, y: 460 }, { x: 1620, y: 460 }, { x: 2940, y: 460 }, { x: 4200, y: 330 }, { x: 4460, y: 460 }, { x: 5140, y: 460 }, { x: 5960, y: 460 }],
+    pacotes: [
+      { x: 200, y: 420, give: "luar" }, { x: 2950, y: 420, give: "chuva" }, { x: 4500, y: 420, give: "luar" }, { x: 5980, y: 420, give: null },
+    ],
+    placas: [
+      { x: 140, y: 460, texto: "Tudo junto: tapete, martelo, placa e carril!" },
+      { x: 560, y: 460, texto: "Placa de metal: atravessa fria, foge quando brilhar!" },
+      { x: 3160, y: 392, texto: "Carril de íman: encosta e ele te leva!" },
+      { x: 5140, y: 460, texto: "Martelo da forja: espera a sombra e atravessa!" },
+    ],
+    dicas: [{ x: 1210, y: 180 }, { x: 1990, y: 400 }, { x: 3700, y: 240 }, { x: 5370, y: 180 }],
+    pads: [], barreiras: [], coracoes: [{ x: 4260, y: 292 }],
+    perigos: [
+      { x: 1850, y: 505, w: 1050, h: 115, tipo: "lava" },
+    ],
+    molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [],
+    railes: [
+      { x1: 3300, y1: 300, x2: 4100, y2: 300 },
+    ],
+    bandeira: { x: 6220, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Arena do Colosso", tema: "arenaColosso", par: 470, largura: 960, forge: true,
+    plataformas: [
+      P(0, 460, 200, 80), TAP(200, 460, 200, 1), P(400, 460, 160, 80),
+      TAP(560, 460, 200, -1), P(760, 460, 200, 80),
+      P(415, 384, 130, 76), P(50, 392, 130, 20), P(780, 392, 130, 20),
+    ],
+    rota: [2],
+    aneis: [].concat(ringLine(430, 346, 2), ringLine(90, 354, 2), ringLine(800, 354, 2), ringLine(250, 420, 2), ringLine(660, 420, 2), ringLine(460, 420, 2))
+      .map((r) => ({ x: r.x, y: r.y, respawn: 6 })),
+    inimigos: [], espinhos: [],
+    checkpoints: [{ x: 470, y: 460 }],
+    pacotes: [
+      { x: 330, y: 420, give: "luar" }, { x: 630, y: 420, give: "luar" }, { x: 480, y: 346, give: "bandeira" },
+    ],
+    placas: [
+      { x: 480, y: 460, texto: "Pise nos 2 foles e pise no núcleo do Colosso 6 vezes!" },
+      { x: 330, y: 460, texto: "Os punhos marcam o chão: sai da sombra!" },
+      { x: 630, y: 460, texto: "Faíscas caem do céu: olha as marcas!" },
+    ],
+    dicas: [{ x: 115, y: 320 }, { x: 845, y: 320 }, { x: 480, y: 230 }],
+    pads: [], barreiras: [], coracoes: [{ x: 480, y: 346 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    boss8: { x: 480 },
+    bandeira: { x: 480, y: 460 }, inicio: { x: 80, y: 420 },
+  },
 ];
 
 // ---------------- Validação de completabilidade (pura) ----------------
@@ -2854,7 +3258,7 @@ function validateLevel(level) {
   const problems = [];
   const plats = level.plataformas;
   // geometria sã: valores não-finitos quebram colisão e fazem o canvas lançar
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, vinhaG: 1, estacao: 1, concha: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, vinhaG: 1, estacao: 1, concha: 1, tapete: 1, forja: 1, prensa: 1 };
   for (const s of plats) {
     if (![s.x, s.y, s.w, s.h].every(Number.isFinite) || s.w <= 0 || s.h <= 0) {
       problems.push(`plataforma x=${s.x} com geometria não-finita (h=${JSON.stringify(s.h)})`);
@@ -2870,7 +3274,7 @@ function validateLevel(level) {
   const route = level.rota.map((i) => plats[i]);
   for (let i = 0; i < route.length - 1; i++) {
     const need = level.rotaNecessita && level.rotaNecessita[i];
-    if (!bestReach(route[i], route[i + 1], need) && !rampLink(level, route[i], route[i + 1]) && !rampLaunchReach(level, route[i], route[i + 1]) && !swimBridge(level, route[i], route[i + 1]) && !updraftBridge(level, route[i], route[i + 1]) && !(level.moon && moonRouteBridge(level, route[i], route[i + 1]))) {
+    if (!bestReach(route[i], route[i + 1], need) && !rampLink(level, route[i], route[i + 1]) && !rampLaunchReach(level, route[i], route[i + 1]) && !swimBridge(level, route[i], route[i + 1]) && !updraftBridge(level, route[i], route[i + 1]) && !(level.moon && moonRouteBridge(level, route[i], route[i + 1])) && !railBridge(level, route[i], route[i + 1])) {
       problems.push(`salto impossível entre rota ${i} e ${i + 1} (need=${need || "pulo"})`);
     }
     if (need && need !== "spring") {
@@ -3217,10 +3621,100 @@ function validateLevel(level) {
       if (Math.abs(cp.x - (sp.x + sp.w / 2)) < 70) problems.push(`espinhos em x=${sp.x} sobre checkpoint`);
     }
   }
+  // Fase 8: tapetes rolantes, prensas-martelo, placas-forja e carris de íman.
+  // Regras locais de justiça; a rota e a reversibilidade são provadas pelo
+  // grafo de estados em validateForge.
+  const belts = plats.filter((s) => s.type === "tapete");
+  const presses = plats.filter((s) => s.type === "prensa");
+  const plates = plats.filter((s) => s.type === "forja");
+  const rails = level.railes || [];
+  if (belts.length || presses.length || plates.length || rails.length) {
+    const teachPts = (level.placas || []).map((pl) => pl.x).concat((level.dicas || []).map((d) => d.x));
+    const taught = (x) => teachPts.some((tx) => Math.abs(tx - x) <= 520);
+    const walkable = (pl) => pl.type !== "porta" && pl.type !== "fogo" && pl.type !== "cortina";
+    for (const b of belts) {
+      if (![b.x, b.y, b.w, b.h].every(Number.isFinite)) { problems.push("tapete com geometria inválida"); continue; }
+      if (b.dir !== -1 && b.dir !== 1) problems.push(`tapete em x=${b.x} com direção inválida`);
+      const sp = beltSpeedOf(b);
+      if (sp > FORGE.BELT_MAX_SPEED || sp >= PHYS.SPEED * 0.45) problems.push(`tapete em x=${b.x} rápido demais (${sp}px/s)`);
+      if (b.w < FORGE.BELT_MIN_W) problems.push(`tapete em x=${b.x} curto demais (${b.w}px)`);
+      const edge = b.dir > 0 ? b.x + b.w : b.x;
+      const lo = b.dir > 0 ? edge - 10 : edge - 220, hi = b.dir > 0 ? edge + 220 : edge + 10;
+      const landing = plats.some((pl) => pl !== b && walkable(pl) && pl.y >= b.y - 40 && pl.y <= b.y + 240 && pl.x < hi && pl.x + pl.w > lo);
+      if (!landing) problems.push(`tapete em x=${b.x} empurra para perigo sem saída`);
+      const support = plats.some((pl) => pl !== b && Math.abs(pl.y - b.y) <= 24 && pl.x < b.x + b.w + 40 && pl.x + pl.w > b.x - 40);
+      if (!support) problems.push(`tapete em x=${b.x} flutua sem apoio`);
+    }
+    if (belts.length && !taught(Math.min(...belts.map((b) => b.x)))) problems.push("primeiro tapete sem ensino (placa/dica)");
+    for (const pr of presses) {
+      if (![pr.x, pr.y, pr.w, pr.h, pr.floorY].every(Number.isFinite)) { problems.push("prensa com geometria inválida"); continue; }
+      if (FORGE.PRESS_WARN < 0.9) problems.push(`prensa em x=${pr.x} com telegrafia curta demais (${FORGE.PRESS_WARN}s)`);
+      if (!(pressStateAt(pr, 0.37) === pressStateAt(pr, 0.37 + pressPeriod()) && Math.abs(pressDropAt(pr, 1.37) - pressDropAt(pr, 1.37 + pressPeriod())) < 1e-9)) {
+        problems.push(`prensa em x=${pr.x} com ciclo que não fecha`);
+      }
+      if (pr.floorY - (pr.y + pr.h) < PHYS.PLAYER_H + 40) problems.push(`prensa em x=${pr.x} sem passagem por baixo recolhida`);
+      if (pressSafeWindow(pr) < pressCrossTime(pr) + FORGE.MIN_REACTION) problems.push(`prensa em x=${pr.x} sem janela segura de travessia (${pressSafeWindow(pr).toFixed(2)}s)`);
+      const floorPlat = plats.find((pl) => pl !== pr && walkable(pl) && Math.abs(pl.y - pr.floorY) <= 24 && pl.x < pr.x + pr.w && pl.x + pl.w > pr.x);
+      if (!floorPlat) problems.push(`prensa em x=${pr.x} sem chão de impacto`);
+      else {
+        const leftFree = pr.x - floorPlat.x, rightFree = floorPlat.x + floorPlat.w - (pr.x + pr.w);
+        if (Math.max(leftFree, rightFree) < FORGE.PRESS_MIN_SAFE) problems.push(`prensa em x=${pr.x} sem vão seguro ao lado (${Math.max(leftFree, rightFree)}px)`);
+      }
+      const headTop = pressRestRect(pr);
+      if (!plats.some((pl) => pl !== pr && walkable(pl) && bestReach(pl, headTop))) problems.push(`topo da prensa em x=${pr.x} inalcançável`);
+      for (const cp of level.checkpoints || []) {
+        if (Math.abs(cp.x - (pr.x + pr.w / 2)) < pr.w / 2 + 40 && Math.abs(cp.y - pr.floorY) <= 26) problems.push(`prensa em x=${pr.x} sobre checkpoint`);
+      }
+    }
+    if (presses.length && !taught(Math.min(...presses.map((pr) => pr.x)))) problems.push("primeira prensa sem ensino (placa/dica)");
+    for (const pl of plates) {
+      if (![pl.x, pl.y, pl.w, pl.h].every(Number.isFinite)) { problems.push("placa-forja com geometria inválida"); continue; }
+      if (pl.w < FORGE.PLATE_MIN_W) problems.push(`placa-forja em x=${pl.x} estreita demais (${pl.w}px)`);
+      const ph = pl.phase || 0;
+      if (Math.abs(ph) > 1e-9 && Math.abs(ph - 0.5) > 1e-9) problems.push(`placa-forja em x=${pl.x} com fase inválida (${ph})`);
+      if (FORGE.PLATE_COOL < 2.0) problems.push(`placa-forja em x=${pl.x} com fase fria curta demais (${FORGE.PLATE_COOL}s)`);
+      if (FORGE.PLATE_WARN < 1.0) problems.push(`placa-forja em x=${pl.x} com aviso curto demais (${FORGE.PLATE_WARN}s)`);
+      if (plateCrossTime(pl) >= FORGE.PLATE_COOL) problems.push(`placa-forja em x=${pl.x} não atravessável fria`);
+      if (!(plateStateAt(pl, 1.37) === plateStateAt(pl, 1.37 + platePeriod()))) problems.push(`placa-forja em x=${pl.x} com ciclo que não fecha`);
+      const escape = plats.some((p) => p !== pl && walkable(p) && p.type !== "forja" && (bestReach(p, pl) || bestReach(pl, p))) ||
+        plates.some((p) => p !== pl && (bestReach(p, pl) || bestReach(pl, p)));
+      if (!escape) problems.push(`placa-forja em x=${pl.x} sem rota de saída`);
+      const belowPlat = plats.some((p) => p !== pl && walkable(p) && p.y > pl.y && p.y <= pl.y + 280 && p.x < pl.x + pl.w && p.x + p.w > pl.x);
+      const belowHazard = (level.perigos || []).some((hz) => hz.x < pl.x + pl.w && hz.x + hz.w > pl.x && hz.y >= pl.y);
+      if (!belowPlat && !belowHazard) problems.push(`placa-forja em x=${pl.x} sem chão nem perigo controlado por baixo`);
+    }
+    const sortedPlates = [...plates].sort((a, b) => a.x - b.x);
+    for (let i = 0; i < sortedPlates.length - 1; i++) {
+      const a = sortedPlates[i], b = sortedPlates[i + 1];
+      if (b.x - (a.x + a.w) > jumpRange(0) + 60) continue; // não é cadeia saltável
+      const d = Math.abs((a.phase || 0) - (b.phase || 0)), dist = Math.min(d, 1 - d);
+      if (dist < FORGE.PLATE_HOT / platePeriod() + 0.04) problems.push(`placas-forja em x=${a.x} e x=${b.x} aquecem ao mesmo tempo (cadeia sem saída fria)`);
+    }
+    if (plates.length && !taught(Math.min(...plates.map((pl) => pl.x)))) problems.push("primeira placa-forja sem ensino (placa/dica)");
+    for (const r of rails) {
+      if (!r || ![r.x1, r.y1, r.x2, r.y2].every(Number.isFinite)) { problems.push("carril com geometria inválida"); continue; }
+      if (railLen(r) < FORGE.RAIL_MIN_LEN) problems.push(`carril em x=${r.x1} curto demais (${railLen(r).toFixed(0)}px)`);
+      if (railSpeedOf(r) > FORGE.RAIL_MAX_SPEED) problems.push(`carril em x=${r.x1} rápido demais (${railSpeedOf(r)}px/s)`);
+      if (!plats.some((pl) => walkable(pl) && railEntryOk(pl, r))) problems.push(`carril em x=${r.x1} sem entrada alcançável`);
+      const exitOk = plats.some((pl) => walkable(pl) && railExitOk(r, pl)) ||
+        rails.some((r2) => r2 !== r && railEntryOk({ x: r.x2 - 1, y: r.y2, w: 2 }, r2));
+      if (!exitOk) problems.push(`carril em x=${r.x1} sem saída segura`);
+      const len = railLen(r);
+      for (let s = len * 0.08; s <= len * 0.92; s += len / 9) {
+        const pt = railPointAt(r, s);
+        const box = { x: pt.x - PHYS.PLAYER_W / 2, y: pt.y - PHYS.PLAYER_H, w: PHYS.PLAYER_W, h: PHYS.PLAYER_H };
+        const hit = plats.some((pl) => walkable(pl) && box.x < pl.x + pl.w && box.x + box.w > pl.x && box.y < pl.y + pl.h && box.y + box.h > pl.y);
+        if (hit) { problems.push(`carril em x=${r.x1} atravessa plataforma em x=${Math.round(pt.x)}`); break; }
+      }
+    }
+    if (rails.length && !taught(Math.min(...rails.map((r) => Math.min(r.x1, r.x2))))) problems.push("primeiro carril sem ensino (placa/dica)");
+  }
   if (level.boss6) problems.push(...validateTree(level));
   if (level.boss5) problems.push(...validateGuardian(level));
   if (level.boss7) problems.push(...validateLeviathan(level));
   if (level.moon) problems.push(...validateMoon(level));
+  if (level.boss8) problems.push(...validateColossus(level));
+  if (level.forge) problems.push(...validateForge(level));
   return problems;
 }
 
@@ -4211,8 +4705,275 @@ function validateMoon(level) {
   return problems;
 }
 
+// ---------------- Fase 8: carris, grafo de estados e Colosso ----------------
+// Entrada no carril: saltar da plataforma p e o centro entrar na faixa de
+// atração de um ponto amostrado do segmento. Saída: largar do carril (fim ou
+// a meio) e aterrar em p por queda (deriva conservadora + impulso do carril)
+// ou por salto a partir da linha do carril.
+function railSamples(r) {
+  const len = railLen(r), out = [];
+  for (let i = 0; i <= 8; i++) out.push(railPointAt(r, (len * i) / 8));
+  return out;
+}
+function railEntryOk(p, r) {
+  for (const pt of railSamples(r)) {
+    const rise = p.y - pt.y; // altura a ganhar até à linha do carril
+    if (rise > maxJumpHeight() + FORGE.RAIL_CAPTURE + PHYS.PLAYER_H / 2) continue;
+    const gap = Math.max(0, Math.max(p.x - pt.x, pt.x - (p.x + p.w)));
+    const range = jumpRange(Math.max(0, Math.min(maxJumpHeight(), rise - FORGE.RAIL_CAPTURE - PHYS.PLAYER_H / 2)));
+    if (gap <= range + FORGE.RAIL_CAPTURE) return true;
+  }
+  return false;
+}
+function railExitOk(r, p) {
+  for (const pt of railSamples(r)) {
+    const gap = Math.max(0, Math.max(p.x - pt.x, pt.x - (p.x + p.w)));
+    const dy = p.y - pt.y;
+    if (dy >= -30 && gap <= moonFallDrift(Math.max(0, dy)) + 20) return true; // largar e cair
+    if (reachRiseGap(pt.y - p.y, gap, undefined)) return true; // saltar do carril
+  }
+  return false;
+}
+function railBridge(level, a, b) { // a rota liga a->b por um carril (ou cadeia)?
+  const rails = level.railes || [];
+  if (!rails.length) return false;
+  const seen = new Set();
+  const queue = rails.filter((r) => railEntryOk(a, r));
+  queue.forEach((r) => seen.add(r));
+  while (queue.length) {
+    const r = queue.shift();
+    if (railExitOk(r, b)) return true;
+    for (const r2 of rails) {
+      if (!seen.has(r2) && railEntryOk({ x: r.x2 - 1, y: r.y2, w: 2 }, r2)) { seen.add(r2); queue.push(r2); }
+    }
+  }
+  return false;
+}
+// Grafo de estados da forja: nós (segmento × balde de placas) + nós de
+// carril. Arestas: andar/saltar/cair no mesmo balde, esperar (balde+1 se o
+// segmento continuar válido), embarcar/desembarcar de carris. A reversa a
+// partir da bandeira/respawns prova que nenhum nó alcançável é armadilha.
+const FORGE_WALKABLE = { solid: 1, movel: 1, gelo: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, vinhaG: 1, estacao: 1, concha: 1, tapete: 1, forja: 1, prensa: 1 };
+function forgeSegments(level) {
+  const segs = [];
+  (level.plataformas || []).forEach((p, pi) => {
+    if (!FORGE_WALKABLE[p.type] || ![p.x, p.y, p.w, p.h].every(Number.isFinite)) return;
+    const rects = gravRects(p);
+    const extremes = rects.length > 1 ? [rects[0], rects[rects.length - 1]] : rects;
+    for (const r of extremes) {
+      if (r.w < 24) continue;
+      segs.push({ plat: p, pi, side: 1, x: r.x, w: r.w, y: r.y, rect: r });
+    }
+  });
+  return segs;
+}
+function forgeSegValid(seg, bucket) {
+  return !(seg.plat.type === "forja" && plateHotInBucket(seg.plat, bucket));
+}
+function forgeFallEdge(level, a, b) {
+  const dy = b.y - a.y;
+  if (dy <= 4 || moonIntervalGap(a, b) > moonFallDrift(dy)) return false;
+  const [c0, c1] = moonGapCols(a, b);
+  for (const p of level.plataformas || []) {
+    if (p === a.plat || p === b.plat || !FORGE_WALKABLE[p.type]) continue;
+    if (p.x >= c1 || p.x + p.w <= c0) continue;
+    if (p.y > a.y + 2 && p.y < b.y - 2) return false;
+  }
+  return true;
+}
+const forgeGraphCache = new WeakMap();
+function forgeGraph(level) {
+  if (forgeGraphCache.has(level)) return forgeGraphCache.get(level);
+  const segs = forgeSegments(level);
+  const rails = (level.railes || []).filter((r) => r && [r.x1, r.y1, r.x2, r.y2].every(Number.isFinite));
+  const segKey = (si, b) => "s" + si + "|" + b;
+  const railKey = (ri, b) => "r" + ri + "|" + b;
+  const parseKey = (key) => { const [id, b] = key.split("|"); return { rail: id[0] === "r", idx: Number(id.slice(1)), bucket: Number(b) }; };
+  function neighbors(key) {
+    const { rail, idx, bucket } = parseKey(key);
+    const out = [];
+    const nb = (bucket + 1) % 4;
+    if (!rail) {
+      const seg = segs[idx];
+      for (let j = 0; j < segs.length; j++) {
+        if (j === idx || !forgeSegValid(segs[j], bucket)) continue;
+        const o = segs[j];
+        if (o.plat === seg.plat) out.push(segKey(j, bucket)); // andar / transporte do vaivém
+        else if ((reachGravDir(seg.rect, o.rect, undefined, 1) && !moonJumpBlocked(level, seg, o)) || forgeFallEdge(level, seg, o)) out.push(segKey(j, bucket));
+      }
+      rails.forEach((r, ri) => { if (railEntryOk(seg.rect, r)) out.push(railKey(ri, bucket)); });
+      // esperar o ciclo das placas — nunca numa crosta temporária (afunda em 1,2s < balde)
+      if (!(seg.plat.type === "crosta" && seg.plat.temp) && forgeSegValid(seg, nb)) out.push(segKey(idx, nb));
+    } else {
+      const r = rails[idx];
+      for (let j = 0; j < segs.length; j++) {
+        if (forgeSegValid(segs[j], bucket) && railExitOk(r, segs[j].rect)) out.push(segKey(j, bucket));
+      }
+      rails.forEach((r2, ri) => { if (ri !== idx && railEntryOk({ x: r.x2 - 1, y: r.y2, w: 2 }, r2)) out.push(railKey(ri, bucket)); });
+      out.push(railKey(idx, nb)); // o carril espera consigo
+    }
+    return out;
+  }
+  const supportSeg = (px, py) => {
+    let best = null;
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      if (px < s.x || px > s.x + s.w || Math.abs(s.y - py) > 26) continue;
+      if (!best || Math.abs(s.y - py) < Math.abs(segs[best].y - py)) best = i;
+    }
+    return best;
+  };
+  const startSeg = supportSeg(level.inicio.x + PHYS.PLAYER_W / 2, level.inicio.y + PHYS.PLAYER_H);
+  const flagSeg = supportSeg(level.bandeira.x, level.bandeira.y);
+  const respawnSegs = new Set();
+  if (startSeg != null) respawnSegs.add(startSeg);
+  for (const cp of level.checkpoints || []) { const s = supportSeg(cp.x, cp.y); if (s != null) respawnSegs.add(s); }
+  const adjacency = new Map(), visited = new Set();
+  let startKey = null;
+  if (startSeg != null && forgeSegValid(segs[startSeg], 0)) {
+    startKey = segKey(startSeg, 0);
+    const queue = [startKey]; visited.add(startKey);
+    while (queue.length) {
+      const k = queue.shift();
+      const ns = neighbors(k);
+      adjacency.set(k, ns);
+      for (const n of ns) if (!visited.has(n)) { visited.add(n); queue.push(n); }
+    }
+  }
+  const safe = new Set();
+  if (visited.size) {
+    const rev = new Map();
+    for (const [k, ns] of adjacency) for (const n of ns) { if (!rev.has(n)) rev.set(n, []); rev.get(n).push(k); }
+    const queue = [];
+    for (const k of visited) {
+      const p = parseKey(k);
+      if (!p.rail && (p.idx === flagSeg || respawnSegs.has(p.idx))) { safe.add(k); queue.push(k); }
+    }
+    while (queue.length) {
+      const k = queue.shift();
+      for (const prev of rev.get(k) || []) if (!safe.has(prev)) { safe.add(prev); queue.push(prev); }
+    }
+  }
+  const traps = [...visited].filter((k) => !safe.has(k));
+  const flagReached = flagSeg != null && [...visited].some((k) => { const p = parseKey(k); return !p.rail && p.idx === flagSeg; });
+  const graph = { segs, rails, startSeg, flagSeg, respawnSegs, visited, adjacency, safe, traps, flagReached, supportSeg, parseKey };
+  forgeGraphCache.set(level, graph);
+  return graph;
+}
+function validateForge(level) {
+  const problems = [];
+  if (!level || !level.forge) return problems;
+  const g = forgeGraph(level);
+  if (g.startSeg == null) problems.push("início sem superfície de apoio no grafo da forja");
+  if (g.flagSeg == null) problems.push("bandeira sem superfície de apoio no grafo da forja");
+  if (g.startSeg != null && !g.flagReached) problems.push("grafo da forja: bandeira inalcançável a partir do início");
+  for (const cp of level.checkpoints || []) {
+    const si = g.supportSeg(cp.x, cp.y);
+    if (si == null) { problems.push(`checkpoint em x=${cp.x} sem apoio no grafo da forja`); continue; }
+    const reached = [...g.visited].some((k) => { const p = g.parseKey(k); return !p.rail && p.idx === si; });
+    if (!reached) problems.push(`checkpoint em x=${cp.x} inalcançável no grafo da forja`);
+  }
+  // crosta temporária encostada a placas precisa de chão seguro alcançável
+  // (recuo): ela afunda em 1,2s e não permite esperar o ciclo das placas
+  for (let i = 0; i < g.segs.length; i++) {
+    const seg = g.segs[i];
+    if (!(seg.plat.type === "crosta" && seg.plat.temp)) continue;
+    let retreat = false, plateNear = false;
+    for (let j = 0; j < g.segs.length; j++) {
+      if (j === i || g.segs[j].plat === seg.plat) continue;
+      const o = g.segs[j];
+      const adj = (reachGravDir(seg.rect, o.rect, undefined, 1) && !moonJumpBlocked(level, seg, o)) || forgeFallEdge(level, seg, o) ||
+        (reachGravDir(o.rect, seg.rect, undefined, 1) && !moonJumpBlocked(level, o, seg)) || forgeFallEdge(level, o, seg);
+      if (!adj) continue;
+      if (o.plat.type === "forja") plateNear = true; else retreat = true;
+    }
+    if (plateNear && !retreat) problems.push(`crosta temporária em x=${seg.x} entre placas sem chão seguro de recuo (afunda em 1,2s e não espera o ciclo)`);
+  }
+  g.traps.slice(0, 3).forEach((k) => {
+    const p = g.parseKey(k);
+    if (p.rail) problems.push(`grafo da forja: armadilha de estado no carril em x=${g.rails[p.idx].x1} (balde ${p.bucket}) sem caminho para a bandeira nem respawn`);
+    else problems.push(`grafo da forja: armadilha de estado em x=${g.segs[p.idx].x} (balde ${p.bucket}) sem caminho para a bandeira nem respawn`);
+  });
+  if (g.traps.length > 3) problems.push(`grafo da forja: ${g.traps.length} nós em armadilha de estado no total`);
+  return problems;
+}
+// Validação do Colosso de Ferro: bigorna e foles alcançáveis, núcleo pisável
+// da bigorna, punhos/faíscas com vão seguro sobre os refúgios, janela justa,
+// uma só aceleração e pacote garantido por ciclo.
+function validateColossus(level) {
+  const problems = [];
+  const plats = level.plataformas || [];
+  const floor = plats.find((pl) => pl.y === COLOSSUS.FLOOR_Y && 480 >= pl.x && 480 <= pl.x + pl.w);
+  if (!floor) { problems.push("arena do colosso sem chão central"); return problems; }
+  const anvil = plats.find((pl) => pl.y === COLOSSUS.ANVIL.y && pl.x <= COLOSSUS.ANVIL.x + 10 && pl.x + pl.w >= COLOSSUS.ANVIL.x + COLOSSUS.ANVIL.w - 10);
+  if (!anvil) problems.push("arena do colosso sem bigorna central");
+  const shelves = plats.filter((pl) => pl.y > 300 && pl.y < COLOSSUS.FLOOR_Y && pl.w >= 100 && (pl.x + pl.w <= 300 || pl.x >= 660));
+  if (shelves.length < 2) problems.push("arena do colosso sem as 2 prateleiras dos foles");
+  const refugeSpans = shelves.map((pl) => [pl.x, pl.x + pl.w]);
+  if (anvil) refugeSpans.push([anvil.x, anvil.x + anvil.w]);
+  // núcleo pisável a partir da bigorna, com margem >= 8px
+  if (anvil && maxJumpHeight() - (anvil.y - COLOSSUS.CORE_Y) < 8) {
+    problems.push(`núcleo do colosso inalcançável da bigorna (margem ${(maxJumpHeight() - (anvil.y - COLOSSUS.CORE_Y)).toFixed(0)}px < 8)`);
+  }
+  if (COLOSSUS.STOMP_MARGIN < 8) problems.push("margem de pisada do colosso pequena demais");
+  if (!((COLOSSUS.BOUNCE * COLOSSUS.BOUNCE) / (2 * PHYS.GRAV) > 50)) problems.push("bounce da pisada no colosso fraco demais");
+  // janelas e telegrafias de justiça
+  if (COLOSSUS.OPEN_TIME < 3.4) problems.push(`janela do núcleo do colosso curta demais (${COLOSSUS.OPEN_TIME}s)`);
+  if (COLOSSUS.FIST_WARN < 0.9) problems.push(`punho do colosso com telegrafia curta demais (${COLOSSUS.FIST_WARN}s)`);
+  if (COLOSSUS.SPARK_WARN < 0.9) problems.push(`faíscas do colosso com telegrafia curta demais (${COLOSSUS.SPARK_WARN}s)`);
+  if (COLOSSUS.INVULN_AFTER < 1.0) problems.push("invulnerabilidade pós-pisada do colosso curta demais");
+  if (COLOSSUS.HP !== 6) problems.push(`colosso com HP != 6 (${COLOSSUS.HP})`);
+  if (!(COLOSSUS.IDLE.length === 2)) problems.push("colosso com mais de uma aceleração");
+  if (!(colossusPhase(6) === 0 && colossusPhase(5) === 0 && colossusPhase(4) === 1 && colossusPhase(3) === 1 && colossusPhase(2) === 1 && colossusPhase(1) === 1)) problems.push("aceleração única do colosso à 2ª pisada");
+  // foles: sobre as prateleiras, alcançáveis e bombeáveis dentro da janela
+  for (const b of COLOSSUS.BELLOWS) {
+    const shelf = shelves.find((pl) => b.x >= pl.x && b.x <= pl.x + pl.w && Math.abs(pl.y - b.y) <= 4);
+    if (!shelf) { problems.push(`fole em x=${b.x} sem prateleira por baixo`); continue; }
+    if (!bestReach(floor, shelf) && !plats.some((pl) => pl.y === COLOSSUS.FLOOR_Y && bestReach(pl, shelf))) problems.push(`prateleira do fole em x=${b.x} inalcançável do chão`);
+    if (COLOSSUS.BELLOWS_H > maxJumpHeight()) problems.push(`fole em x=${b.x} alto demais para pisar`);
+  }
+  const bellowsDist = Math.abs(COLOSSUS.BELLOWS[1].x - COLOSSUS.BELLOWS[0].x);
+  if (bellowsDist / PHYS.SPEED + 1.5 >= COLOSSUS.BELLOWS_TIME) problems.push(`janela dos foles curta demais para a travessia (${COLOSSUS.BELLOWS_TIME}s)`);
+  // punhos: o retângulo de impacto nunca cobre um refúgio (vão seguro)
+  for (let tx = 0; tx <= level.largura; tx += 20) {
+    const t = colossusFistTargetX(tx);
+    const r0 = t - COLOSSUS.FIST_W / 2, r1 = t + COLOSSUS.FIST_W / 2;
+    if (refugeSpans.some(([a, b]) => r0 < b && r1 > a)) { problems.push(`punho do colosso pode cobrir um refúgio (alvo ${tx})`); break; }
+  }
+  const fistEscape = (COLOSSUS.FIST_W / 2 + PHYS.PLAYER_W) / PHYS.SPEED;
+  if (COLOSSUS.FIST_WARN + COLOSSUS.FIST_DOWN < COLOSSUS.MIN_REACTION + fistEscape) problems.push("punho do colosso sem janela de reação+fuga");
+  // faíscas: queda com reação+fuga e colunas fora dos refúgios
+  const sparkEscape = (COLOSSUS.SPARK_R + PHYS.PLAYER_W) / PHYS.SPEED;
+  if (COLOSSUS.SPARK_WARN + colossusSparkFallTime() < COLOSSUS.MIN_REACTION + sparkEscape) problems.push("faísca do colosso sem janela de reação+fuga");
+  for (let tx = 0; tx <= level.largura; tx += 20) {
+    const x = colossusSparkTargetX(tx);
+    if (COLOSSUS.REFUGE_ZONES.some(([a, b]) => x + COLOSSUS.SPARK_R > a && x - COLOSSUS.SPARK_R < b)) { problems.push(`faísca do colosso pode cair num refúgio (alvo ${tx})`); break; }
+  }
+  // pacote de Luar garantido por ciclo sobre o chão
+  for (const px of COLOSSUS.CYCLE_PACK_X) {
+    if (!plats.some((pl) => pl.y === COLOSSUS.FLOOR_Y && px >= pl.x && px <= pl.x + pl.w)) problems.push(`pacote de ciclo do colosso em x=${px} fora do chão`);
+  }
+  if (!(level.pacotes || []).some((pk) => pk.give === "luar")) problems.push("arena do colosso sem pacote de Luar");
+  // anéis com respawn: >= 6, com >= 2 junto ao núcleo e >= 2 junto aos foles
+  const respawnRings = (level.aneis || []).filter((r) => r.respawn > 0);
+  if (respawnRings.length < 6) problems.push(`arena do colosso com poucos anéis com respawn (${respawnRings.length})`);
+  const nearCore = respawnRings.filter((r) => Math.abs(r.x - 480) <= 120 && Math.abs(r.y - (COLOSSUS.ANVIL.y - 38)) <= 80).length;
+  if (nearCore < 2) problems.push("anéis com respawn junto ao núcleo insuficientes");
+  const nearBellows = respawnRings.filter((r) => COLOSSUS.BELLOWS.some((b) => Math.abs(r.x - b.x) <= 110 && Math.abs(r.y - (b.y - 38)) <= 80)).length;
+  if (nearBellows < 2) problems.push("anéis com respawn junto aos foles insuficientes");
+  // checkpoint seguro: fora das zonas de punho
+  const cpOk = (level.checkpoints || []).some((c) => {
+    const t = colossusFistTargetX(c.x);
+    return Math.abs(c.x - t) > COLOSSUS.FIST_W / 2 + 20 && plats.some((pl) => c.x >= pl.x && c.x <= pl.x + pl.w && Math.abs(pl.y - c.y) <= 26);
+  });
+  if (!cpOk) problems.push("arena do colosso sem checkpoint seguro fora das zonas de punho");
+  const teach = (level.placas || []).some((s) => Math.abs(s.x - 480) <= 460);
+  if (!teach) problems.push("arena do colosso sem placa de ensino");
+  return problems;
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments, NATURE, TREE, vinePeriod, vineStateAt, vineGrow01, vineRectAt, vineSpeed, vineHoldStart, vineCrossTime, nextSeason, seedHop, treePhase, treeSeasonAttack, validateTree, LEVI, leviPhase, leviJetFlightTime, leviJetVelocity, leviJetTargetX, leviHeadBox, validateLeviathan, VG, VO, EST, MOON, gravZoneAt, zoneSwitched, zoneSign, resolveGravSign, gravStepVy, jumpVelocity, jumpCutVy, glideClampVy, coyoteStarts, bounceVy, landingY, headBumpY, sideExempt, stompHit, surfacePlatY, resizedY, outOfWorld, tideSurfaceAt, tideStateAt, tidePeriodOf, tideRiseSpeed, tideZoneAt, tideCurrentAt, medusaTopAt, medusaVMax, medusaXAt, medusaBoxAt, zoneBaseSign, gravZoneOnlySign, gravApplyDecision, gravSwitchBox, canReachGrav, bestReachGrav, validateMoon, CON };
+  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments, NATURE, TREE, vinePeriod, vineStateAt, vineGrow01, vineRectAt, vineSpeed, vineHoldStart, vineCrossTime, nextSeason, seedHop, treePhase, treeSeasonAttack, validateTree, LEVI, leviPhase, leviJetFlightTime, leviJetVelocity, leviJetTargetX, leviHeadBox, validateLeviathan, VG, VO, EST, MOON, gravZoneAt, zoneSwitched, zoneSign, resolveGravSign, gravStepVy, jumpVelocity, jumpCutVy, glideClampVy, coyoteStarts, bounceVy, landingY, headBumpY, sideExempt, stompHit, surfacePlatY, resizedY, outOfWorld, tideSurfaceAt, tideStateAt, tidePeriodOf, tideRiseSpeed, tideZoneAt, tideCurrentAt, medusaTopAt, medusaVMax, medusaXAt, medusaBoxAt, zoneBaseSign, gravZoneOnlySign, gravApplyDecision, gravSwitchBox, canReachGrav, bestReachGrav, validateMoon, CON, FORGE, COLOSSUS, validateForge, validateColossus, forgeGraph, forgeSegments, railBridge, railEntryOk, railExitOk, beltSpeedOf, beltPushOf, pressPeriod, pressStateAt, pressDropAt, pressHeadRectAt, pressRestRect, pressSafeWindow, pressCrossTime, platePeriod, plateStateAt, plateHeat01, plateCrossTime, plateBucketAt, plateHotInBucket, railLen, railPointAt, railClosestS, railDistTo, railSpeedOf, lunarScale, lunarStepVy, lunarJumpHeight, colossusPhase, colossusFistTargetX, colossusSparkTargetX, colossusCoreBox, colossusBellowsBox, colossusSparkFallTime, TAP, FORJA, PRESS, P };
 }
 
 /* ============================================================
@@ -4327,6 +5088,13 @@ if (typeof document !== "undefined") {
     root: () => { beep(98, 0.22, "sawtooth", 0.05, 65); },
     leviWarn: () => { beep(392, 0.14, "sine", 0.05, 587); setTimeout(() => beep(392, 0.14, "sine", 0.05, 587), 160); },
     leviFlip: () => { beep(784, 0.16, "sine", 0.055, 392); setTimeout(() => beep(523, 0.22, "sine", 0.05, 262), 90); },
+    luar: () => { beep(880, 0.22, "sine", 0.05, 1318); setTimeout(() => beep(1174, 0.26, "sine", 0.04, 1760), 90); },
+    lunarWarn: () => beep(988, 0.1, "sine", 0.035, 880),
+    bellows: () => { beep(180, 0.16, "triangle", 0.06, 320); setTimeout(() => beep(260, 0.18, "triangle", 0.05, 440), 80); },
+    fistWarn: () => { beep(140, 0.14, "sawtooth", 0.05, 220); setTimeout(() => beep(140, 0.14, "sawtooth", 0.05, 220), 170); },
+    slam: () => { beep(80, 0.24, "sine", 0.1, 45); beep(160, 0.12, "square", 0.05, 90); },
+    sparkWarn: () => { beep(1568, 0.09, "square", 0.03, 2093); setTimeout(() => beep(1568, 0.09, "square", 0.03, 2093), 130); },
+    rail: () => beep(1046, 0.12, "sine", 0.04, 1568),
   };
 
   // ---------- estado ----------
@@ -4334,7 +5102,7 @@ if (typeof document !== "undefined") {
     screen: "menu", levelIdx: 0, level: null,
     player: null, cam: { x: 0, y: 0 }, time: 0, ringsGot: 0,
     hand: [], cardCd: 0, tempPlats: [], particles: [], keys: {}, paused: false,
-    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, tree: null, leviathan: null, rainT: 0, lumeT: 0, bloomT: 0, anchorT: 0, finished: false, shake: 0, shakeMag: 0,
+    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, tree: null, leviathan: null, colossus: null, rainT: 0, lumeT: 0, bloomT: 0, anchorT: 0, lunarT: 0, finished: false, shake: 0, shakeMag: 0,
   };
   window.__cc = G; // gancho de testes (harness lê o estado do jogo)
   G.startLevel = startLevel; // gancho de testes: entrar em níveis ainda fora da cadeia (Fase 7, etapa 5)
@@ -4410,6 +5178,14 @@ if (typeof document !== "undefined") {
     L._tides = L.tides;
     L._medusas = L.medusas;
     L._medusas.forEach((m) => { m.dead = false; m.dying = 0; m._box = medusaBoxAt(m, 0); });
+    // Fase 8: tapetes, placas-forja, prensas e carris (defaults seguros nos
+    // níveis antigos; estado das placas/prensas é função pura do tempo).
+    L.railes = L.railes || [];
+    L._belts = L.plataformas.filter((pl) => pl.type === "tapete");
+    L._plates = L.plataformas.filter((pl) => pl.type === "forja");
+    L._presses = L.plataformas.filter((pl) => pl.type === "prensa");
+    L._presses.forEach((pr) => { pr.y0 = pr.y; pr.dyStep = 0; pr._state = pressStateAt(pr, 0); });
+    L._railes = L.railes;
     return L;
   }
 
@@ -4434,10 +5210,11 @@ if (typeof document !== "undefined") {
       runT: 0, boostT: 0,
       loop: null, charge: 0, charging: false, tilt: 0, ball: false, spinA: 0, onRamp: null, _prevFeet: null,
       surgeT: 0, swimming: false, swimZone: null, swimTide: null, splashT: 0, glideT: 0, glideDashT: 0, grav: 1, _prevZoneSign: 1, _gravPending: false, _pendingSign: null,
+      rail: null, railCd: 0, _railMoved: false,
     };
     G.cam.x = 0;
-    G.finished = false; G.shake = 0; G.rainT = 0; G.lumeT = 0; G.bloomT = 0; G.anchorT = 0; G.leviathan = null;
-    G._anchorJustOn = false; G._anchorWarned = false;
+    G.finished = false; G.shake = 0; G.rainT = 0; G.lumeT = 0; G.bloomT = 0; G.anchorT = 0; G.leviathan = null; G.colossus = null; G.lunarT = 0;
+    G._anchorJustOn = false; G._anchorWarned = false; G._lunarGrace = false; G._lunarWarned = false;
     G.player.grav = resolveGravSign(G.level, G.player, G); // sinal resolvido no ponto de spawn
     G.player._prevZoneSign = gravZoneOnlySign(G.level, G.player);
     G.boss = null;
@@ -4450,6 +5227,8 @@ if (typeof document !== "undefined") {
     if (G.tree) treeCyclePack();
     G.leviathan = G.level.boss7 ? makeLeviathan() : null;
     if (G.leviathan) leviathanCyclePack();
+    G.colossus = G.level.boss8 ? makeColossus() : null;
+    if (G.colossus) colossusCyclePack();
     if (G.level.boss) {
       G.boss = makeBoss(G.level.boss);
       const fl = G.level.plataformas.find((pl) => pl.x === 0 && pl.x + pl.w >= G.level.largura);
@@ -4540,6 +5319,11 @@ if (typeof document !== "undefined") {
       G._anchorJustOn = true; G._anchorWarned = false; // ativação voluntária aplica já
       sfx.ancora();
       burst(p.x + p.w / 2, p.y + p.h / 2, "#a8c8ff", 12, "spark");
+    } else if (id === "luar") {
+      G.lunarT = FORGE.LUNAR_TIME; // gravidade lunar 4s: saltos gigantes, queda lenta
+      G._lunarGrace = false; G._lunarWarned = false;
+      sfx.luar();
+      burst(p.x + p.w / 2, p.y + p.h / 2, "#dfe9ff", 12, "spark");
     } else if (id === "bandeira") { p.shield = true; }
     G.hand.splice(i, 1);
     G.hand.push(drawCard());
@@ -4565,6 +5349,7 @@ if (typeof document !== "undefined") {
   function hurt(fromX) {
     const p = G.player;
     if (p.invuln > 0 || p.dashT > 0 || p.surgeT > 0 || p.glideDashT > 0) return;
+    if (p.rail) { p.rail = null; p.railCd = 0.35; } // dano larga o carril
     if (p.shield) { p.shield = false; p.invuln = 1.2; sfx.card(); updateHud(); return; }
     sfx.hurt();
     if (p.rings > 0) { burst(p.x + p.w / 2, p.y, "#f5b301", 12); p.rings = 0; }
@@ -4588,7 +5373,12 @@ if (typeof document !== "undefined") {
       p.spawn = { x: G.level.inicio.x, y: G.level.inicio.y };
     }
     p.x = p.spawn.x; p.y = p.spawn.y; p.vx = 0; p.vy = 0; p.invuln = 1.5;
-    p.loop = null; p.onGround = false; p.standing = null;
+    p.loop = null; p.onGround = false; p.standing = null; p.rail = null; p.railCd = 0;
+    // arena do Colosso: respawn limpo (foles apagados, sem punho/faíscas)
+    if (G.colossus && !G.colossus.dead) {
+      G.colossus.state = "idle"; G.colossus.t = 1.6; G.colossus.fist = null; G.colossus.sparks = [];
+      G.colossus.bellows.forEach((b) => (b.litT = 0));
+    }
     // arena do Leviatã: o respawn repõe a gravidade normal e cancela a
     // inversão pendente (decisão §6.5 do brief da Fase 7)
     if (G.leviathan && !G.leviathan.dead) {
@@ -4763,6 +5553,12 @@ if (typeof document !== "undefined") {
       }
     }
     if (p.standing && p.standing.type === "calor") { p.y += p.standing.dyStep || 0; }
+    // Fase 8: prensas-martelo descem/subem em ciclo; quem está no topo viaja
+    for (const pr of L._presses || []) {
+      const ny = pr.y0 + pressDropAt(pr, G.time);
+      pr.dyStep = ny - pr.y; pr.y = ny;
+    }
+    if (p.standing && p.standing.type === "prensa") { p.y += p.standing.dyStep || 0; }
     // crostas temporárias: afundam com o peso e regeneram
     for (const c of L._crusts) {
       if (c.gone) {
@@ -4878,9 +5674,13 @@ if (typeof document !== "undefined") {
         p.trailT = 0.045;
         G.particles.push({ x: p.x + p.w / 2 - p.face * 14, y: p.y + p.h - 6, vx: -p.vx * 0.25, vy: -30 - Math.random() * 40, ttl: 0.35, cor: p.form === "fogo" ? "#ff8a3d" : "#ffd54d", kind: "spark" });
       }
-      if (p.swimming) {
+      if (p.rail) {
+        p.vy = 0; // o carril de íman segura a Faísca (viagem tratada no eixo X)
+      } else if (p.swimming) {
         p.vy += PHYS.GRAV * SWIM.GRAV_MULT * dt;
         if (p.vy > SWIM.MAX_SINK) p.vy = SWIM.MAX_SINK;
+      } else if (G.lunarT > 0 || G._lunarGrace) {
+        p.vy = lunarStepVy(p.vy, p.grav, dt); // Luar: magnitude reduzida nos dois sentidos
       } else {
         p.vy = gravStepVy(p.vy, p.grav, dt); // gravidade espelhada (grav=1: idêntico ao original)
       }
@@ -4903,7 +5703,11 @@ if (typeof document !== "undefined") {
     if (p.squash) p.squash *= Math.pow(0.0001, dt); // decai depressa para 0
     if (Math.abs(p.squash || 0) < 0.01) p.squash = 0;
 
-    if (p.swimming && p.buffer > 0) { // braçada: toque pulo para subir; junto à superfície, salta para fora
+    if (p.rail && p.buffer > 0) { // saltar do carril quando quiser
+      p.rail = null; p.railCd = 0.35; p._railMoved = false;
+      p.vy = jumpVelocity(p.grav, 0); p.buffer = 0; p.squash = -0.14; sfx.jump();
+      dust(p.x + p.w / 2, p.grav < 0 ? p.y : p.y + p.h, 4, p.grav);
+    } else if (p.swimming && p.buffer > 0) { // braçada: toque pulo para subir; junto à superfície, salta para fora
       const z = p.swimZone;
       p.vy = p.y + p.h < z.y + 46 ? -SWIM.LEAP : -SWIM.STROKE;
       p.buffer = 0; p.squash = -0.1; sfx.jump();
@@ -4914,11 +5718,31 @@ if (typeof document !== "undefined") {
       dust(p.x + p.w / 2, p.grav < 0 ? p.y : p.y + p.h, 4, p.grav);
     }
 
+    // Fase 8: viagem no carril de íman (posição ditada pelo segmento; segurar
+    // contra abranda a 40%, nunca inverte; no fim larga com impulso)
+    p._railMoved = false;
+    if (p.rail) {
+      const r = p.rail.r;
+      const dirX = Math.sign(r.x2 - r.x1) || 1;
+      const slow = dir !== 0 && dir !== dirX ? 0.4 : 1;
+      p.rail.s += railSpeedOf(r) * slow * dt;
+      const len = railLen(r);
+      if (p.rail.s >= len) {
+        p.rail = null; p.railCd = 0.35;
+        p.vx = dirX * railSpeedOf(r); p.vy = 0;
+      } else {
+        const pt = railPointAt(r, p.rail.s);
+        p.x = pt.x - p.w / 2; p.y = pt.y - p.h;
+        p.vx = dirX * railSpeedOf(r) * slow; p.vy = 0;
+        p.onGround = false; p.standing = null; p._railMoved = true;
+        if (Math.random() < 0.3) G.particles.push({ x: pt.x, y: pt.y, vx: -p.vx * 0.2, vy: 30, ttl: 0.25, cor: "#ffe27a", kind: "spark" });
+      }
+    }
     // eixo X
-    p.x += p.vx * dt;
+    if (!p._railMoved) p.x += p.vx * dt;
     if (p.x < 0) p.x = 0;
     if (p.x > L.largura - p.w) p.x = L.largura - p.w;
-    for (const s of solids()) {
+    for (const s of p._railMoved ? [] : solids()) {
       if (!overlap(p, s)) continue;
       if (interactBarrier(s)) continue;
       if (sideExempt(p, s, p.grav)) continue; // apoiado na face da superfície (ou a descer uma rampa): não bloqueia de lado
@@ -4933,6 +5757,12 @@ if (typeof document !== "undefined") {
         if (p.x < 0) p.x = 0;
         if (p.x > L.largura - p.w) p.x = L.largura - p.w;
       }
+    }
+    // Fase 8: tapete rolante empurra quem está em pé sobre ele
+    if (p.onGround && p.standing && p.standing.type === "tapete") {
+      p.x += beltPushOf(p.standing) * dt;
+      if (p.x < 0) p.x = 0;
+      if (p.x > L.largura - p.w) p.x = L.largura - p.w;
     }
     // eixo Y
     const wasGround = p.onGround;
@@ -4951,6 +5781,21 @@ if (typeof document !== "undefined") {
       for (const s of solids()) {
         const apoiado = p.grav > 0 ? Math.abs(p.y + p.h - s.y) < 2 : Math.abs(p.y - (s.y + s.h)) < 2;
         if (p.x + p.w > s.x && p.x < s.x + s.w && apoiado) { p.standing = s; break; }
+      }
+    }
+    // Fase 8: captura pelo carril de íman (centro dentro do raio de atração)
+    if (!p.rail && !p.swimming && (p.railCd || 0) <= 0 && L._railes && L._railes.length) {
+      const cx = p.x + p.w / 2, cy = p.y + p.h / 2;
+      for (const r of L._railes) {
+        if (railDistTo(r, cx, cy) <= FORGE.RAIL_CAPTURE) {
+          p.rail = { r, s: railClosestS(r, cx, cy) };
+          const pt = railPointAt(r, p.rail.s);
+          p.x = pt.x - p.w / 2; p.y = pt.y - p.h; p.vy = 0;
+          p.onGround = false; p.standing = null;
+          sfx.rail();
+          burst(pt.x, pt.y, "#ffe27a", 6, "spark");
+          break;
+        }
       }
     }
     // rampas: superfície inclinada de sentido único (pousa por cima, atravessa por baixo)
@@ -5023,6 +5868,7 @@ if (typeof document !== "undefined") {
           if (G.guardian && G.guardian.cyclePack === pk) G.guardian.cyclePack = null;
           if (G.tree && G.tree.cyclePack === pk) G.tree.cyclePack = null;
           if (G.leviathan && G.leviathan.cyclePack === pk) G.leviathan.cyclePack = null;
+          if (G.colossus && G.colossus.cyclePack === pk) G.colossus.cyclePack = null;
         }
       }
     }
@@ -5167,6 +6013,7 @@ if (typeof document !== "undefined") {
     updateNature(dt);
     // lua (Fase 7): cristais de gravidade, medusas e correntes de maré
     updateMoon(dt);
+    updateForge(dt);
     // espinhos
     for (const s of L.espinhos) {
       if (overlap(p, { x: s.x + 4, y: s.y + 6, w: s.w - 8, h: 12 })) hurt(s.x + s.w / 2);
@@ -5213,9 +6060,10 @@ if (typeof document !== "undefined") {
     updateGuardian(dt);
     updateTree(dt);
     updateLeviathan(dt);
+    updateColossus(dt);
     // bandeira final (nas arenas, só depois de o chefe cair)
     if (Math.abs(p.x + p.w / 2 - L.bandeira.x) < 30 && Math.abs(p.y + p.h - L.bandeira.y) < 170) {
-      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead))) { finishLevel(); return; }
+      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead))) { finishLevel(); return; }
     }
     // caiu
     if (outOfWorld(p)) respawn(true); // caiu para baixo ou para cima (WORLD_TOP)
@@ -6277,6 +7125,212 @@ if (typeof document !== "undefined") {
     }
   }
 
+  // ---------- Fase 8: forja (Luar, placas, prensas, carris) ----------
+  function updateForge(dt) {
+    const L = G.level, p = G.player;
+    if (!L || !p) return;
+    // Luar: telégrafo no último segundo; expiração a meio do ar tem graça
+    // até pousar (padrão da Âncora). Reduz a magnitude nos dois sentidos.
+    if (G.lunarT > 0) {
+      G.lunarT -= dt;
+      if (G.lunarT <= FORGE.LUNAR_WARN && !G._lunarWarned) { G._lunarWarned = true; sfx.lunarWarn(); }
+      if (G.lunarT <= 0) { G.lunarT = 0; if (!p.onGround && !p.swimming) G._lunarGrace = true; }
+    } else if (G._lunarGrace && p.onGround) G._lunarGrace = false;
+    if (p.railCd > 0) p.railCd -= dt;
+    // placas-forja: magoam só quentes (o aviso de 1,1s é a saída)
+    for (const pl of L._plates || []) {
+      if (plateStateAt(pl, G.time) !== "hot") continue;
+      const zone = { x: pl.x, y: pl.y - 6, w: pl.w, h: 12 };
+      if (overlap(p, zone)) hurt(pl.x + pl.w / 2);
+    }
+    // prensas: o martelo magoa a descer/segurar, nunca quem está no topo
+    for (const pr of L._presses || []) {
+      const st = pressStateAt(pr, G.time);
+      if (st !== pr._state) {
+        if (st === "down") { sfx.slam(); G.shake = Math.max(G.shake, 0.12); G.shakeMag = Math.max(G.shakeMag, 3); }
+        if (st === "hold" && pr._state === "down") burst(pr.x + pr.w / 2, pr.floorY, "#ffb066", 8, "spark");
+        pr._state = st;
+      }
+      if ((st === "down" || st === "hold") && p.standing !== pr && overlap(p, { x: pr.x, y: pr.y, w: pr.w, h: pr.h })) {
+        hurt(pr.x + pr.w / 2);
+      }
+    }
+  }
+
+  // ---------- chefe da Fase 8: Colosso de Ferro ----------
+  // Máquina: idle -> fistWarn (sombra marcada) -> fistSlam -> idle ->
+  // sparkWarn (marcas) -> sparks -> idle. Pisadas nos 2 foles sobreaquecem
+  // o núcleo: kneel abre o núcleo-estrela 3,6s (▼ pulsante) para 1 de 6
+  // pisadas. Contacto corporal empurra/ricochete sem magoar; só punho e
+  // faíscas magoam. Uma só aceleração: idle encurta à 2ª pisada.
+  function makeColossus() {
+    return {
+      hp: COLOSSUS.HP, state: "idle", t: 1.6, cycle: 0,
+      bellows: COLOSSUS.BELLOWS.map((b) => ({ x: b.x, y: b.y, litT: 0 })),
+      fist: null, sparks: [], invulnT: 0, flashT: 0, bob: 0,
+      cyclePack: null, stomps: 0, msgKey: "colossusHint", msgT: 3.6,
+      barW: 1, dead: false, stompedOnce: false, face: -1, kneelT: 0,
+    };
+  }
+  function colossusCyclePack() { // Luar garantido do lado do jogador + anéis repostos
+    const co = G.colossus, L = G.level;
+    if (!co) return;
+    if (co.cyclePack) { const i = L.pacotes.indexOf(co.cyclePack); if (i >= 0) L.pacotes.splice(i, 1); }
+    const pcx = G.player ? G.player.x + G.player.w / 2 : 480;
+    const px = pcx < 480 ? COLOSSUS.CYCLE_PACK_X[0] : COLOSSUS.CYCLE_PACK_X[1];
+    co.cyclePack = { x: px, y: COLOSSUS.CYCLE_PACK_Y, give: "luar", cd: 0, cycle: true };
+    L.pacotes.push(co.cyclePack);
+    for (const r of L.aneis) if (r.respawn) { r.got = false; r.respawnT = 0; }
+    co.cycle++;
+  }
+  function colossusFistRect(co) {
+    if (!co.fist) return null;
+    const C = COLOSSUS;
+    const f = co.fist;
+    let top;
+    if (f.phase === "down") top = C.FLOOR_Y - C.FIST_H - C.FIST_DROP + C.FIST_DROP * Math.min(1, f.t / C.FIST_DOWN);
+    else if (f.phase === "hold") top = C.FLOOR_Y - C.FIST_H;
+    else top = C.FLOOR_Y - C.FIST_H - C.FIST_DROP * Math.min(1, f.t / C.FIST_UP);
+    return { x: f.x - C.FIST_W / 2, y: top, w: C.FIST_W, h: C.FIST_H };
+  }
+  function colossusOpenCore(co) {
+    co.state = "kneel"; co.t = COLOSSUS.OPEN_TIME; co.kneelT = COLOSSUS.OPEN_TIME;
+    co.fist = null; co.sparks = [];
+    co.msgKey = "colossusOpen"; co.msgT = 2.4;
+    sfx.bellows();
+    burst(480, COLOSSUS.CORE_Y + COLOSSUS.CORE_H / 2, "#ffe27a", 18, "star");
+  }
+  function stompColossus() {
+    const co = G.colossus, p = G.player;
+    co.hp -= 1; co.stomps += 1;
+    co.flashT = 0.3; co.invulnT = COLOSSUS.INVULN_AFTER;
+    co.stompedOnce = true;
+    p.vy = bounceVy(COLOSSUS.BOUNCE, p.grav || 1); p.onGround = false; p.standing = null;
+    G.shake = 0.25; G.shakeMag = 6;
+    sfx.bossHit(); sfx.bossThud();
+    burst(480, COLOSSUS.CORE_Y + COLOSSUS.CORE_H / 2, "#ffe27a", 22, "star");
+    co.bellows.forEach((b) => (b.litT = 0));
+    if (co.hp <= 0) {
+      co.state = "morto"; co.t = 1.8; co.dead = true; co.fist = null; co.sparks = [];
+      co.msgKey = "colossusDown"; co.msgT = 2.4;
+      sfx.bossDie();
+      burst(480, COLOSSUS.CORE_Y + 27, "#ffe27a", 26); burst(480, COLOSSUS.CORE_Y + 27, "#ff8a3d", 18);
+      G.shake = 0.5; G.shakeMag = 8;
+    } else {
+      co.msgKey = ["colossusFive", "colossusFour", "colossusThree", "colossusTwo", "colossusOne"][COLOSSUS.HP - co.hp - 1] || "colossusOne";
+      co.msgT = 2.2;
+      co.state = "recover"; co.t = 0.9;
+      colossusCyclePack();
+    }
+  }
+  function updateColossus(dt) {
+    const co = G.colossus;
+    if (!co) return;
+    const C = COLOSSUS, p = G.player;
+    if (co.msgT > 0) co.msgT -= dt;
+    if (co.flashT > 0) co.flashT -= dt;
+    if (co.invulnT > 0) co.invulnT -= dt;
+    co.bob += dt;
+    co.barW += (co.hp / C.HP - co.barW) * Math.min(1, dt * 5);
+    co.face = p && p.x + p.w / 2 < 480 ? -1 : 1;
+    if (co.state === "morto") {
+      co.t -= dt;
+      if (co.t <= 0) { finishLevel(); }
+      return;
+    }
+    // foles: pisada bombeia (6s aceso); os dois acesos abrem o núcleo já
+    if (co.state !== "kneel") {
+      for (const b of co.bellows) {
+        if (b.litT > 0) b.litT -= dt;
+        const box = colossusBellowsBox(b);
+        const wide = { x: box.x - C.STOMP_MARGIN, y: box.y, w: box.w + C.STOMP_MARGIN * 2, h: box.h };
+        if (overlap(p, wide) && stompHit(p, wide, p.grav || 1, 40, 30)) {
+          b.litT = C.BELLOWS_TIME;
+          p.vy = bounceVy(560, p.grav || 1); p.onGround = false; p.standing = null;
+          sfx.bellows();
+          burst(b.x, b.y, "#ffb066", 10, "spark");
+          if (co.bellows.every((bb) => bb.litT > 0)) { colossusOpenCore(co); return; }
+        }
+      }
+    }
+    // núcleo: aberto pisável (hitbox generosa); fechado ricochete/empurra
+    const coreOpen = co.state === "kneel";
+    const core = colossusCoreBox(coreOpen);
+    const coreWide = { x: core.x - C.STOMP_MARGIN, y: core.y, w: core.w + C.STOMP_MARGIN * 2, h: core.h };
+    if (coreOpen && co.invulnT <= 0 && overlap(p, coreWide) && stompHit(p, coreWide, p.grav || 1, 40, 30)) { stompColossus(); return; }
+    if (overlap(p, core)) {
+      if (stompHit(p, coreWide, p.grav || 1, 40, 30)) { p.vy = bounceVy(560, p.grav || 1); p.onGround = false; }
+      else { const pcx = p.x + p.w / 2; p.x += (pcx < 480 ? -1 : 1) * 160 * dt; } // empurra sem magoar
+    }
+    co.t -= dt;
+    switch (co.state) {
+      case "idle": {
+        if (co.t <= 0) {
+          co.cycle++;
+          if (co.cycle % 2 === 1) {
+            co.state = "fistWarn"; co.t = C.FIST_WARN;
+            co.fist = { x: colossusFistTargetX(p.x + p.w / 2), phase: "warn", t: 0 };
+            co.msgKey = "colossusFist"; co.msgT = 1.6;
+            sfx.fistWarn();
+          } else {
+            co.state = "sparkWarn"; co.t = C.SPARK_WARN;
+            const cx = p.x + p.w / 2;
+            co.sparks = [-140, 0, 140].map((off) => ({ x: colossusSparkTargetX(cx + off), y: C.SPARK_Y, falling: false }));
+            co.msgKey = "colossusSpark"; co.msgT = 1.6;
+            sfx.sparkWarn();
+          }
+        }
+        break;
+      }
+      case "fistWarn": {
+        if (co.t <= 0) { co.state = "fistSlam"; co.fist.phase = "down"; co.fist.t = 0; }
+        break;
+      }
+      case "fistSlam": {
+        const f = co.fist;
+        f.t += dt;
+        if (f.phase === "down" && f.t >= C.FIST_DOWN) { f.phase = "hold"; f.t = 0; sfx.slam(); G.shake = Math.max(G.shake, 0.18); G.shakeMag = Math.max(G.shakeMag, 4); burst(f.x, C.FLOOR_Y, "#ffb066", 10, "spark"); }
+        else if (f.phase === "hold" && f.t >= C.FIST_HOLD) { f.phase = "up"; f.t = 0; }
+        else if (f.phase === "up" && f.t >= C.FIST_UP) { co.fist = null; co.state = "idle"; co.t = C.IDLE[colossusPhase(co.hp)]; }
+        if (co.fist && (f.phase === "down" || f.phase === "hold")) {
+          const rect = colossusFistRect(co);
+          if (rect && overlap(p, rect)) hurt(f.x);
+        }
+        break;
+      }
+      case "sparkWarn": {
+        if (co.t <= 0) { co.state = "sparks"; co.sparks.forEach((s) => (s.falling = true)); }
+        break;
+      }
+      case "sparks": {
+        let alive = false;
+        for (const s of co.sparks) {
+          if (!s.falling) continue;
+          s.y += C.SPARK_FALL * dt;
+          if (s.y >= C.FLOOR_Y) { s.falling = false; burst(s.x, C.FLOOR_Y, "#ffe27a", 5, "spark"); continue; }
+          alive = true;
+          if (overlap(p, { x: s.x - C.SPARK_R, y: s.y - C.SPARK_R, w: C.SPARK_R * 2, h: C.SPARK_R * 2 })) hurt(s.x);
+        }
+        if (!alive) { co.sparks = []; co.state = "idle"; co.t = C.IDLE[colossusPhase(co.hp)]; }
+        break;
+      }
+      case "kneel": {
+        co.kneelT = co.t;
+        if (co.t <= 0) {
+          co.state = "idle"; co.t = C.IDLE[colossusPhase(co.hp)];
+          co.bellows.forEach((b) => (b.litT = 0));
+          co.msgKey = "colossusClosed"; co.msgT = 1.8;
+          colossusCyclePack();
+        }
+        break;
+      }
+      case "recover": {
+        if (co.t <= 0) { co.state = "idle"; co.t = C.IDLE[colossusPhase(co.hp)]; }
+        break;
+      }
+    }
+  }
+
   // ---------- chefe da Fase 7: Leviatã Lunar ----------
   // Máquina: submerso -> emergeWarn (bolhas/sombra) -> emerge -> spitWarn
   // (recua + mira) -> cospe (jatos espelhados) -> baixa (janela de pisada)
@@ -6632,10 +7686,16 @@ if (typeof document !== "undefined") {
     marPrata:  { sky: ["#10243d", "#3a6a8c"], far: "#2c5570", mid: "#1e3f56", plat: "#5a6a72", platDark: "#3f4c54", platTop: "#d8e8ee", platTopDark: "#a8c2cc", sun: "#ffffff", glow: "rgba(210,235,255,.55)" },
     temploMare:{ sky: ["#0d2b33", "#2c5f5a"], far: "#1e4a44", mid: "#143630", plat: "#6a5a3b", platDark: "#4c3f28", platTop: "#e8cf8a", platTopDark: "#b89a4e", sun: "#fff3b0", glow: "rgba(255,230,160,.5)" },
     arenaLeviata:{ sky: ["#081226", "#1e3a6e"], far: "#16294d", mid: "#0e1c38", plat: "#2c4468", platDark: "#1b2c47", platTop: "#8fd8e8", platTopDark: "#5a9ec4", sun: "#eaf6ff", glow: "rgba(150,210,255,.55)" },
+    portasForja:{ sky: ["#1a1210", "#4a2a1a"], far: "#33201a", mid: "#241612", plat: "#5c4638", platDark: "#3f2f24", platTop: "#c49a6a", platTopDark: "#96754c", sun: "#ffb03d", glow: "rgba(255,150,70,.55)" },
+    rioMetal:   { sky: ["#241014", "#6e2a1a"], far: "#45202a", mid: "#2e141c", plat: "#5c3a34", platDark: "#3e2620", platTop: "#d88a5a", platTopDark: "#a8633c", sun: "#ffd54d", glow: "rgba(255,160,70,.6)" },
+    bigorna:    { sky: ["#141c2e", "#3a4a6e"], far: "#26334d", mid: "#1a2438", plat: "#4a5468", platDark: "#333d4f", platTop: "#c8d8ea", platTopDark: "#93a9c4", sun: "#ffe9b0", glow: "rgba(255,220,150,.5)" },
+    coracaoEstrela:{ sky: ["#1c1030", "#5a2a4a"], far: "#3a1e3d", mid: "#28142c", plat: "#5c3a4a", platDark: "#3e2633", platTop: "#ffb066", platTopDark: "#c4743c", sun: "#ffe27a", glow: "rgba(255,210,110,.6)" },
+    arenaColosso:{ sky: ["#120d0a", "#3d2416"], far: "#2c1a12", mid: "#1e120c", plat: "#5c4638", platDark: "#3f2f24", platTop: "#ffb066", platTopDark: "#c4743c", sun: "#ffd54d", glow: "rgba(255,170,80,.6)" },
   };
   const CRYSTAL_THEMES = { quartzo: 1, espelhos: 1, abismo: 1, catedral: 1, guardiao: 1 };
   const NATURE_THEMES = { sementes: 1, estacoes: 1, raizes: 1, coracao: 1, arvore: 1 };
   const MOON_THEMES = { praiaLua: 1, grutaLua: 1, marPrata: 1, temploMare: 1, arenaLeviata: 1 };
+  const FORGE_THEMES = { portasForja: 1, rioMetal: 1, bigorna: 1, coracaoEstrela: 1, arenaColosso: 1 };
 
   // caches de desenho: tudo o que é estático é pré-renderizado uma vez
   const _cache = {};
@@ -6737,6 +7797,28 @@ if (typeof document !== "undefined") {
           for (let i = 0; i < 20; i++) { g.beginPath(); g.arc(rnd(i * 19) * 512, 400 + rnd(i * 7) * 120, 1.8, 0, 7); g.fill(); }
           g.fillStyle = th.far;
         }
+      } else if (FORGE_THEMES[tema]) { // Forja das Estrelas: fábricas, chaminés e engrenagens ao longe
+        for (let i = 0; i < 4; i++) { // chaminés com fumo
+          const x = 36 + i * 128 + rnd(i * 7) * 26, h = 200 + rnd(i * 11) * 150, w = 24 + rnd(i * 3) * 10;
+          g.fillRect(x, VH - h, w, h);
+          g.fillRect(x - 5, VH - h - 12, w + 10, 12);
+          g.fillStyle = "rgba(255,170,90,.5)"; // janelas acesas da fábrica
+          for (let k = 0; k < 3; k++) g.fillRect(x + 4 + rnd(i * 13 + k) * (w - 10), VH - h + 30 + k * 46, 5, 7);
+          g.fillStyle = th.far;
+          g.fillStyle = "rgba(200,190,180,.28)"; // fumo
+          for (let k = 0; k < 3; k++) { g.beginPath(); g.arc(x + w / 2 + k * 9, VH - h - 24 - k * 20, 10 + k * 6, 0, 7); g.fill(); }
+          g.fillStyle = th.far;
+        }
+        for (let i = 0; i < 3; i++) { // engrenagens gigantes
+          const x = 90 + i * 170 + rnd(i * 17) * 30, y = 150 + rnd(i * 5) * 110, r = 34 + rnd(i * 3) * 20;
+          g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+          for (let k = 0; k < 8; k++) { const a = (k / 8) * Math.PI * 2; g.fillRect(x + Math.cos(a) * r - 5, y + Math.sin(a) * r - 5, 10, 10); }
+          g.fillStyle = "rgba(255,210,120,.35)"; g.beginPath(); g.arc(x, y, r * 0.34, 0, 7); g.fill();
+          g.fillStyle = th.far;
+        }
+        g.beginPath(); g.moveTo(0, VH); // telhados da fábrica
+        for (let x = 0; x <= 512; x += 64) g.lineTo(x, 430 - rnd(x + 21) * 40);
+        g.lineTo(512, VH); g.closePath(); g.fill();
       } else if (NATURE_THEMES[tema]) { // floresta: troncos altos e copas sobrepostas
         for (let i = 0; i < 5; i++) {
           const x = 40 + i * 104 + rnd(i * 7) * 30, h = 240 + rnd(i * 3) * 120;
@@ -7003,6 +8085,21 @@ if (typeof document !== "undefined") {
           for (let i = 0; i < 6; i++) { g.beginPath(); g.ellipse(30 + rnd(i * 29) * 330, VH - 12 - rnd(i * 7) * 10, 5.5, 3.4, 0.4, 0, 7); g.fill(); }
           g.fillStyle = th.mid;
         }
+      } else if (FORGE_THEMES[tema]) { // bigornas, engrenagens e brasas próximas
+        g.fillRect(0, VH - 24, 384, 24);
+        for (let i = 0; i < 4; i++) { // bigornas
+          const x = 30 + i * 96 + rnd(i * 7) * 20, y = VH - 24;
+          g.fillRect(x - 20, y - 8, 40, 8);
+          g.beginPath(); g.moveTo(x - 14, y - 8); g.lineTo(x - 7, y - 20); g.lineTo(x + 18, y - 20); g.lineTo(x + 24, y - 15); g.lineTo(x + 7, y - 8); g.closePath(); g.fill();
+        }
+        for (let i = 0; i < 3; i++) { // engrenagens no chão
+          const x = 66 + i * 128 + rnd(i * 11) * 18, r = 13 + rnd(i * 3) * 7;
+          g.beginPath(); g.arc(x, VH - 20, r, 0, 7); g.fill();
+          for (let k = 0; k < 7; k++) { const a = (k / 7) * Math.PI * 2; g.fillRect(x + Math.cos(a) * r - 3.4, VH - 20 + Math.sin(a) * r - 3.4, 6.8, 6.8); }
+        }
+        g.fillStyle = "rgba(255,170,80,.8)"; // brasas no chão
+        for (let i = 0; i < 9; i++) { g.beginPath(); g.arc(16 + rnd(i * 31) * 350, VH - 8 - rnd(i * 7) * 12, 2.2, 0, 7); g.fill(); }
+        g.fillStyle = th.mid;
       } else if (NATURE_THEMES[tema]) { // arbustos, flores e raízes próximas
         g.fillRect(0, VH - 26, 384, 26);
         for (let i = 0; i < 8; i++) {
@@ -7205,6 +8302,16 @@ if (typeof document !== "undefined") {
       ctx.beginPath(); ctx.arc(mx - 11, my - 7, 7, 0, 7); ctx.arc(mx + 9, my + 11, 5.4, 0, 7); ctx.arc(mx + 14, my - 13, 4, 0, 7); ctx.fill();
       ctx.strokeStyle = "rgba(230,242,255,.4)"; ctx.lineWidth = 2.4; // halo a respirar
       ctx.beginPath(); ctx.arc(mx, my, 46 + Math.sin(t * 0.8) * 2, 0, 7); ctx.stroke();
+    } else if (FORGE_THEMES[tema]) { // estrela-mãe da forja a pulsar sobre as chaminés
+      drawLayer(starTile(), 0.12, 0);
+      const mx = 792 - mod(G.cam.x * 0.03, 80), my = 88;
+      drawGlow(mx, my, 150, th.glow, 0.95);
+      ctx.fillStyle = th.sun;
+      starGlyph(mx, my, 34 + Math.sin(t * 1.6) * 2.4, t * 0.25); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.8)";
+      starGlyph(mx, my, 18, t * 0.25 + 0.3); ctx.fill();
+      ctx.strokeStyle = "rgba(255,220,150,.45)"; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.arc(mx, my, 48 + Math.sin(t * 0.9) * 2.4, 0, 7); ctx.stroke();
     } else if (tema === "fortaleza" || tema === "noite") {
       drawLayer(starTile(), 0.12, 0);
       const mx = 800 - mod(G.cam.x * 0.03, 80), my = 84;
@@ -7225,7 +8332,7 @@ if (typeof document !== "undefined") {
     drawLayer(farTile(tema, th), 0.25, 0);
     // nuvens a derivar devagar, espaçadas de forma determinística:
     // várias já visíveis no primeiro ecrã de cada fase (incl. arranque da Fase 1)
-    const nClouds = CRYSTAL_THEMES[tema] ? 0 : (tema === "fortaleza" || MOON_THEMES[tema]) ? 2 : 6;
+    const nClouds = CRYSTAL_THEMES[tema] ? 0 : (tema === "fortaleza" || MOON_THEMES[tema] || FORGE_THEMES[tema]) ? 2 : 6;
     const span = VW + 360, spacing = span / nClouds;
     for (let i = 0; i < nClouds; i++) {
       const sp = cloudSprite(i % 3);
@@ -7233,7 +8340,7 @@ if (typeof document !== "undefined") {
       const x = mod(i * spacing + 60 - G.cam.x * 0.3 - drift, span) - 180;
       const y = 20 + ((i * 47) % 96);
       const sc = 0.85 + (i % 3) * 0.16;
-      ctx.globalAlpha = tema === "fortaleza" ? 0.22 : MOON_THEMES[tema] ? 0.32 : tema === "arena" ? 0.55 : 0.97;
+      ctx.globalAlpha = tema === "fortaleza" ? 0.22 : (MOON_THEMES[tema] || FORGE_THEMES[tema]) ? 0.32 : tema === "arena" ? 0.55 : 0.97;
       ctx.drawImage(sp, x, y, sp.width * sc, sp.height * sc);
     }
     ctx.globalAlpha = 1;
@@ -7258,6 +8365,18 @@ if (typeof document !== "undefined") {
         ctx.globalAlpha = 0.3 + 0.5 * Math.abs(Math.sin(t * 1.5 + seed));
         ctx.fillStyle = cols[i % 4];
         ctx.beginPath(); ctx.arc(x, y, 1.9, 0, 7); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    } else if (FORGE_THEMES[tema]) { // faíscas e brasas a subir da forja
+      const cols = ["#ffe27a", "#ffb066", "#ff8a3d", "#fff3c8"];
+      for (let i = 0; i < 24; i++) {
+        const seed = i * 43.7;
+        const x = mod(rnd(seed) * VW + Math.sin(t * 1.1 + seed) * 20, VW);
+        const y = mod(rnd(seed + 1) * VH - t * (14 + rnd(seed + 2) * 16), VH);
+        ctx.globalAlpha = 0.35 + 0.55 * Math.abs(Math.sin(t * 2 + seed));
+        ctx.fillStyle = cols[i % 4];
+        if (i % 5 === 0) { starGlyph(x, y, 3, t * 3 + seed); ctx.fill(); }
+        else { ctx.beginPath(); ctx.arc(x, y, 1.9, 0, 7); ctx.fill(); }
       }
       ctx.globalAlpha = 1;
     } else if (NATURE_THEMES[tema]) { // pétalas e folhas a cair na floresta
@@ -7421,6 +8540,7 @@ if (typeof document !== "undefined") {
     else if (id === "lume") { ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(6, -2); ctx.lineTo(0, 11); ctx.lineTo(-6, -2); ctx.closePath(); ctx.fill(); ctx.beginPath(); ctx.moveTo(-11, -9); ctx.lineTo(-8, -6); ctx.moveTo(11, -9); ctx.lineTo(8, -6); ctx.moveTo(-12, 1); ctx.lineTo(-8, 1); ctx.moveTo(12, 1); ctx.lineTo(8, 1); ctx.stroke(); }
     else if (id === "ancora") { ctx.beginPath(); ctx.arc(0, -8, 3, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0, -5); ctx.lineTo(0, 10); ctx.moveTo(-6, -2); ctx.lineTo(6, -2); ctx.moveTo(-8, 3); ctx.quadraticCurveTo(-8, 10, 0, 10); ctx.quadraticCurveTo(8, 10, 8, 3); ctx.moveTo(-8, 3); ctx.lineTo(-10.5, 6); ctx.moveTo(8, 3); ctx.lineTo(10.5, 6); ctx.stroke(); }
     else if (id === "florescer") { for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * (Math.PI * 2 / 5); ctx.beginPath(); ctx.ellipse(Math.cos(a) * 5.4, Math.sin(a) * 5.4, 4.6, 3, a, 0, 7); ctx.fill(); } ctx.beginPath(); ctx.arc(0, 0, 3, 0, 7); ctx.fill(); ctx.beginPath(); ctx.moveTo(0, 8); ctx.lineTo(0, 12); ctx.stroke(); }
+    else if (id === "luar") { ctx.beginPath(); ctx.arc(0, 0, 9, Math.PI * 0.35, Math.PI * 1.65); ctx.arc(4.4, -1, 7.2, Math.PI * 1.55, Math.PI * 0.45, true); ctx.closePath(); ctx.fill(); starGlyph(7.6, -7.4, 3.6, 0.4); ctx.fill(); }
     else { ctx.font = "bold 15px system-ui"; ctx.textAlign = "center"; ctx.fillText("?", 0, 5); }
     ctx.restore();
   }
@@ -7496,8 +8616,10 @@ if (typeof document !== "undefined") {
     seg(() => { for (const hz of L.perigos) {
       if (!vis(hz.x, hz.w)) continue;
       if (hz.tipo === "lava") {
+        const forgeMetal = FORGE_THEMES[L.tema]; // Fase 8: metal fundido (pele de forja)
         const grd = ctx.createLinearGradient(0, hz.y, 0, hz.y + hz.h);
-        grd.addColorStop(0, "#ffb03d"); grd.addColorStop(0.25, "#f06423"); grd.addColorStop(1, "#a82e12");
+        if (forgeMetal) { grd.addColorStop(0, "#fff3c8"); grd.addColorStop(0.2, "#ffd54d"); grd.addColorStop(0.55, "#ff8a3d"); grd.addColorStop(1, "#c94f1e"); }
+        else { grd.addColorStop(0, "#ffb03d"); grd.addColorStop(0.25, "#f06423"); grd.addColorStop(1, "#a82e12"); }
         ctx.fillStyle = grd;
         ctx.beginPath(); ctx.moveTo(hz.x, hz.y + 8);
         for (let x = hz.x; x <= hz.x + hz.w; x += 24) ctx.lineTo(x, hz.y + 8 + Math.sin(t * 3 + x * 0.06) * 4);
@@ -7508,6 +8630,14 @@ if (typeof document !== "undefined") {
           const by = hz.y + 16 + mod(rnd(i * 7 + hz.x) * 60 + t * 12, 60);
           ctx.fillStyle = "rgba(255,220,150,.75)";
           ctx.beginPath(); ctx.arc(bx, by, 3 + Math.sin(t * 4 + i) * 1.2, 0, 7); ctx.fill();
+        }
+        if (forgeMetal) { // faíscas a saltar do metal fundido
+          ctx.fillStyle = "#ffe27a";
+          for (let i = 0; i < Math.floor(hz.w / 90); i++) {
+            const sx = hz.x + 40 + i * 90 + Math.sin(t * 3 + i * 13) * 12;
+            const sy = hz.y + 4 - mod(rnd(i * 11 + hz.x) * 40 + t * 46, 44);
+            starGlyph(sx, sy, 3.2, t * 3 + i); ctx.fill();
+          }
         }
       } else { // água
         const grd = ctx.createLinearGradient(0, hz.y, 0, hz.y + hz.h);
@@ -7655,6 +8785,7 @@ if (typeof document !== "undefined") {
     seg(() => drawCrystalWorld(t, vis));
     seg(() => drawNatureWorld(t, vis)); // fantasmas das vinhas/estações e totens (Fase 6)
     seg(() => drawMoonWorld(t, vis)); // zonas de gravidade, marés e cristais lunares (Fase 7)
+    seg(() => drawForgeWorld(t, vis)); // carris de íman (Fase 8)
     // plataformas
     for (const s of solids()) { if (vis(s.x, s.w)) seg(() => drawPlat(s, th, t, L.tema)); }
     // rampas e loops (peças de pista do pacote velocidade)
@@ -7718,7 +8849,7 @@ if (typeof document !== "undefined") {
     // bandeira final a ondular (na arena, só aparece quando o golem cai)
     seg(() => {
     const b = L.bandeira;
-    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead))) {
+    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead))) {
       drawGlow(b.x + 16, b.y - 92, 52, "rgba(255,220,120,.45)", 0.7);
       ctx.strokeStyle = "#37474f"; ctx.lineWidth = 4.4; ctx.lineCap = "round";
       ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - 112); ctx.stroke();
@@ -7972,6 +9103,7 @@ if (typeof document !== "undefined") {
     seg(() => drawGuardian(t));
     seg(() => drawTree(t));
     seg(() => drawLeviathan(t));
+    seg(() => drawColossus(t));
     seg(() => drawBeams(t)); // feixes por cima do chefe, atrás do jogador
     // fantasmas do dash (atrás do jogador)
     seg(() => {
@@ -8009,6 +9141,7 @@ if (typeof document !== "undefined") {
     seg(() => drawBossProjectiles(t)); // brasas e ondas por cima, bem visíveis
     seg(() => drawSerpentJets(t));
     seg(() => drawLeviathanJets(t));
+    seg(() => drawColossusSparks(t));
     seg(() => drawPhoenixEmbers(t));
     seg(() => drawEagleFeathers(t));
     // chuva da carta Chuva: riscos a cair na zona à volta do jogador
@@ -8589,7 +9722,8 @@ if (typeof document !== "undefined") {
   }
   function drawLeviathanBar() {
     const lv = G.leviathan;
-    if (!lv || G.screen !== "game") return;
+    if (!lv) { drawColossusBar(); return; }
+    if (G.screen !== "game") return;
     const w = 430, x = (VW - w) / 2, y = 12;
     ctx.fillStyle = "rgba(8,18,38,.55)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
     ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
@@ -8708,6 +9842,219 @@ if (typeof document !== "undefined") {
       ctx.fillStyle = "rgba(255,243,214,.94)"; roundRect((VW - mw) / 2, y + 48, mw, 30, 9); ctx.fill();
       ctx.strokeStyle = "#c9a35f"; ctx.lineWidth = 2; ctx.stroke();
       ctx.fillStyle = "#5a3d08"; ctx.fillText(msg, VW / 2, y + 69);
+    }
+  }
+
+  // ---------- Fase 8: desenho da forja e do Colosso ----------
+  function drawForgeWorld(t, vis) { // carris de íman estelar
+    const L = G.level;
+    if (!L || !L._railes) return;
+    const p = G.player;
+    for (const r of L._railes) {
+      if (![r.x1, r.y1, r.x2, r.y2].every(Number.isFinite)) continue;
+      if (!vis(Math.min(r.x1, r.x2) - 40, Math.abs(r.x2 - r.x1) + 80)) continue;
+      const len = railLen(r);
+      const near = p && railDistTo(r, p.x + p.w / 2, p.y + p.h / 2) <= 70;
+      const riding = p && p.rail && p.rail.r === r;
+      // linha dupla: base escura + núcleo luminoso
+      ctx.lineCap = "round";
+      ctx.strokeStyle = "rgba(40,30,24,.85)"; ctx.lineWidth = 7;
+      ctx.beginPath(); ctx.moveTo(r.x1, r.y1); ctx.lineTo(r.x2, r.y2); ctx.stroke();
+      ctx.strokeStyle = riding ? "#ffe27a" : near ? "#ffd54d" : "#c8a86a"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(r.x1, r.y1); ctx.lineTo(r.x2, r.y2); ctx.stroke();
+      // chevrons a correr na direção da viagem
+      const off = mod(t * railSpeedOf(r) * 0.55, 46);
+      ctx.fillStyle = riding || near ? "#fff3c8" : "rgba(255,213,77,.75)";
+      for (let s = off + 10; s < len - 6; s += 46) {
+        const pt = railPointAt(r, s);
+        const pt2 = railPointAt(r, Math.min(len, s + 12));
+        const ang = Math.atan2(pt2.y - pt.y, pt2.x - pt.x);
+        ctx.save(); ctx.translate(pt.x, pt.y); ctx.rotate(ang);
+        ctx.beginPath(); ctx.moveTo(-4, -5); ctx.lineTo(5, 0); ctx.lineTo(-4, 5); ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
+      // postes-íman nas pontas
+      for (const [ex, ey] of [[r.x1, r.y1], [r.x2, r.y2]]) {
+        drawGlow(ex, ey, 26, "rgba(255,220,120,.5)", near || riding ? 0.95 : 0.6);
+        ctx.fillStyle = "#8a6a3a"; ctx.beginPath(); ctx.arc(ex, ey, 6.4, 0, 7); ctx.fill();
+        ctx.fillStyle = "#ffe27a"; starGlyph(ex, ey, 4.4, t * 2); ctx.fill();
+      }
+    }
+  }
+  function drawColossusSparks(t) { // marcas de telegrafia + faíscas a cair (por cima do jogador)
+    const co = G.colossus;
+    if (!co) return;
+    const C = COLOSSUS;
+    if (co.state === "sparkWarn") {
+      for (const s of co.sparks) {
+        ctx.strokeStyle = `rgba(255,120,60,${0.55 + Math.sin(t * 12) * 0.3})`; ctx.lineWidth = 2;
+        ctx.setLineDash([5, 6]);
+        ctx.beginPath(); ctx.moveTo(s.x, C.SPARK_Y); ctx.lineTo(s.x, C.FLOOR_Y); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = "#ff8a3d"; ctx.font = "bold 16px system-ui"; ctx.textAlign = "center";
+        ctx.fillText("✕", s.x, C.FLOOR_Y - 8);
+        drawGlow(s.x, C.SPARK_Y, 20, "rgba(255,210,110,.6)", 0.8);
+      }
+    }
+    if (co.state === "sparks") {
+      for (const s of co.sparks) {
+        if (!s.falling) continue;
+        drawGlow(s.x, s.y, 30, "rgba(255,200,90,.65)", 0.9);
+        ctx.strokeStyle = "rgba(255,180,80,.7)"; ctx.lineWidth = 3; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(s.x, s.y - 26); ctx.lineTo(s.x, s.y); ctx.stroke();
+        ctx.fillStyle = "#fff3c8"; starGlyph(s.x, s.y, C.SPARK_R, t * 6); ctx.fill();
+        ctx.fillStyle = "#ffd54d"; starGlyph(s.x, s.y, C.SPARK_R * 0.6, t * 6 + 0.4); ctx.fill();
+      }
+    }
+  }
+  function drawColossus(t) {
+    const co = G.colossus;
+    if (!co) return;
+    const C = COLOSSUS, p = G.player;
+    const morto = co.state === "morto";
+    const kneel = co.state === "kneel";
+    const sink = morto ? (1.8 - Math.max(0, co.t)) * 10 : 0;
+    const drop = (kneel ? 26 : 0) + sink + Math.sin(co.bob * 1.6) * 2;
+    const flash = co.flashT > 0;
+    const core = colossusCoreBox(kneel);
+    const coreCx = 480, coreCy = core.y + core.h / 2;
+    // sombra no chão
+    ctx.fillStyle = "rgba(12,8,6,.35)";
+    ctx.beginPath(); ctx.ellipse(480, C.FLOOR_Y + 4, 130, 8, 0, 0, 7); ctx.fill();
+    ctx.save();
+    if (morto) ctx.globalAlpha = Math.max(0.2, co.t / 1.8);
+    // pernas de ferro (atrás da bigorna, espreitam dos lados)
+    ctx.fillStyle = flash ? "#d8dee8" : "#4c545f";
+    roundRect(392, 372 + drop * 0.4, 30, 88, 8); ctx.fill();
+    roundRect(538, 372 + drop * 0.4, 30, 88, 8); ctx.fill();
+    ctx.fillStyle = "#39414c";
+    roundRect(386, 446, 42, 14, 5); ctx.fill(); roundRect(532, 446, 42, 14, 5); ctx.fill();
+    // torso maciço
+    const tg = ctx.createLinearGradient(400, 180 + drop, 400, 400 + drop);
+    tg.addColorStop(0, flash ? "#eef2f8" : "#8a95a5"); tg.addColorStop(0.55, flash ? "#d8dee8" : "#626e7d"); tg.addColorStop(1, flash ? "#c2cad6" : "#48545f");
+    ctx.fillStyle = tg;
+    ctx.beginPath();
+    ctx.moveTo(412, 398 + drop); ctx.lineTo(402, 250 + drop); ctx.quadraticCurveTo(404, 196 + drop, 448, 186 + drop);
+    ctx.lineTo(512, 186 + drop); ctx.quadraticCurveTo(556, 196 + drop, 558, 250 + drop);
+    ctx.lineTo(548, 398 + drop); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "rgba(16,12,10,.5)"; ctx.lineWidth = 2.6; ctx.stroke();
+    // placas do peito + rebites
+    ctx.strokeStyle = "rgba(20,16,12,.4)"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(404, 268 + drop); ctx.lineTo(556, 268 + drop); ctx.moveTo(480, 190 + drop); ctx.lineTo(480, 262 + drop); ctx.stroke();
+    ctx.fillStyle = "#39414c";
+    for (const [rx, ry] of [[420, 210], [540, 210], [420, 250], [540, 250], [430, 380], [530, 380]]) { ctx.beginPath(); ctx.arc(rx, ry + drop, 3.4, 0, 7); ctx.fill(); }
+    // núcleo-estrela no peito
+    drawGlow(coreCx, coreCy, kneel ? 120 : 56, kneel ? "rgba(255,220,110,.7)" : "rgba(255,150,70,.35)", kneel ? 0.95 : 0.55);
+    ctx.fillStyle = kneel ? "#fff3c8" : "#8a6a4a";
+    starGlyph(coreCx, coreCy, kneel ? 30 : 20, kneel ? t * 2.2 : 0.3); ctx.fill();
+    ctx.fillStyle = kneel ? "#ffd54d" : "#6e5638";
+    starGlyph(coreCx, coreCy, kneel ? 20 : 13, kneel ? t * 2.2 + 0.4 : 0.3); ctx.fill();
+    if (kneel) { // anel de tempo da janela + ▼ pulsante de ensino
+      const frac = Math.max(0, Math.min(1, co.kneelT / C.OPEN_TIME));
+      ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 3.4; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.arc(coreCx, coreCy, 42, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac); ctx.stroke();
+      ctx.fillStyle = "#ffffff"; ctx.font = "bold 24px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("▼", coreCx, core.y - 14 + Math.sin(t * 8) * 3.4);
+    }
+    // cabeça com olhos de brasa
+    ctx.fillStyle = flash ? "#eef2f8" : "#77828f";
+    roundRect(446, 138 + drop, 68, 50, 12); ctx.fill();
+    ctx.strokeStyle = "rgba(16,12,10,.5)"; ctx.lineWidth = 2.4; ctx.stroke();
+    ctx.fillStyle = "#5a4636"; // coroa de chaminés
+    for (const dx of [-20, 0, 20]) { ctx.beginPath(); ctx.moveTo(480 + dx - 7, 140 + drop); ctx.lineTo(480 + dx, 124 + drop); ctx.lineTo(480 + dx + 7, 140 + drop); ctx.fill(); }
+    if (morto) {
+      ctx.strokeStyle = "#241522"; ctx.lineWidth = 2.6; ctx.lineCap = "round";
+      for (const ex of [466, 494]) { ctx.beginPath(); ctx.moveTo(ex - 4, 156 + drop); ctx.lineTo(ex + 4, 164 + drop); ctx.moveTo(ex + 4, 156 + drop); ctx.lineTo(ex - 4, 164 + drop); ctx.stroke(); }
+    } else {
+      drawGlow(480, 160 + drop, 34, "rgba(255,150,70,.5)", 0.7);
+      ctx.fillStyle = kneel ? "#ffffff" : "#ffb03d";
+      ctx.beginPath(); ctx.arc(466 + co.face * 2, 160 + drop, 4.6, 0, 7); ctx.arc(494 + co.face * 2, 160 + drop, 4.6, 0, 7); ctx.fill();
+      ctx.strokeStyle = "#241522"; ctx.lineWidth = 2.8; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(458, 150 + drop); ctx.lineTo(472, 154 + drop); ctx.moveTo(502, 150 + drop); ctx.lineTo(488, 154 + drop); ctx.stroke();
+    }
+    ctx.fillStyle = "#241522"; roundRect(468, 174 + drop, 24, 7, 3); ctx.fill();
+    // braço do punho (telegrafia + martelada) ou braços em repouso
+    const fistRect = colossusFistRect(co);
+    const fistSide = co.fist ? (co.fist.x < 480 ? -1 : 1) : 0;
+    for (const side of [-1, 1]) {
+      const sx = 480 + side * 72, sy = 220 + drop;
+      if (co.fist && side === fistSide) {
+        const fx = co.fist.x;
+        const fy = co.state === "fistWarn" ? 210 + drop : fistRect.y + 20;
+        ctx.strokeStyle = flash ? "#d8dee8" : "#626e7d"; ctx.lineWidth = 22; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(sx, sy); ctx.quadraticCurveTo(sx + side * 46, 240 + drop, fx, fy); ctx.stroke();
+      } else {
+        ctx.strokeStyle = flash ? "#d8dee8" : "#626e7d"; ctx.lineWidth = 22; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(sx, sy); ctx.quadraticCurveTo(sx + side * 30, 300 + drop, sx + side * 18, 356 + drop); ctx.stroke();
+        ctx.fillStyle = "#48545f"; ctx.beginPath(); ctx.arc(sx + side * 18, 362 + drop, 15, 0, 7); ctx.fill();
+      }
+    }
+    if (co.state === "fistWarn" && co.fist) { // sombra marcada + aviso
+      const fx = co.fist.x;
+      ctx.fillStyle = `rgba(255,70,40,${0.3 + Math.sin(t * 12) * 0.12})`;
+      roundRect(fx - C.FIST_W / 2, C.FLOOR_Y - 6, C.FIST_W, 10, 5); ctx.fill();
+      ctx.strokeStyle = "rgba(255,120,60,.9)"; ctx.lineWidth = 2;
+      ctx.strokeRect(fx - C.FIST_W / 2, C.FLOOR_Y - 6, C.FIST_W, 10);
+      ctx.fillStyle = "#ffffff"; ctx.font = "bold 20px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("⚠", fx, C.FLOOR_Y - 16 + Math.sin(t * 10) * 2.4);
+      ctx.fillStyle = "#48545f"; // punho erguido a tremer
+      const sh = Math.sin(t * 30) * 2;
+      roundRect(fx - C.FIST_W / 2 + sh, 170 + drop, C.FIST_W, 56, 12); ctx.fill();
+      ctx.fillStyle = "#ffb066"; roundRect(fx - C.FIST_W / 2 + 8 + sh, 214 + drop, C.FIST_W - 16, 8, 3); ctx.fill();
+    }
+    if (co.state === "fistSlam" && fistRect) {
+      ctx.fillStyle = "rgba(12,8,6,.35)";
+      roundRect(fistRect.x - 4, C.FLOOR_Y - 4, fistRect.w + 8, 8, 4); ctx.fill();
+      const fg = ctx.createLinearGradient(fistRect.x, fistRect.y, fistRect.x, fistRect.y + fistRect.h);
+      fg.addColorStop(0, flash ? "#eef2f8" : "#8a95a5"); fg.addColorStop(1, flash ? "#c2cad6" : "#48545f");
+      ctx.fillStyle = fg; roundRect(fistRect.x, fistRect.y, fistRect.w, fistRect.h, 14); ctx.fill();
+      ctx.strokeStyle = "rgba(16,12,10,.5)"; ctx.lineWidth = 2.4; ctx.stroke();
+      ctx.fillStyle = "#ffb066"; roundRect(fistRect.x + 8, fistRect.y + fistRect.h - 16, fistRect.w - 16, 9, 3); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.4)"; roundRect(fistRect.x + 6, fistRect.y + 5, fistRect.w - 12, 5, 2); ctx.fill();
+    }
+    ctx.restore();
+    // foles nas prateleiras (estado bombeado + ▼ de ensino)
+    for (const b of co.bellows) {
+      const lit = b.litT > 0;
+      const squeeze = lit ? 0.82 + Math.sin(t * 10) * 0.05 : 1;
+      ctx.save(); ctx.translate(b.x, b.y); ctx.scale(1, squeeze);
+      if (lit) drawGlow(0, -14, 52, "rgba(255,170,80,.65)", 0.9);
+      ctx.fillStyle = "#8a5a3b"; // fole de madeira/couro
+      ctx.beginPath(); ctx.moveTo(-30, 0); ctx.lineTo(-20, -24); ctx.lineTo(20, -24); ctx.lineTo(30, 0); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "#5d3a22"; ctx.lineWidth = 2;
+      for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(-24 + i * 3, -6 - i * 6); ctx.lineTo(24 - i * 3, -6 - i * 6); ctx.stroke(); }
+      ctx.fillStyle = lit ? "#ffd54d" : "#c8b8a8"; roundRect(-22, -30, 44, 8, 3); ctx.fill(); // tábua superior
+      ctx.fillStyle = "#39414c"; ctx.beginPath(); ctx.moveTo(26, -4); ctx.lineTo(40, -2); ctx.lineTo(26, 2); ctx.fill(); // bocal
+      ctx.restore();
+      if (lit) { // anel do tempo aceso
+        const frac = Math.max(0, Math.min(1, b.litT / C.BELLOWS_TIME));
+        ctx.strokeStyle = "rgba(255,213,77,.95)"; ctx.lineWidth = 3; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.arc(b.x, b.y - 16, 24, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac); ctx.stroke();
+      } else if (!morto && co.state !== "kneel") {
+        ctx.fillStyle = "#ffffff"; ctx.font = "bold 17px system-ui"; ctx.textAlign = "center";
+        ctx.fillText("▼", b.x, b.y - 42 + Math.sin(t * 7 + b.x) * 3);
+      }
+    }
+  }
+  function drawColossusBar() {
+    const co = G.colossus;
+    if (!co || G.screen !== "game") return;
+    const w = 430, x = (VW - w) / 2, y = 12;
+    ctx.fillStyle = "rgba(20,12,8,.6)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(T("colossusName"), VW / 2, y + 13);
+    ctx.fillStyle = "rgba(255,255,255,.2)"; roundRect(x, y + 19, w, 13, 6); ctx.fill();
+    const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+    grad.addColorStop(0, "#ffe27a"); grad.addColorStop(1, "#ff8a3d");
+    ctx.fillStyle = grad;
+    if (co.barW > 0.01) { roundRect(x, y + 19, Math.max(12, w * co.barW), 13, 6); ctx.fill(); }
+    ctx.strokeStyle = "rgba(20,12,8,.6)"; ctx.lineWidth = 1.6;
+    for (let i = 1; i < 6; i++) { ctx.beginPath(); ctx.moveTo(x + (w / 6) * i, y + 19); ctx.lineTo(x + (w / 6) * i, y + 32); ctx.stroke(); }
+    const msg = co.msgT > 0 ? T(co.msgKey) : (!co.stompedOnce && !co.dead ? T("colossusHint") : "");
+    if (msg) {
+      ctx.font = "bold 15px system-ui";
+      const tw = ctx.measureText(msg).width;
+      ctx.fillStyle = "rgba(20,12,8,.6)"; roundRect(VW / 2 - tw / 2 - 10, y + 44, tw + 20, 24, 8); ctx.fill();
+      ctx.fillStyle = "#ffe9c8"; ctx.fillText(msg, VW / 2, y + 61);
     }
   }
 
@@ -9305,6 +10652,71 @@ if (typeof document !== "undefined") {
     ctx.restore();
   }
   function drawPlat(s, th, t, tema) {
+    if (s.type === "tapete") { // tapete rolante: rolos + setas animadas na direção
+      if (![s.x, s.y, s.w, s.h].every(Number.isFinite)) return;
+      ctx.fillStyle = "rgba(15,10,8,.3)"; roundRect(s.x + 3, s.y + 9, s.w, s.h, 8); ctx.fill();
+      const grd = ctx.createLinearGradient(s.x, s.y, s.x, s.y + s.h);
+      grd.addColorStop(0, "#8a6a52"); grd.addColorStop(0.4, "#6b4f3a"); grd.addColorStop(1, "#4a3527");
+      ctx.fillStyle = grd; roundRect(s.x, s.y, s.w, s.h, 8); ctx.fill();
+      ctx.fillStyle = "#3a2a20"; roundRect(s.x + 3, s.y + 3, s.w - 6, 9, 4); ctx.fill(); // faixa
+      const dir = s.dir === -1 ? -1 : 1;
+      const off = mod(t * beltSpeedOf(s) * dir, 34);
+      ctx.fillStyle = "#ffd54d";
+      for (let ax = s.x + 8 + off; ax < s.x + s.w - 6; ax += 34) { // setas a correr
+        ctx.beginPath();
+        ctx.moveTo(ax, s.y + 5); ctx.lineTo(ax + dir * 9, s.y + 7.5); ctx.lineTo(ax, s.y + 10); ctx.closePath(); ctx.fill();
+      }
+      ctx.fillStyle = "#c8b8a8"; // rolos nas pontas
+      for (const rx of [s.x + 9, s.x + s.w - 9]) { ctx.beginPath(); ctx.arc(rx, s.y + s.h - 5, 4.4, 0, 7); ctx.fill(); }
+      ctx.fillStyle = "rgba(255,255,255,.35)"; roundRect(s.x + 4, s.y + 1.5, s.w - 8, 2.4, 1.2); ctx.fill();
+      return;
+    }
+    if (s.type === "forja") { // placa de metal: brilho cresce com o calor (aviso visível)
+      if (![s.x, s.y, s.w, s.h].every(Number.isFinite)) return;
+      const st = plateStateAt(s, G.time);
+      const heat = plateHeat01(s, G.time);
+      const shake = st === "warn" ? Math.sin(t * 30 + s.x) * 1.6 : 0;
+      const x = s.x + shake;
+      if (heat > 0.05) drawGlow(x + s.w / 2, s.y + 6, s.w * 0.55, `rgba(255,${Math.round(120 + heat * 60)},40,${0.25 + heat * 0.3})`, 0.8);
+      ctx.fillStyle = "rgba(15,10,8,.3)"; roundRect(x + 3, s.y + 9, s.w, s.h, 8); ctx.fill();
+      const grd = ctx.createLinearGradient(x, s.y, x, s.y + s.h);
+      const hot = (c0, c1) => (heat > 0.5 ? c1 : c0);
+      grd.addColorStop(0, hot("#9aa8b8", "#ffd54d")); grd.addColorStop(0.5, hot("#6e7d8f", "#ff8a3d")); grd.addColorStop(1, hot("#48545f", "#d94f1e"));
+      ctx.fillStyle = grd; roundRect(x, s.y, s.w, s.h, 8); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.5)"; roundRect(x + 4, s.y + 2, s.w - 8, 3.4, 1.6); ctx.fill();
+      ctx.fillStyle = st === "hot" ? "#ffffff" : "rgba(255,255,255,.75)";
+      ctx.font = "bold 12px system-ui"; ctx.textAlign = "center";
+      ctx.fillText(st === "hot" ? "🔥" : st === "warn" ? "⚠" : "◆", x + s.w / 2, s.y + s.h / 2 + 4.5);
+      return;
+    }
+    if (s.type === "prensa") { // martelo de forja: cabeça + haste; sombra telegrafa a queda
+      if (![s.x, s.y, s.w, s.h, s.floorY].every(Number.isFinite)) return;
+      const st = pressStateAt(s, G.time);
+      const shake = st === "warn" ? Math.sin(t * 34 + s.x) * 1.8 : 0;
+      const x = s.x + shake;
+      // sombra de telegrafia no chão (aviso + queda)
+      if (st === "warn" || st === "down" || st === "hold") {
+        ctx.fillStyle = st === "warn" ? `rgba(255,80,40,${0.3 + Math.sin(t * 10) * 0.12})` : "rgba(20,10,8,.4)";
+        roundRect(s.x - 4, s.floorY - 4, s.w + 8, 8, 4); ctx.fill();
+        ctx.strokeStyle = "rgba(255,120,60,.8)"; ctx.lineWidth = 1.6;
+        ctx.strokeRect(s.x - 4, s.floorY - 4, s.w + 8, 8);
+      }
+      // haste até à viga superior
+      const beamY = (s.y0 != null ? s.y0 : s.y) - 46;
+      ctx.fillStyle = "#5a4636"; roundRect(x + s.w / 2 - 9, beamY, 18, Math.max(4, s.y - beamY), 4); ctx.fill();
+      ctx.fillStyle = "#3e2f24"; roundRect(x - 14, beamY - 12, s.w + 28, 14, 5); ctx.fill(); // viga
+      // cabeça do martelo
+      ctx.fillStyle = "rgba(15,10,8,.3)"; roundRect(x + 3, s.y + 9, s.w, s.h, 9); ctx.fill();
+      const grd = ctx.createLinearGradient(x, s.y, x, s.y + s.h);
+      grd.addColorStop(0, "#a8b4c2"); grd.addColorStop(0.55, "#71808f"); grd.addColorStop(1, "#48545f");
+      ctx.fillStyle = grd; roundRect(x, s.y, s.w, s.h, 9); ctx.fill();
+      ctx.fillStyle = "#ffb066"; roundRect(x + 6, s.y + s.h - 12, s.w - 12, 7, 3); ctx.fill(); // face quente
+      ctx.fillStyle = "rgba(255,255,255,.5)"; roundRect(x + 5, s.y + 3, s.w - 10, 4, 2); ctx.fill();
+      ctx.fillStyle = "#ffffff"; ctx.font = "bold 15px system-ui"; ctx.textAlign = "center";
+      if (st === "warn") ctx.fillText("⚠", x + s.w / 2, s.y + 26);
+      else if (st === "rest" || st === "up") ctx.fillText("▲", x + s.w / 2, s.y + 26); // topo pisável
+      return;
+    }
     if (s.type === "concha") { // concha aberta de maré: sólida sempre, visível submersa
       const cx = s.x + s.w / 2;
       ctx.fillStyle = "rgba(20,30,60,.22)"; roundRect(s.x + 3, s.y + 8, s.w, s.h, 8); ctx.fill();
@@ -9818,6 +11230,19 @@ if (typeof document !== "undefined") {
         roundRect(cx - 17, p.grav < 0 ? p.y + p.h + 27 : p.y - 31, 34 * Math.max(0, Math.min(1, G.anchorT / MOON.ANCHOR_TIME)), 3, 2); ctx.fill();
       }
     }
+    // Luar ativo: anel prateado + glifo; pisca no último segundo (telégrafo)
+    if (G.lunarT > 0 || G._lunarGrace) {
+      const warn = G.lunarT <= FORGE.LUNAR_WARN;
+      const blink = !warn || Math.floor(t * 6) % 2 === 0;
+      if (blink) {
+        ctx.strokeStyle = warn ? "rgba(255,210,90,.95)" : "rgba(215,228,255,.9)"; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.arc(cx, cy, R * 1.34, 0, Math.PI * 2); ctx.stroke();
+        drawCardGlyph("luar", cx, p.grav < 0 ? p.y + p.h + 16 : p.y - 16, 0.95, warn ? "#ffd54d" : "#dfe9ff");
+        ctx.fillStyle = "rgba(10,20,50,.4)"; roundRect(cx - 18, p.grav < 0 ? p.y + p.h + 26 : p.y - 32, 36, 5, 2); ctx.fill();
+        ctx.fillStyle = warn ? "#ffd54d" : "#dfe9ff";
+        roundRect(cx - 17, p.grav < 0 ? p.y + p.h + 27 : p.y - 31, 34 * Math.max(0, Math.min(1, G.lunarT / FORGE.LUNAR_TIME)), 3, 2); ctx.fill();
+      }
+    }
     // inversão pendente: anel de aviso âmbar a pulsar até pousar
     if (p._gravPending) {
       const pul = 1 + Math.sin(t * 10) * 0.08;
@@ -9847,6 +11272,7 @@ if (typeof document !== "undefined") {
     lume: '<svg viewBox="0 0 24 24"><path d="M12 2l6 9-6 11L6 11z" fill="currentColor"/><path d="M3 5l2.4 2.4M21 5l-2.4 2.4M2 12h3.4M18.6 12H22" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
     florescer: '<svg viewBox="0 0 24 24"><path d="M12 11c1.8-3.6 1.8-6.4 0-9-1.8 2.6-1.8 5.4 0 9zm0 0c3.9-1 6.3-2.8 7.4-5.6-3.1-.4-5.7 1.3-7.4 5.6zm0 0c2.6 3.1 5 4.5 8 4.4-.9-3-3.4-4.7-8-4.4zm0 0c-2.6 3.1-5 4.5-8 4.4.9-3 3.4-4.7 8-4.4zm0 0C8.1 10 5.7 8.2 4.6 5.4c3.1-.4 5.7 1.3 7.4 5.6z" fill="currentColor"/><path d="M12 15v7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
     ancora: '<svg viewBox="0 0 24 24"><circle cx="12" cy="4" r="2.2" stroke="currentColor" stroke-width="2.2" fill="none"/><path d="M12 6.5V21M5.5 10.5h13M4 14c0 4.4 3.6 7 8 7s8-2.6 8-7M4 14L2.2 17M20 14l1.8 3" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    luar: '<svg viewBox="0 0 24 24"><path d="M20 13.5A8.5 8.5 0 1 1 10.5 4a7 7 0 0 0 9.5 9.5z" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linejoin="round"/><path d="M17.5 3.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" fill="currentColor"/></svg>',
   };
 
   function renderHand() {
@@ -10040,7 +11466,7 @@ if (typeof document !== "undefined") {
   // se o servidor tiver uma versão mais nova, recarrega uma única vez
   // (guarda em sessionStorage contra ciclos), para nunca ficar preso numa
   // build antiga em cache no telemóvel
-  const BUILD_VERSION = "20";
+  const BUILD_VERSION = "21";
   function checkVersion() {
     try {
       if (typeof fetch !== "function") return;
