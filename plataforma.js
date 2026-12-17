@@ -1125,6 +1125,108 @@ function reflexoMirrorCx(pcx) { return 960 - pcx; }
 function reflexoStompBox(rx, ry) { return { x: rx - REFLEXO.STOMP_PAD, y: ry, w: REFLEXO.W + REFLEXO.STOMP_PAD * 2, h: REFLEXO.H }; }
 function reflexoDashCrossTime() { return (REFLEXO.W + PHYS.PLAYER_W) / REFLEXO.DASH_SPEED; }
 
+// ---------------- Fase 10: Areias do Tempo (puro) ----------------
+// Fluxo temporal por escala de dt: dentro de uma zona, a Faísca e os perigos
+// integram com dt × fator (lento 0,55 / rápido 1,35). Como as velocidades são
+// por segundo-tempo-escalado, a forma da trajetória (altura e alcance do
+// pulo) é idêntica nos dois fluxos — só muda o tempo real de reação. O fator
+// aplica-se ao pousar (nunca a meio de salto), como a decisão de gravidade.
+const TIME = {
+  SLOW: 0.55, FAST: 1.35,
+  SWITCH_CD: 0.8, ZONE_MIN_W: 240,
+  AREIA_WARN: 0.6, AREIA_CRUMBLE: 1.2, AREIA_REGEN: 2.5, AREIA_MIN_W: 90, AREIA_MAX_W: 240, AREIA_H: 18,
+  DUNE_PERIOD: 6.2, DUNE_UP: 2.4, DUNE_HOLD: 0.7, DUNE_MAX_SPEED: 72, DUNE_MIN_W: 110, DUNE_H: 20,
+  SCARAB_SPEED: 62, SCARAB_TELE: 0.75, SCARAB_W: 34, SCARAB_H: 26,
+  CLONE_CARD_TIME: 6, CLONE_CARD_WARN: 1.0,
+  MIN_REACTION: 0.7,
+};
+function flowZoneAt(level, x) { // zona de fluxo que contém x (faixa vertical completa)
+  for (const z of level.zonasTempo || []) if (x >= z.x && x <= z.x + z.w) return z;
+  return null;
+}
+function zoneFlowOf(zone, inverted) { // fluxo efetivo da zona (ampulheta inverte)
+  if (!zone) return "normal";
+  const base = zone.fluxo === "rapido" ? "rapido" : "lento";
+  if (!inverted) return base;
+  return base === "lento" ? "rapido" : "lento";
+}
+function flowFactorOf(flowName) { return flowName === "lento" ? TIME.SLOW : flowName === "rapido" ? TIME.FAST : 1; }
+function flowFactorAt(level, x, inv) { // fator em x; inv = estados das ampulhetas por zona
+  const zones = level.zonasTempo || [];
+  for (let i = 0; i < zones.length; i++) {
+    const z = zones[i];
+    if (x >= z.x && x <= z.x + z.w) return flowFactorOf(zoneFlowOf(z, !!(inv && inv[i])));
+  }
+  return 1;
+}
+function flowApplyDecision(applied, target, onGround) { // fluxo novo só ao pousar (nunca a meio de salto)
+  if (onGround) return { flow: target, pending: false };
+  return { flow: applied, pending: target !== applied };
+}
+// Alcance sob fluxo: o tempo de voo real escala com 1/fator e a velocidade
+// horizontal é por segundo escalado — o produto (alcance em px) é invariante.
+function jumpRangeFlow(rise, flow) {
+  const t = airtimeToRise(rise);
+  if (t < 0) return -1;
+  return PHYS.SPEED * (t / flow) * flow;
+}
+function canReachFlow(a, b, flow) {
+  const rise = a.y - b.y, gap = b.x - (a.x + a.w);
+  const r = jumpRangeFlow(rise, flow);
+  return r >= 0 && gap <= r - 10;
+}
+function areiaCrossTime(w) { return (w + PHYS.PLAYER_W) / PHYS.SPEED; } // tempo escalado (invariante)
+function areiaStateOf(standT) { return standT >= TIME.AREIA_CRUMBLE ? "desmorona" : standT >= TIME.AREIA_WARN ? "treme" : "firme"; }
+function dunePeriod() { return TIME.DUNE_PERIOD; }
+function duneOffsetAt(s, u) { // 0 em baixo, -rise no topo (sobe, segura, desce, segura)
+  const rise = s.rise || 120, up = TIME.DUNE_UP, hold = TIME.DUNE_HOLD, per = TIME.DUNE_PERIOD;
+  const t = ((u % per) + per) % per;
+  if (t < up) return -rise * (t / up);
+  if (t < up + hold) return -rise;
+  if (t < up + hold + up) return -rise * (1 - (t - up - hold) / up);
+  return 0;
+}
+function duneRectAt(s, u) { return { x: s.x, y: s.y + duneOffsetAt(s, u), w: s.w, h: s.h || TIME.DUNE_H }; }
+function duneSpeedOf(s) { return (s.rise || 120) / TIME.DUNE_UP; }
+function scarabSpeedAt(flow) { return TIME.SCARAB_SPEED * flow; }
+function hourglassBox(h) { return { x: h.x - 18, y: h.y - 52, w: 36, h: 52 }; }
+// A Esfinge do Tempo (chefe da Fase 10): mostra uma sequência de símbolos
+// (sol/lua/estrela) em loop; pisar as estátuas na ordem abre o núcleo 3,6s.
+// Ordem errada dispara uma onda de areia telegrafada e esquivável (saltável
+// ou refúgio nas estátuas) e a sequência recomeça com aviso — nunca dano
+// instantâneo. Uma só aceleração: a partir da 2ª pisada a sequência passa a
+// 4 símbolos (a onda não acelera). A runa repete a sequência sem castigo.
+const SPHINX = {
+  HP: 6, FLOOR_Y: 460, CENTER_Y: 364, STATUE_Y: 372, STATUE_MIN_W: 110,
+  STATUES: [{ x: 175, sym: 0 }, { x: 480, sym: 1 }, { x: 785, sym: 2 }], // sol, lua, estrela
+  CORE: { x: 452, y: 296, w: 56, h: 52 }, CORE_CLOSED_Y: 268, CORE_CLOSED_H: 40,
+  OPEN_TIME: 3.6, SHOW_ON: 0.5, SHOW_GAP: 0.18, SHOW_PAUSE: 1.0,
+  WAVE_TELE: 0.95, WAVE_SPEED: 220, WAVE_W: 76, WAVE_H: 34,
+  STOMP_PAD: 10, STOMP_MIN_VY: 40, BOUNCE: 560, INVULN_AFTER: 0.8,
+  ACCEL_HP: 4, SEQ_LEN: [3, 4], RECOVER: 0.9,
+  RUNE_X: 480, CYCLE_PACK_X: [180, 780], CYCLE_PACK_Y: 420,
+  MIN_REACTION: 0.7,
+};
+function esfingePhase(hp) { return hp <= SPHINX.ACCEL_HP ? 1 : 0; } // uma só aceleração
+function esfingeSeqLen(hp) { return SPHINX.SEQ_LEN[esfingePhase(hp)]; }
+function esfingeWaveSpeed(hp) { return SPHINX.WAVE_SPEED; } // a onda nunca acelera (uma só aceleração)
+function esfingeSequence(rng, len) { // símbolos 0..2 sem repetições imediatas (passo determinístico: nunca encrava)
+  const out = [Math.floor(rng() * 3) % 3];
+  while (out.length < len) out.push((out[out.length - 1] + 1 + (Math.floor(rng() * 2) % 2)) % 3);
+  return out;
+}
+function esfingeShowCycle(len) { return len * (SPHINX.SHOW_ON + SPHINX.SHOW_GAP) + SPHINX.SHOW_PAUSE; }
+function esfingeShowLit(len, showT) { // índice do símbolo aceso no ciclo (-1 = pausa)
+  const step = SPHINX.SHOW_ON + SPHINX.SHOW_GAP;
+  const t = ((showT % esfingeShowCycle(len)) + esfingeShowCycle(len)) % esfingeShowCycle(len);
+  const i = Math.floor(t / step);
+  return i < len && t - i * step < SPHINX.SHOW_ON ? i : -1;
+}
+function esfingeCoreBox(open) {
+  return open ? { ...SPHINX.CORE } : { x: SPHINX.CORE.x, y: SPHINX.CORE_CLOSED_Y, w: SPHINX.CORE.w, h: SPHINX.CORE_CLOSED_H };
+}
+function esfingeWaveCrossTime() { return (SPHINX.WAVE_W + PHYS.PLAYER_W) / SPHINX.WAVE_SPEED; }
+
 // ---------------- Jornada ao Pleroma: fases, chaves e save (puro) ----------------
 // 12 fases (4 níveis + chefe = 1 Chave) + Fase Celestial (Selo da 13ª Fita).
 // A Fase 1 é o jogo original (9 níveis + bónus); as seguintes têm 5 níveis.
@@ -1138,7 +1240,7 @@ const PHASES = [
   { key: 7,  nome: "Marés da Lua",       levels: [35, 36, 37, 38, 39], bonus: [], cor: "#5a7fd4" },
   { key: 8,  nome: "Forja das Estrelas", levels: [40, 41, 42, 43, 44], bonus: [], cor: "#f5b301" },
   { key: 9,  nome: "Espelhos do Véu",    levels: [45, 46, 47, 48, 49], bonus: [], cor: "#9b59d0" },
-  { key: 10, nome: "Areias do Tempo",    levels: [], bonus: [], cor: "#e2c53a" },
+  { key: 10, nome: "Areias do Tempo",    levels: [50, 51, 52, 53, 54], bonus: [], cor: "#e2c53a" },
   { key: 11, nome: "Coro dos Anjos",     levels: [], bonus: [], cor: "#ffd9ec" },
   { key: 12, nome: "Limiar do Uno",      levels: [], bonus: [], cor: "#ffffff" },
   { key: 13, nome: "Fase Celestial",     levels: [], bonus: [], cor: "#fff3b0", celestial: true },
@@ -1222,6 +1324,7 @@ function canReach(a, b, need) {
 function bestReach(a, b, need) {
   const rects = (p) => p.type === "movel" ? [0, 0.5, 1].map((s) => moverRectAt(p, s))
     : p.type === "calor" ? [0, 0.5, 1].map((s) => heatRectAt(p, s))
+    : p.type === "duna" ? [0, 0.5, 1].map((s) => duneRectAt(p, s * dunePeriod()))
     : p.type === "vinhaG" ? [0, 0.5, 1].map((s) => vineRectAt(p, s)) : [p];
   for (const ra of rects(a)) for (const rb of rects(b)) if (canReach(ra, rb, need)) return true;
   return false;
@@ -1250,6 +1353,7 @@ function gravRects(p) { // retângulos extremos com altura (a face inferior prec
   const h = p.h || 22;
   const base = p.type === "movel" ? [0, 0.5, 1].map((s) => moverRectAt(p, s))
     : p.type === "calor" ? [0, 0.5, 1].map((s) => heatRectAt(p, s))
+    : p.type === "duna" ? [0, 0.5, 1].map((s) => duneRectAt(p, s * dunePeriod()))
     : p.type === "vinhaG" ? [0, 0.5, 1].map((s) => vineRectAt(p, s)) : [p];
   return base.map((r) => ({ x: r.x, y: r.y, w: r.w, h }));
 }
@@ -1276,11 +1380,12 @@ const CARDS = {
   ancora:   { nome: "Âncora",        desc: "Gravidade normal por 5s: ignora inversão e correntes", cor: "#5a7fd4" },
   luar:     { nome: "Luar",          desc: "Gravidade da lua por 4s: saltos gigantes e queda lenta", cor: "#c8d8f0" },
   estrelaguia: { nome: "Estrela Guia", desc: "Plataformas-espelho te seguram por 6s; portais certos brilham dourados", cor: "#f2c94c" },
+  reflexo:  { nome: "Reflexo",        desc: "Invoca o seu reflexo por 6s: prime interruptores e pega anéis", cor: "#b06ae0" },
 };
 // Baralho base (8 cartas originais) + cartas desbloqueadas por chaves.
 const DECK = ["mola", "giro", "anel", "brasa", "gota", "broto", "evolucao", "bandeira"];
-const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume", "florescer", "ancora", "luar", "estrelaguia"]);
-const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4, florescer: 5, ancora: 6, luar: 7, estrelaguia: 8 }; // nº de chaves necessário
+const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume", "florescer", "ancora", "luar", "estrelaguia", "reflexo"]);
+const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4, florescer: 5, ancora: 6, luar: 7, estrelaguia: 8, reflexo: 9 }; // nº de chaves necessário
 function availableDeck(keysCount) {
   return ALL_CARDS.filter((id) => (CARD_UNLOCK[id] || 0) <= (keysCount || 0));
 }
@@ -1359,8 +1464,14 @@ const I18N = {
       reflexoDown: "The Reflection shatters!", reflexoFour: "Yes! 4 stomps to go!", reflexoThree: "3 stomps to go!", reflexoTwo: "2 stomps to go!", reflexoOne: "Almost! 1 stomp to go!",
       reflexoOpen: "Desynced — stomp it now!", reflexoClosed: "It recomposed — cross a portal again!",
       reflexoSwap: "The mirror is swapping sides — reach safe ground!", reflexoEcho: "An echo is coming — watch the ghost!",
+      esfingeName: "⏳ SPHINX OF TIME", esfingeHint: "Step on the statues in the symbol order to open her core!",
+      esfingeDown: "The Sphinx bows to time!", esfingeFive: "Yes! 5 stomps to go!", esfingeFour: "4 stomps to go!", esfingeThree: "3 stomps to go!", esfingeTwo: "2 stomps to go!", esfingeOne: "Almost! 1 stomp to go!",
+      esfingeOpen: "The core is open — stomp it now!", esfingeClosed: "The core closed — follow the symbols again!",
+      esfingeWrong: "Wrong statue — jump the sand wave!", esfingeWave: "Sand wave! Jump it or take refuge on the statues!",
+      esfingeGood: "Correct! Keep going…", esfingeRepeat: "Watch again — no penalty!", esfingeFourSymbols: "Now the sequence has 4 symbols!",
+      esfingeShow: "Watch the symbols above her head…",
       detailNextPhase: " · Next: Phase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>, Key 5 unlocks <strong>Bloom</strong>, Key 6 unlocks <strong>Anchor</strong>, Key 7 unlocks <strong>Moonlight</strong>, Key 8 unlocks <strong>Guiding Star</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
+      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>, Key 5 unlocks <strong>Bloom</strong>, Key 6 unlocks <strong>Anchor</strong>, Key 7 unlocks <strong>Moonlight</strong>, Key 8 unlocks <strong>Guiding Star</strong>, Key 9 unlocks <strong>Reflection</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
       help10: "<strong>10.</strong> In <strong>Phase 4</strong>: <strong>wind gusts</strong> warn you before they blow — wait on a safe ledge or run against them. <strong>Updrafts</strong> lift you: jump inside one and float up. <strong>Cloud platforms</strong> hold you (temporary ones fade — keep moving, there is always ground below). The <strong>Gale</strong> card is an air dash: use it mid-jump, then <strong>hold jump to glide</strong> across long gaps. The <strong>Storm Eagle</strong> perches behind a wind shield: a <strong>Gale</strong> or <strong>Speed Spin</strong> pack appears by the perch every cycle — dash through the shield and stomp her 5 times!",
       help9: "<strong>9.</strong> In <strong>Phase 3</strong>: cross lava lakes on <strong>crusts</strong> (temporary ones <strong>sink</strong> — keep moving!), ride <strong>heat platforms</strong> up on thermal jets and cross <strong>flame curtains</strong> while they are out — or douse them with <strong>Rain</strong>, which also crusts the lava under you. The <strong>Lesser Phoenix</strong> perches behind a flame shield: a <strong>Droplet</strong> or <strong>Rain</strong> pack appears by the perch every cycle — douse the shield and stomp her 5 times!",
       help11: "<strong>11.</strong> In <strong>Phase 5</strong>: in the <strong>dark zones</strong> you only see a circle of light around you — follow the glowing <strong>rings and light crystals</strong> (there is always safe ground below). Touch <strong>crystal switches</strong> to swap crystal platforms in pairs and open crystal doors. Cross <strong>light beams</strong> while they are off; <strong>mirrors</strong> bend beams onto target crystals that open the way. Stomp <strong>crystal echoes</strong> and they split into slow fragments. The <strong>Glow</strong> card lights up the dark and switches on nearby crystals. The <strong>Crystal Guardian</strong> opens its core only while both side crystals are lit — a <strong>Glow</strong> pack appears by the core every cycle: light both crystals and stomp the core 5 times!",
@@ -1368,8 +1479,9 @@ const I18N = {
       help14: "<strong>14.</strong> In <strong>Phase 8</strong>: <strong>conveyor belts</strong> carry you (follow the arrows — you can always run against them). <strong>Forge hammers</strong> warn with a growing shadow before they slam: cross under them while they rest, or stand on top while they are up — there is always safe ground beside the impact zone. <strong>Metal plates</strong> heat up in a cycle: cross while they are cold, flee when they glow. Cross <strong>molten metal</strong> on crusts, like lava. Touch a <strong>magnet rail</strong> and it carries you along — jump off whenever you like. The <strong>Moonlight</strong> card gives you moon gravity for 4 seconds: giant leaps and slow falls (it blinks before it ends, and never drops you mid-jump). The <strong>Iron Colossus</strong> slams his fists and rains sparks — stomp both <strong>bellows</strong> to overheat his core, climb the anvil and stomp the open star-core 6 times!",
       help15: "<strong>15.</strong> In <strong>Phase 9</strong>: <strong>Veil portals</strong> come in same-colour pairs — step into one and out the other, keeping your speed (the <strong>arrow</strong> and the <strong>ghost preview</strong> show where you will come out, and exits are always safe). In <strong>mirror zones</strong> your <strong>reflection clone</strong> copies your moves in reverse on the other side: it presses <strong>prisms</strong> and grabs <strong>silver rings</strong> for you — it never hurts you and never blocks the way. <strong>Mirror platforms</strong> hold only the clone (their silver outline is always visible, with safe ground below); the <strong>Guiding Star</strong> card makes them hold you too for 6 seconds and lights the true portal gold (it blinks before it ends, and never drops you mid-step). Prisms swap mirror-platform sets and open crystal doors. Stomp a <strong>Veil Sentinel</strong> only while your clone distracts her — she glows first. <strong>The Reflection</strong> copies your every move and echoes your jumps and dashes: cross a portal to desync it, then stomp it 5 times — and watch for the mirror swapping sides!",
       help12: "<strong>12.</strong> In <strong>Phase 6</strong>: <strong>growing vines</strong> warn you before they grow — stand on one and ride it up, or wait for a vine bridge to stretch out (there is always safe ground below). Touch <strong>season totems</strong> to cycle spring → summer → autumn → winter: each season grows its own platforms (winter ones are <strong>icy</strong> — brake early!). Stomp <strong>seedlings</strong> as they hop. The <strong>Bloom</strong> card makes nearby vines grow at once and grows a leaf bridge under you. The <strong>Ancient Tree</strong> opens its heart only while both side buds are bloomed — a <strong>Bloom</strong> pack appears by the heart every cycle: bloom both buds and stomp the heart 5 times! Watch the seasons: jump the <strong>pollen waves</strong> and dodge the <strong>roots</strong> where the ground cracks.",
+      help16: "<strong>16.</strong> In <strong>Phase 10</strong>: <strong>time zones</strong> change the flow — inside a <strong>golden hourglass</strong> band everything slows down (your jumps cover the same distance, with much more time to steer); inside a <strong>blue</strong> band everything speeds up. The flow never changes mid-jump: it waits until you land, and the glowing edge warns you first. Touch an <strong>hourglass switch</strong> to flip its zone between slow and fast. <strong>Sand platforms</strong> tremble, then crumble — keep moving (they regrow, and there is always safe ground below). Ride <strong>moving dunes</strong> up and down, and stomp <strong>time scarabs</strong> as they roll (they pause and flash before turning). The <strong>Reflection</strong> card summons your mirrored clone for 6 seconds: it presses switches and grabs rings for you, and never hurts or blocks you. The <strong>Sphinx of Time</strong> shows a symbol sequence — step on the <strong>sun, moon and star statues</strong> in order to open her crystal core and stomp it 6 times! A wrong statue sends a <strong>sand wave</strong>: jump it or take refuge on the statues. Touch the <strong>rune</strong> to see the sequence again — no penalty for forgetting!",
     },
-    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena", "Seed Valley", "Season Grove", "Root River", "Heart of the Forest", "Ancient Tree Arena", "Full Moon Beach", "Inverted Grotto", "Silver Sea", "Tide Temple", "Leviathan Arena", "Forge Gates", "Metal River", "Celestial Anvil", "Heart of the Star", "Colossus Arena", "Veil Gallery", "The Other Side", "Shattered Prisms", "Hall of a Thousand Reflections", "Reflection Arena"],
+    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena", "Seed Valley", "Season Grove", "Root River", "Heart of the Forest", "Ancient Tree Arena", "Full Moon Beach", "Inverted Grotto", "Silver Sea", "Tide Temple", "Leviathan Arena", "Forge Gates", "Metal River", "Celestial Anvil", "Heart of the Star", "Colossus Arena", "Veil Gallery", "The Other Side", "Shattered Prisms", "Hall of a Thousand Reflections", "Reflection Arena", "Dawn Dunes", "Temple of Hourglasses", "Sand River", "Sphinx Chamber", "Sphinx Arena"],
     phases: ["The Awakening", "Primordial Waters", "Flames of the Ether", "Winds of the Heights", "Crystals of Silence", "Roots of the World", "Moon Tides", "Forge of Stars", "Mirrors of the Veil", "Sands of Time", "Choir of Angels", "Threshold of the One", "Celestial Phase"],
     keyNames: ["Earth", "Water", "Fire", "Air", "Light", "Life", "Moon", "Star", "Veil", "Time", "Sound", "One"],
     cards: {
@@ -1389,6 +1501,7 @@ const I18N = {
       ancora: { name: "Anchor", desc: "Normal gravity for 5s: ignores flips and currents" },
       luar: { name: "Moonlight", desc: "Moon gravity for 4s: giant leaps, slow falls" },
       estrelaguia: { name: "Guiding Star", desc: "Mirror platforms hold you for 6s; true portals shine gold" },
+      reflexo: { name: "Reflection", desc: "Summons your reflection for 6s: presses switches and grabs rings" },
     },
     signs: {
       "Seta direita ou D anda": "Right arrow or D to move",
@@ -1506,7 +1619,19 @@ const I18N = {
       "O Reflexo copia-te! Atravessa um portal para o desincronizar — e pisa-o!": "The Reflection copies you! Cross a portal to desync it — then stomp it!",
       "Núcleo aberto: pise já!": "Core open: stomp now!",
       "Os punhos marcam o chão: sai da sombra!": "His fists mark the floor: leave the shadow!",
-      "Faíscas caem do céu: olha as marcas!": "Sparks fall from the sky: watch the marks!"
+      "Faíscas caem do céu: olha as marcas!": "Sparks fall from the sky: watch the marks!",
+      "Ampulheta dourada: o tempo abranda — saltos com calma!": "Golden hourglass: time slows down — calm jumps!",
+      "Ampulheta azul: o tempo acelera!": "Blue hourglass: time speeds up!",
+      "Areia desmorona: não pares!": "Sand crumbles: keep moving!",
+      "Ampulheta-interruptor: toca para inverter o tempo da zona!": "Hourglass switch: touch it to flip the zone's time!",
+      "Reflexo: o teu clone prime interruptores e pega anéis!": "Reflection: your clone presses switches and grabs rings!",
+      "Reflexo: o clone prime a ampulheta por ti!": "Reflection: your clone flips the hourglass for you!",
+      "Dunas móveis: sobe e desce com elas!": "Moving dunes: ride them up and down!",
+      "Escaravelho do tempo: pisa-o quando ele virar!": "Time scarab: stomp it as it turns!",
+      "Tudo junto: tempo, areia, dunas e escaravelhos!": "All together: time, sand, dunes and scarabs!",
+      "Esfinge: pisa as estátuas na ordem dos símbolos!": "Sphinx: step on the statues in symbol order!",
+      "Onda de areia: salta ou refugia-te nas estátuas!": "Sand wave: jump it or take refuge on the statues!",
+      "A runa repete os símbolos — sem castigo!": "The rune repeats the symbols — no penalty!"
 },
   },
   pt: {
@@ -1580,8 +1705,14 @@ const I18N = {
       reflexoDown: "O Reflexo se partiu!", reflexoFour: "Isso! Faltam 4 pisadas!", reflexoThree: "Faltam 3 pisadas!", reflexoTwo: "Faltam 2 pisadas!", reflexoOne: "Quase! Falta 1 pisada!",
       reflexoOpen: "Desincronizado — pise agora!", reflexoClosed: "Ele se recompôs — atravesse um portal outra vez!",
       reflexoSwap: "O espelho vai trocar de lado — alcance chão seguro!", reflexoEcho: "Um eco vem aí — olhe o fantasma!",
+      esfingeName: "⏳ ESFINGE DO TEMPO", esfingeHint: "Pise nas estátuas na ordem dos símbolos para abrir o núcleo!",
+      esfingeDown: "A Esfinge curva-se ao tempo!", esfingeFive: "Isso! Faltam 5 pisadas!", esfingeFour: "Faltam 4 pisadas!", esfingeThree: "Faltam 3 pisadas!", esfingeTwo: "Faltam 2 pisadas!", esfingeOne: "Quase! Falta 1 pisada!",
+      esfingeOpen: "O núcleo abriu — pise agora!", esfingeClosed: "O núcleo fechou — siga os símbolos outra vez!",
+      esfingeWrong: "Estátua errada — salte a onda de areia!", esfingeWave: "Onda de areia! Salte ou refugie-se nas estátuas!",
+      esfingeGood: "Certo! Continue…", esfingeRepeat: "Veja outra vez — sem castigo!", esfingeFourSymbols: "Agora a sequência tem 4 símbolos!",
+      esfingeShow: "Olhe os símbolos acima da cabeça dela…",
       detailNextPhase: " · A seguir: Fase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong>, a Chave 4 desbloqueia o <strong>Lume</strong>, a Chave 5 desbloqueia o <strong>Florescer</strong>, a Chave 6 desbloqueia a <strong>Âncora</strong>, a Chave 7 desbloqueia o <strong>Luar</strong> e a Chave 8 desbloqueia a <strong>Estrela Guia</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
+      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong>, a Chave 4 desbloqueia o <strong>Lume</strong>, a Chave 5 desbloqueia o <strong>Florescer</strong>, a Chave 6 desbloqueia a <strong>Âncora</strong>, a Chave 7 desbloqueia o <strong>Luar</strong>, a Chave 8 desbloqueia a <strong>Estrela Guia</strong> e a Chave 9 desbloqueia o <strong>Reflexo</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
       help10: "<strong>10.</strong> Na <strong>Fase 4</strong>: as <strong>rajadas de vento</strong> avisam antes de soprar — espere numa borda segura ou corra contra elas. As <strong>térmicas</strong> sobem você: pule dentro de uma e flutue para cima. As <strong>plataformas de nuvem</strong> seguram você (as temporárias somem — não pare muito, há sempre chão por baixo). A carta <strong>Vendaval</strong> é um dash de ar: use no meio do pulo e <strong>segure o pulo para planar</strong> sobre vãos longos. A <strong>Águia da Tempestade</strong> pousa atrás de um escudo de vento: a cada ciclo aparece um pacote de <strong>Vendaval</strong> ou <strong>Giro Rápido</strong> junto ao poleiro — atravesse o escudo com o dash e pise nela 5 vezes!",
       help9: "<strong>9.</strong> Na <strong>Fase 3</strong>: atravesse os lagos de lava pelas <strong>crostas</strong> (as temporárias <strong>afundam</strong> — não pare!), suba nas <strong>plataformas de calor</strong> com o jato térmico e atravesse as <strong>cortinas de chamas</strong> enquanto estiverem apagadas — ou apague-as com a <strong>Chuva</strong>, que também cria crosta na lava sob você. A <strong>Fénix Menor</strong> pousa atrás de um escudo de chamas: a cada ciclo aparece um pacote de <strong>Gota</strong> ou <strong>Chuva</strong> junto ao poleiro — apague o escudo e pise nela 5 vezes!",
       help11: "<strong>11.</strong> Na <strong>Fase 5</strong>: nas <strong>zonas escuras</strong> você só vê um círculo de luz à sua volta — siga os <strong>anéis e cristais de luz</strong> brilhantes (há sempre chão seguro por baixo). Toque nos <strong>interruptores de cristal</strong> para trocar as plataformas de cristal em pares e abrir portas de cristal. Atravesse os <strong>feixes de luz</strong> enquanto estiverem apagados; os <strong>espelhos</strong> desviam os feixes para cristais-alvo que abrem caminho. Pise nos <strong>ecos de cristal</strong> e eles se partem em fragmentos lentos. A carta <strong>Lume</strong> ilumina o escuro e acende os cristais próximos. O <strong>Guardião de Cristal</strong> só abre o núcleo com os dois cristais laterais acesos — a cada ciclo aparece um pacote de <strong>Lume</strong> junto ao núcleo: acenda os dois cristais e pise no núcleo 5 vezes!",
@@ -1589,8 +1720,9 @@ const I18N = {
       help14: "<strong>14.</strong> Na <strong>Fase 8</strong>: os <strong>tapetes rolantes</strong> levam você (siga as setas — dá sempre para correr contra eles). Os <strong>martelos da forja</strong> avisam com uma sombra crescente antes de esmagar: atravesse por baixo enquanto descansam, ou fique no topo enquanto estiverem recolhidos — há sempre chão seguro ao lado da zona de impacto. As <strong>placas de metal</strong> aquecem em ciclo: atravesse frias, fuja quando brilharem. Atravesse o <strong>metal fundido</strong> pelas crostas, como na lava. Encoste num <strong>carril de íman</strong> e ele leva você — pule para fora quando quiser. A carta <strong>Luar</strong> dá gravidade da lua por 4 segundos: saltos gigantes e queda lenta (ela pisca antes de acabar e nunca te larga a meio do pulo). O <strong>Colosso de Ferro</strong> esmaga com os punhos e faz chover faíscas — pise nos 2 <strong>foles</strong> para sobreaquecer o núcleo, suba na bigorna e pise no núcleo-estrela aberto 6 vezes!",
       help15: "<strong>15.</strong> Na <strong>Fase 9</strong>: os <strong>portais do Véu</strong> vêm em pares da mesma cor — entre num e saia no outro mantendo a velocidade (a <strong>seta</strong> e a <strong>prévia fantasma</strong> mostram onde você vai sair, e as saídas são sempre seguras). Nas <strong>zonas-espelho</strong>, o seu <strong>clone reflexo</strong> copia os seus movimentos ao contrário do outro lado: ele prime <strong>prismas</strong> e pega <strong>anéis prateados</strong> para você — nunca machuca nem bloqueia o caminho. As <strong>plataformas-espelho</strong> só seguram o clone (o contorno prateado está sempre visível, com chão seguro por baixo); a carta <strong>Estrela Guia</strong> faz elas segurarem você também por 6 segundos e acende o portal certo em dourado (ela pisca antes de acabar e nunca te larga a meio do passo). Os prismas trocam os conjuntos de plataformas-espelho e abrem portas de cristal. Pise na <strong>Sentinela do Véu</strong> só enquanto o clone a distrai — ela brilha antes. <strong>O Reflexo</strong> copia cada movimento seu e repete os seus pulos e dashes: atravesse um portal para desincronizá-lo e pise nele 5 vezes — e cuidado com a troca de lado do espelho!",
       help12: "<strong>12.</strong> Na <strong>Fase 6</strong>: as <strong>vinhas que crescem</strong> avisam antes de crescer — fique em pé numa e suba com ela, ou espere uma ponte de vinha estender-se (há sempre chão seguro por baixo). Toque nos <strong>totens de estação</strong> para ciclar primavera → verão → outono → inverno: cada estação faz crescer as suas plataformas (as de inverno são de <strong>gelo</strong> — freia cedo!). Pise nas <strong>sementes</strong> enquanto saltam. A carta <strong>Florescer</strong> faz as vinhas próximas crescerem já e cria uma ponte de folhas sob você. A <strong>Árvore Anciã</strong> só abre o coração com os dois botões laterais floridos — a cada ciclo aparece um pacote de <strong>Florescer</strong> junto ao coração: faça florir os dois botões e pise no coração 5 vezes! Olhe as estações: pule as <strong>ondas de pólen</strong> e desvie das <strong>raízes</strong> onde o chão racha.",
+      help16: "<strong>16.</strong> Na <strong>Fase 10</strong>: as <strong>zonas de tempo</strong> mudam o fluxo — dentro de uma faixa de <strong>ampulheta dourada</strong> tudo abranda (os seus pulos cobrem a mesma distância, com muito mais tempo para guiar); dentro de uma faixa <strong>azul</strong> tudo acelera. O fluxo nunca muda a meio de um pulo: espera você pousar, e a borda brilhante avisa antes. Toque numa <strong>ampulheta-interruptor</strong> para inverter a zona entre lento e rápido. As <strong>plataformas de areia</strong> tremem e desmoronam — não pare (elas voltam a crescer e há sempre chão seguro por baixo). Suba e desça nas <strong>dunas móveis</strong> e pise nos <strong>escaravelhos do tempo</strong> enquanto rolam (eles param e piscam antes de virar). A carta <strong>Reflexo</strong> invoca o seu clone espelhado por 6 segundos: ele prime interruptores e pega anéis por você, e nunca machuca nem bloqueia o caminho. A <strong>Esfinge do Tempo</strong> mostra uma sequência de símbolos — pise nas estátuas do <strong>sol, da lua e da estrela</strong> na ordem certa para abrir o núcleo de cristal e pisá-lo 6 vezes! Uma estátua errada manda uma <strong>onda de areia</strong>: salte por cima ou refugie-se nas estátuas. Toque na <strong>runa</strong> para ver a sequência outra vez — sem castigo por esquecer!",
     },
-    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião", "Vale das Sementes", "Bosque das Estações", "Rio das Raízes", "Coração da Floresta", "Arena da Árvore Anciã", "Praia da Lua Cheia", "Gruta Invertida", "Mar de Prata", "Templo da Maré", "Arena do Leviatã", "Portas da Forja", "Rio de Metal", "Bigorna Celeste", "Coração da Estrela", "Arena do Colosso", "Galeria dos Véus", "O Outro Lado", "Prismas Partidos", "Salão dos Mil Reflexos", "Arena do Reflexo"],
+    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião", "Vale das Sementes", "Bosque das Estações", "Rio das Raízes", "Coração da Floresta", "Arena da Árvore Anciã", "Praia da Lua Cheia", "Gruta Invertida", "Mar de Prata", "Templo da Maré", "Arena do Leviatã", "Portas da Forja", "Rio de Metal", "Bigorna Celeste", "Coração da Estrela", "Arena do Colosso", "Galeria dos Véus", "O Outro Lado", "Prismas Partidos", "Salão dos Mil Reflexos", "Arena do Reflexo", "Dunas do Amanhecer", "Templo das Ampulhetas", "Rio de Areia", "Câmara da Esfinge", "Arena da Esfinge"],
     phases: ["O Despertar", "Águas Primordiais", "Chamas do Éter", "Ventos do Alto", "Cristais do Silêncio", "Raízes do Mundo", "Marés da Lua", "Forja das Estrelas", "Espelhos do Véu", "Areias do Tempo", "Coro dos Anjos", "Limiar do Uno", "Fase Celestial"],
     keyNames: ["Terra", "Água", "Fogo", "Ar", "Luz", "Vida", "Lua", "Estrela", "Véu", "Tempo", "Som", "Uno"],
     cards: {
@@ -1610,6 +1742,7 @@ const I18N = {
       ancora: { name: "Âncora", desc: "Gravidade normal por 5s: ignora inversão e correntes" },
       luar: { name: "Luar", desc: "Gravidade da lua por 4s: saltos gigantes e queda lenta" },
       estrelaguia: { name: "Estrela Guia", desc: "Plataformas-espelho te seguram por 6s; portais certos brilham dourados" },
+      reflexo: { name: "Reflexo", desc: "Invoca o seu reflexo por 6s: prime interruptores e pega anéis" },
     },
     signs: {
       "Seta direita ou D anda": "Seta direita ou D anda",
@@ -1727,7 +1860,19 @@ const I18N = {
       "O Reflexo copia-te! Atravessa um portal para o desincronizar — e pisa-o!": "O Reflexo copia-te! Atravessa um portal para o desincronizar — e pisa-o!",
       "Núcleo aberto: pise já!": "Núcleo aberto: pise já!",
       "Os punhos marcam o chão: sai da sombra!": "Os punhos marcam o chão: sai da sombra!",
-      "Faíscas caem do céu: olha as marcas!": "Faíscas caem do céu: olha as marcas!"
+      "Faíscas caem do céu: olha as marcas!": "Faíscas caem do céu: olha as marcas!",
+      "Ampulheta dourada: o tempo abranda — saltos com calma!": "Ampulheta dourada: o tempo abranda — saltos com calma!",
+      "Ampulheta azul: o tempo acelera!": "Ampulheta azul: o tempo acelera!",
+      "Areia desmorona: não pares!": "Areia desmorona: não pares!",
+      "Ampulheta-interruptor: toca para inverter o tempo da zona!": "Ampulheta-interruptor: toca para inverter o tempo da zona!",
+      "Reflexo: o teu clone prime interruptores e pega anéis!": "Reflexo: o teu clone prime interruptores e pega anéis!",
+      "Reflexo: o clone prime a ampulheta por ti!": "Reflexo: o clone prime a ampulheta por ti!",
+      "Dunas móveis: sobe e desce com elas!": "Dunas móveis: sobe e desce com elas!",
+      "Escaravelho do tempo: pisa-o quando ele virar!": "Escaravelho do tempo: pisa-o quando ele virar!",
+      "Tudo junto: tempo, areia, dunas e escaravelhos!": "Tudo junto: tempo, areia, dunas e escaravelhos!",
+      "Esfinge: pisa as estátuas na ordem dos símbolos!": "Esfinge: pisa as estátuas na ordem dos símbolos!",
+      "Onda de areia: salta ou refugia-te nas estátuas!": "Onda de areia: salta ou refugia-te nas estátuas!",
+      "A runa repete os símbolos — sem castigo!": "A runa repete os símbolos — sem castigo!"
 },
   },
 };
@@ -1755,7 +1900,7 @@ function P(x, y, w, h, type, surface) {
   if (!Number.isFinite(x)) x = 0;
   if (!Number.isFinite(y)) y = 0;
   if (!Number.isFinite(w) || w <= 0) w = 22;
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, concha: 1, tapete: 1, forja: 1, prensa: 1, espelho: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, concha: 1, tapete: 1, forja: 1, prensa: 1, espelho: 1, areia: 1, duna: 1 };
   if (!TIPOS[type]) type = "solid";
   if (surface !== "gelo") surface = null;
   return { x, y, w, h, type, surface };
@@ -1801,6 +1946,17 @@ function ESPX(x, y, w, side) { return { x, y, w, h: VEIL.ESPELHO_H, type: "espel
 function POR(x, y, pair, cor) { return { x, y, w: VEIL.PORTAL_W, h: VEIL.PORTAL_H, pair, cor: cor || "prata" }; }
 function ZE(x, w, axis) { return { x, y: 0, w, h: PHYS.WORLD_H, axis }; }
 function PRI(x, y, group) { return { x, y, group }; }
+// Fase 10: plataforma de areia (treme aos 0,6s, desmorona aos 1,2s em pé e
+// regenera em 2,5s — tempos no fluxo local), duna móvel (sobe `rise` px em
+// ciclo lento com relógio próprio de fluxo), zona de fluxo (faixa x..x+w,
+// fluxo "lento"|"rapido"), ampulheta-interruptor (y = topo da plataforma onde
+// assenta; inverte a zona `zone`) e plataforma-estátua da arena (sólida com
+// símbolo 0=sol, 1=lua, 2=estrela).
+function AREIA(x, y, w) { return { x, y, w, h: TIME.AREIA_H, type: "areia", surface: null }; }
+function DUNA(x, y, w, rise, phase) { return { x, y, w, h: TIME.DUNE_H, type: "duna", surface: null, rise: rise || 120, phase: phase || 0 }; }
+function ZF(x, w, fluxo) { return { x, y: 0, w, h: PHYS.WORLD_H, fluxo: fluxo === "rapido" ? "rapido" : "lento" }; }
+function AMP(x, y, zone) { return { x, y, zone: zone || 0 }; }
+function ESTATUA(x, y, w, sym) { return { x, y, w, h: 20, type: "solid", surface: null, estatua: sym }; }
 function ringLine(x, y, n, dx) { const r = []; for (let i = 0; i < n; i++) r.push({ x: x + i * (dx || 34), y }); return r; }
 function ringArc(x, y, n, span, height) {
   const r = [];
@@ -3463,6 +3619,179 @@ const LEVELS = [
     boss9: { x: 480 },
     bandeira: { x: 905, y: 460 }, inicio: { x: 40, y: 420 },
   },
+  {
+    nome: "Dunas do Amanhecer", tema: "dunasAmanhecer", par: 560, largura: 3000, tempo: true,
+    plataformas: [
+      P(0, 460, 760, 80), P(760, 460, 800, 80), P(1100, 392, 150, 20),
+      AREIA(1580, 460, 200), AREIA(1810, 460, 150),
+      P(1990, 460, 510, 80), P(2620, 460, 380, 80),
+      P(1540, 545, 500, 75),
+    ],
+    rota: [0, 1, 3, 4, 5, 6],
+    aneis: [].concat(ringLine(180, 420, 6, 70), ringLine(800, 420, 5, 110), ringLine(1120, 352, 3, 50), ringArc(1560, 420, 5, 380, 40), ringLine(2050, 420, 6, 70), ringArc(2480, 420, 4, 160, 50), ringLine(2680, 420, 4, 70)),
+    inimigos: [
+      { x: 950, y: 434, alcance: 180, tipo: "escaravelho" }, { x: 2720, y: 434, alcance: 90, tipo: "escaravelho" },
+    ],
+    espinhos: [],
+    checkpoints: [{ x: 1500, y: 460 }, { x: 2450, y: 460 }],
+    pacotes: [
+      { x: 300, y: 420, give: "anel" }, { x: 1300, y: 420, give: "mola" }, { x: 2200, y: 420, give: "reflexo" },
+    ],
+    placas: [
+      { x: 140, y: 460, texto: "Ampulheta dourada: o tempo abranda — saltos com calma!" },
+      { x: 900, y: 460, texto: "Escaravelho do tempo: pisa-o quando ele virar!" },
+      { x: 1450, y: 460, texto: "Areia desmorona: não pares!" },
+      { x: 2150, y: 460, texto: "Reflexo: o teu clone prime interruptores e pega anéis!" },
+      { x: 2350, y: 460, texto: "Ampulheta azul: o tempo acelera!" },
+    ],
+    dicas: [{ x: 480, y: 400 }, { x: 1175, y: 350 }, { x: 1660, y: 400 }, { x: 2550, y: 400 }],
+    pads: [], barreiras: [], coracoes: [],
+    perigos: [], molas: [{ x: 1980, y: 545 }], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [], zonasEspelho: [], prismas: [],
+    zonasTempo: [ZF(640, 860, "lento"), ZF(2400, 500, "rapido")], ampulhetas: [],
+    bandeira: { x: 2940, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Templo das Ampulhetas", tema: "temploAmpulhetas", par: 575, largura: 3200, tempo: true,
+    plataformas: [
+      P(0, 460, 760, 80), P(760, 460, 540, 80),
+      AREIA(1330, 460, 180), AREIA(1540, 460, 180),
+      P(1750, 460, 370, 80), P(2120, 460, 430, 80), P(2150, 372, 160, 20),
+      P(2700, 460, 500, 80),
+      P(1280, 545, 560, 75),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 7],
+    aneis: [].concat(ringLine(180, 420, 6, 70), ringLine(800, 420, 5, 90), ringArc(1310, 420, 5, 420, 40), ringLine(1780, 420, 4, 70), ringLine(2180, 420, 5, 70), ringLine(2180, 332, 3, 50), ringArc(2530, 420, 4, 190, 50), ringLine(2750, 420, 5, 70)),
+    inimigos: [
+      { x: 950, y: 434, alcance: 140, tipo: "escaravelho" }, { x: 1850, y: 434, alcance: 80, tipo: "escaravelho" }, { x: 2750, y: 434, alcance: 60, tipo: "escaravelho" },
+    ],
+    espinhos: [],
+    checkpoints: [{ x: 1250, y: 460 }, { x: 2200, y: 460 }],
+    pacotes: [
+      { x: 300, y: 420, give: "anel" }, { x: 1900, y: 420, give: "mola" }, { x: 2450, y: 420, give: "reflexo" },
+    ],
+    placas: [
+      { x: 140, y: 460, texto: "Ampulheta-interruptor: toca para inverter o tempo da zona!" },
+      { x: 900, y: 460, texto: "Escaravelho do tempo: pisa-o quando ele virar!" },
+      { x: 1250, y: 460, texto: "Areia desmorona: não pares!" },
+      { x: 2400, y: 460, texto: "Reflexo: o clone prime a ampulheta por ti!" },
+    ],
+    dicas: [{ x: 820, y: 400 }, { x: 1420, y: 400 }, { x: 2230, y: 320 }, { x: 2600, y: 400 }],
+    pads: [], barreiras: [], coracoes: [],
+    perigos: [], molas: [{ x: 1800, y: 545 }], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [], zonasEspelho: [], prismas: [],
+    zonasTempo: [ZF(700, 1100, "lento"), ZF(2050, 800, "rapido")],
+    ampulhetas: [AMP(820, 460, 0), AMP(2230, 372, 1)],
+    bandeira: { x: 3140, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Rio de Areia", tema: "rioAreia", par: 590, largura: 3200, tempo: true,
+    plataformas: [
+      P(0, 460, 760, 80),
+      DUNA(800, 470, 150, 130, 0), DUNA(1080, 470, 150, 150, 0.5), DUNA(1400, 470, 150, 130, 0.25), DUNA(1680, 470, 150, 110, 0.75),
+      P(1840, 460, 560, 80),
+      AREIA(2440, 460, 170), AREIA(2640, 460, 170),
+      P(2850, 460, 350, 80),
+      P(700, 545, 1200, 75), P(2400, 545, 500, 75),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    aneis: [].concat(ringLine(180, 420, 6, 70), ringLine(820, 400, 3, 55), ringLine(1100, 380, 3, 55), ringLine(1420, 400, 3, 55), ringLine(1700, 400, 3, 55), ringLine(1900, 420, 6, 70), ringArc(2420, 420, 5, 400, 40), ringLine(2880, 420, 4, 60)),
+    inimigos: [
+      { x: 1000, y: 519, alcance: 150, tipo: "escaravelho" }, { x: 2100, y: 434, alcance: 130, tipo: "escaravelho" }, { x: 2950, y: 434, alcance: 80, tipo: "escaravelho" },
+    ],
+    espinhos: [],
+    checkpoints: [{ x: 1950, y: 460 }, { x: 2880, y: 460 }],
+    pacotes: [
+      { x: 300, y: 420, give: "anel" }, { x: 2050, y: 420, give: "reflexo" },
+    ],
+    placas: [
+      { x: 140, y: 460, texto: "Dunas móveis: sobe e desce com elas!" },
+      { x: 560, y: 460, texto: "Ampulheta dourada: o tempo abranda — saltos com calma!" },
+      { x: 700, y: 460, texto: "Escaravelho do tempo: pisa-o quando ele virar!" },
+      { x: 2000, y: 460, texto: "Escaravelho do tempo: pisa-o quando ele virar!" },
+      { x: 2380, y: 460, texto: "Areia desmorona: não pares!" },
+    ],
+    dicas: [{ x: 875, y: 400 }, { x: 1155, y: 380 }, { x: 2120, y: 400 }, { x: 2520, y: 400 }],
+    pads: [], barreiras: [], coracoes: [],
+    perigos: [], molas: [{ x: 1800, y: 545 }, { x: 2820, y: 545 }], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [], zonasEspelho: [], prismas: [],
+    zonasTempo: [ZF(700, 1200, "lento"), ZF(2350, 600, "rapido")], ampulhetas: [],
+    bandeira: { x: 3140, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Câmara da Esfinge", tema: "camaraEsfinge", par: 605, largura: 3400, tempo: true,
+    plataformas: [
+      P(0, 460, 700, 80), P(700, 460, 360, 80),
+      AREIA(1090, 460, 180), AREIA(1300, 460, 180),
+      P(1510, 460, 360, 80),
+      DUNA(1920, 470, 150, 150, 0), DUNA(2240, 470, 150, 170, 0.5),
+      P(2540, 372, 300, 20), P(2900, 460, 500, 80),
+      P(1050, 545, 560, 75), P(1870, 545, 700, 75),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    aneis: [].concat(ringLine(180, 420, 6, 70), ringLine(740, 420, 4, 70), ringArc(1070, 420, 5, 420, 40), ringLine(1540, 420, 4, 70), ringLine(1940, 380, 3, 55), ringLine(2260, 360, 3, 55), ringLine(2560, 332, 4, 60), ringLine(2940, 420, 5, 70)),
+    inimigos: [
+      { x: 800, y: 434, alcance: 120, tipo: "escaravelho" }, { x: 3000, y: 434, alcance: 110, tipo: "escaravelho" },
+    ],
+    espinhos: [],
+    checkpoints: [{ x: 1000, y: 460 }, { x: 2620, y: 372 }],
+    pacotes: [
+      { x: 300, y: 420, give: "anel" }, { x: 2580, y: 332, give: "reflexo" },
+    ],
+    placas: [
+      { x: 140, y: 460, texto: "Tudo junto: tempo, areia, dunas e escaravelhos!" },
+      { x: 1000, y: 460, texto: "Areia desmorona: não pares!" },
+      { x: 1800, y: 460, texto: "Dunas móveis: sobe e desce com elas!" },
+      { x: 1550, y: 460, texto: "Ampulheta-interruptor: toca para inverter o tempo da zona!" },
+      { x: 2580, y: 372, texto: "Reflexo: o clone prime a ampulheta por ti!" },
+    ],
+    dicas: [{ x: 800, y: 400 }, { x: 1180, y: 400 }, { x: 1995, y: 380 }, { x: 2680, y: 320 }],
+    pads: [], barreiras: [], coracoes: [],
+    perigos: [], molas: [{ x: 1560, y: 545 }, { x: 2500, y: 545 }], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [], zonasEspelho: [], prismas: [],
+    zonasTempo: [ZF(640, 900, "lento"), ZF(2600, 800, "rapido")],
+    ampulhetas: [AMP(1600, 460, 0), AMP(2680, 372, 1)],
+    bandeira: { x: 3340, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Arena da Esfinge", tema: "arenaEsfinge", par: 620, largura: 960, tempo: true,
+    plataformas: [
+      P(0, 460, 960, 80),
+      ESTATUA(110, 372, 130, 0), ESTATUA(415, 364, 130, 1), ESTATUA(720, 372, 130, 2),
+    ],
+    rota: [0],
+    aneis: [
+      { x: 175, y: 332, respawn: 6 }, { x: 480, y: 324, respawn: 6 }, { x: 785, y: 332, respawn: 6 },
+      { x: 180, y: 420, respawn: 6 }, { x: 300, y: 420, respawn: 6 }, { x: 480, y: 420, respawn: 6 },
+      { x: 660, y: 420, respawn: 6 }, { x: 780, y: 420, respawn: 6 },
+    ],
+    inimigos: [], espinhos: [],
+    checkpoints: [{ x: 60, y: 460 }],
+    pacotes: [
+      { x: 200, y: 420, give: "reflexo" },
+    ],
+    placas: [
+      { x: 150, y: 460, texto: "Esfinge: pisa as estátuas na ordem dos símbolos!" },
+      { x: 720, y: 460, texto: "Onda de areia: salta ou refugia-te nas estátuas!" },
+    ],
+    dicas: [{ x: 480, y: 300 }, { x: 175, y: 330 }, { x: 785, y: 330 }],
+    pads: [], barreiras: [], coracoes: [{ x: 480, y: 324 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [], zonasEspelho: [], prismas: [],
+    zonasTempo: [], ampulhetas: [],
+    boss10: { x: 480 },
+    bandeira: { x: 905, y: 460 }, inicio: { x: 40, y: 420 },
+  },
 ];
 
 // ---------------- Validação de completabilidade (pura) ----------------
@@ -3552,7 +3881,7 @@ function validateLevel(level) {
   const problems = [];
   const plats = level.plataformas;
   // geometria sã: valores não-finitos quebram colisão e fazem o canvas lançar
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, vinhaG: 1, estacao: 1, concha: 1, tapete: 1, forja: 1, prensa: 1, espelho: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, vinhaG: 1, estacao: 1, concha: 1, tapete: 1, forja: 1, prensa: 1, espelho: 1, areia: 1, duna: 1 };
   for (const s of plats) {
     if (![s.x, s.y, s.w, s.h].every(Number.isFinite) || s.w <= 0 || s.h <= 0) {
       problems.push(`plataforma x=${s.x} com geometria não-finita (h=${JSON.stringify(s.h)})`);
@@ -4010,6 +4339,8 @@ function validateLevel(level) {
   if (level.boss8) problems.push(...validateColossus(level));
   if (level.forge) problems.push(...validateForge(level));
   if (level.boss9) problems.push(...validateReflexo(level));
+  if (level.tempo) problems.push(...validateTime(level));
+  if (level.boss10) problems.push(...validateSphinx(level));
   if (level.veil) problems.push(...validateVeil(level));
   return problems;
 }
@@ -5278,7 +5609,7 @@ function validateColossus(level) {
 // arestas que as cruzam sem as saltar. A reversa a partir da bandeira e dos
 // respawns prova que nenhum nó alcançável é armadilha: nenhum portal, clone
 // ou prisma prende o jogador (soft-lock).
-const VEIL_WALKABLE = { solid: 1, movel: 1, gelo: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, vinhaG: 1, estacao: 1, concha: 1, espelho: 1 };
+const VEIL_WALKABLE = { solid: 1, movel: 1, gelo: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, vinhaG: 1, estacao: 1, concha: 1, espelho: 1, areia: 1, duna: 1 };
 function veilSegments(level) {
   // segmentos cortados nas fronteiras das portas e das zonas-espelho: uma
   // porta fechada parte o chão em duas regiões e o grafo tem de o ver.
@@ -5699,8 +6030,282 @@ function validateReflexo(level) {
   return problems;
 }
 
+// ---------------- Fase 10: validação de tempo ----------------
+// Grafo de estados (segmento × bits das ampulhetas): os segmentos são as
+// plataformas andáveis cortadas nas fronteiras das zonas; as dunas entram com
+// dois nós (extremos baixo/alto ligados pela viagem). As arestas de
+// movimento não dependem dos bits (o alcance é invariante ao fluxo — provado
+// em validateTime), por isso um estado seguro continua seguro com qualquer
+// combinação de ampulhetas, incluindo as que o clone da carta prime.
+const TIME_WALKABLE = { solid: 1, movel: 1, gelo: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, vinhaG: 1, estacao: 1, concha: 1, areia: 1, duna: 1 };
+function timeRectsOf(pl) {
+  if (pl.type === "duna") return [duneRectAt(pl, 0), duneRectAt(pl, dunePeriod() / 2), { x: pl.x, y: pl.y - (pl.rise || 120) / 2, w: pl.w }];
+  return [{ x: pl.x, y: pl.y, w: pl.w }];
+}
+function timeFallEdge(a, b) { // queda com deriva horizontal (qualquer direção)
+  const dy = b.y - a.y;
+  if (dy <= 0) return false;
+  const drift = PHYS.SPEED * Math.sqrt((2 * dy) / PHYS.GRAV);
+  return b.x <= a.x + a.w + drift && b.x + b.w >= a.x - drift;
+}
+function timeReach(a, b) {
+  const mirror = (r) => ({ x: -(r.x + r.w), y: r.y, w: r.w });
+  return reachGravDir(a, b, 1) || reachGravDir(mirror(a), mirror(b), 1) || timeFallEdge(a, b);
+}
+function timeGraph(level) {
+  const zones = level.zonasTempo || [];
+  const edges = [];
+  for (const z of zones) { edges.push(z.x, z.x + z.w); }
+  const segs = [];
+  for (const pl of level.plataformas || []) {
+    if (!TIME_WALKABLE[pl.type]) continue;
+    if (pl.type === "duna") {
+      segs.push({ x: pl.x, y: pl.y, w: pl.w, plat: pl, kind: "dunaBaixo" });
+      segs.push({ x: pl.x, y: pl.y - (pl.rise || 120), w: pl.w, plat: pl, kind: "dunaAlto" });
+      continue;
+    }
+    const cuts = edges.filter((e) => e > pl.x + 1 && e < pl.x + pl.w - 1).sort((a, b) => a - b);
+    let x0 = pl.x;
+    for (const c of cuts.concat([pl.x + pl.w])) {
+      if (c - x0 >= 8) segs.push({ x: x0, y: pl.y, w: c - x0, plat: pl, kind: pl.type });
+      x0 = c;
+    }
+  }
+  const n = segs.length;
+  const adj = segs.map(() => new Set());
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue;
+      const a = segs[i], b = segs[j];
+      if (a.plat === b.plat && a.plat.type === "duna") { adj[i].add(j); continue; } // viagem da duna
+      const rectsA = a.kind === "dunaBaixo" || a.kind === "dunaAlto" ? timeRectsOf(a.plat) : [a];
+      const rectsB = b.kind === "dunaBaixo" || b.kind === "dunaAlto" ? timeRectsOf(b.plat) : [b];
+      let ok = false;
+      for (const ra of rectsA) for (const rb of rectsB) if (timeReach(ra, rb)) ok = true;
+      if (ok) adj[i].add(j);
+    }
+  }
+  // arestas de ampulheta: tocar a partir de um segmento junto a ela inverte o bit da zona
+  const switchZones = [...new Set((level.ampulhetas || []).map((h) => h.zone))].sort((a, b) => a - b);
+  const bitOf = (z) => 1 << switchZones.indexOf(z);
+  const nBits = 1 << switchZones.length;
+  const toggles = segs.map(() => []);
+  for (const h of level.ampulhetas || []) {
+    segs.forEach((s, i) => {
+      const nearX = h.x >= s.x - 24 && h.x <= s.x + s.w + 24;
+      const nearY = s.y <= h.y + 24 && s.y >= h.y - (maxJumpHeight() + 40);
+      if (nearX && nearY) toggles[i].push(h.zone);
+    });
+  }
+  const segAt = (x, feetY) => {
+    let best = -1, bestD = 1e9;
+    segs.forEach((s, i) => {
+      if (x < s.x - 2 || x > s.x + s.w + 2) return;
+      const d = Math.abs(s.y - feetY);
+      if (d < bestD) { bestD = d; best = i; }
+    });
+    return bestD <= 40 ? best : -1;
+  };
+  const startSeg = segAt(level.inicio.x, level.inicio.y + PHYS.PLAYER_H);
+  const key = (seg, bits) => seg * nBits + bits;
+  const visited = new Set();
+  const queue = [];
+  if (startSeg >= 0) { visited.add(key(startSeg, 0)); queue.push([startSeg, 0]); }
+  while (queue.length) {
+    const [seg, bits] = queue.shift();
+    for (const nb of adj[seg]) {
+      const k = key(nb, bits);
+      if (!visited.has(k)) { visited.add(k); queue.push([nb, bits]); }
+    }
+    for (const z of toggles[seg]) {
+      const nb2 = bits ^ bitOf(z), k = key(seg, nb2);
+      if (!visited.has(k)) { visited.add(k); queue.push([seg, nb2]); }
+    }
+  }
+  const flagSeg = segAt(level.bandeira.x, level.bandeira.y);
+  const flagReached = flagSeg >= 0 && [...Array(nBits).keys()].some((b) => visited.has(key(flagSeg, b)));
+  // alcançabilidade reversa: bandeira ou respawn (início/checkpoints) em qualquer bits
+  const safe = new Set();
+  const rq = [];
+  const seed = (seg) => { if (seg >= 0) for (let b = 0; b < nBits; b++) { const k = key(seg, b); if (!safe.has(k)) { safe.add(k); rq.push([seg, b]); } } };
+  seed(flagSeg); seed(startSeg);
+  for (const c of level.checkpoints || []) seed(segAt(c.x, c.y));
+  const radj = segs.map(() => []);
+  adj.forEach((set, i) => set.forEach((j) => radj[j].push(i)));
+  while (rq.length) {
+    const [seg, bits] = rq.shift();
+    for (const pre of radj[seg]) {
+      const k = key(pre, bits);
+      if (!safe.has(k)) { safe.add(k); rq.push([pre, bits]); }
+    }
+    for (const z of toggles[seg]) {
+      const pb = bits ^ bitOf(z), k = key(seg, pb);
+      if (!safe.has(k)) { safe.add(k); rq.push([seg, pb]); }
+    }
+  }
+  const traps = [];
+  for (const k of visited) if (!safe.has(k)) traps.push({ seg: Math.floor(k / nBits), bits: k % nBits });
+  const visitedSegs = new Set([...visited].map((k) => Math.floor(k / nBits)));
+  let allBitsSafe = true;
+  for (const s of visitedSegs) for (let b = 0; b < nBits; b++) if (!safe.has(key(s, b))) allBitsSafe = false;
+  const checkpointsOk = (level.checkpoints || []).every((c) => {
+    const s = segAt(c.x, c.y);
+    return s >= 0 && [...Array(nBits).keys()].some((b) => visited.has(key(s, b)));
+  });
+  return { segs, visited, visitedSegs, flagReached, traps, allBitsSafe, checkpointsOk, nBits };
+}
+function validateTime(level) {
+  const problems = [];
+  const fin = (v) => typeof v === "number" && isFinite(v);
+  if (!(TIME.SLOW >= 0.5 && TIME.SLOW <= 0.6)) problems.push("tempo: fluxo lento fora de [0,5; 0,6]");
+  if (!(TIME.FAST >= 1.3 && TIME.FAST <= 1.4)) problems.push("tempo: fluxo rápido fora de [1,3; 1,4]");
+  if (TIME.SWITCH_CD < 0.8) problems.push("tempo: cooldown da ampulheta < 0,8s");
+  if (TIME.AREIA_WARN < 0.6) problems.push("tempo: aviso da areia < 0,6s");
+  if (TIME.AREIA_CRUMBLE < TIME.AREIA_WARN + 0.4) problems.push("tempo: areia desmorona sem margem após o aviso");
+  if (TIME.AREIA_REGEN > 3) problems.push("tempo: regeneração da areia lenta demais");
+  if (TIME.SCARAB_TELE < 0.7) problems.push("tempo: telegrafia do escaravelho < 0,7s");
+  if (scarabSpeedAt(TIME.FAST) >= PHYS.SPEED * 0.35) problems.push("tempo: escaravelho rápido demais no fluxo rápido");
+  if (TIME.DUNE_MAX_SPEED > 75) problems.push("tempo: duna rápida demais");
+  if (TIME.CLONE_CARD_TIME !== 6) problems.push("tempo: carta Reflexo tem de durar 6s");
+  for (const rise of [-300, -100, 0, 50, 100, 150]) {
+    if (Math.abs(jumpRangeFlow(rise, TIME.SLOW) - jumpRangeFlow(rise, TIME.FAST)) > 1e-6 || Math.abs(jumpRangeFlow(rise, TIME.SLOW) - jumpRange(rise)) > 1e-6)
+      problems.push("tempo: alcance não invariante ao fluxo (rise " + rise + ")");
+  }
+  const zones = level.zonasTempo || [];
+  const plats = level.plataformas || [];
+  const placas = level.placas || [];
+  const signNear = (x, word, range) => placas.some((p) => Math.abs(p.x - x) <= (range || 700) && p.texto.toLowerCase().includes(word));
+  zones.forEach((z, zi) => {
+    if (!fin(z.x) || !fin(z.w) || z.w <= 0) { problems.push("tempo: zona " + zi + " com geometria inválida"); return; }
+    if (z.fluxo !== "lento" && z.fluxo !== "rapido") problems.push("tempo: zona " + zi + " com fluxo inválido");
+    if (z.w < TIME.ZONE_MIN_W) problems.push("tempo: zona " + zi + " estreita demais");
+    for (const e of [z.x, z.x + z.w]) {
+      if (e <= 0 || e >= level.largura) continue;
+      const safeGround = plats.some((pl) => TIME_WALKABLE[pl.type] && pl.type !== "areia" && pl.x <= e - 30 && pl.x + pl.w >= e + 30);
+      if (!safeGround) problems.push("tempo: fronteira de zona sem chão seguro em x=" + e);
+    }
+    if (!signNear(z.x, "mpulheta") && !signNear(z.x, "tempo")) problems.push("tempo: zona " + zi + " sem placa de ensino");
+    zones.forEach((z2, zj) => { if (zj > zi && z.x < z2.x + z2.w && z2.x < z.x + z.w) problems.push("tempo: zonas sobrepostas"); });
+  });
+  // alcances da rota provados nos dois fluxos
+  const rota = level.rota || [];
+  for (let i = 0; i + 1 < rota.length; i++) {
+    const a = plats[rota[i]], b = plats[rota[i + 1]];
+    if (!a || !b) continue;
+    let ok = false;
+    for (const ra of timeRectsOf(a)) for (const rb of timeRectsOf(b)) {
+      if (canReachFlow(ra, rb, TIME.SLOW) && canReachFlow(ra, rb, TIME.FAST)) ok = true;
+      if (timeFallEdge(ra, rb)) ok = true; // queda: deriva invariante ao fluxo (velocidade por segundo escalado)
+    }
+    if (!ok) problems.push("tempo: trecho da rota " + rota[i] + "→" + rota[i + 1] + " sem prova nos dois fluxos");
+  }
+  (level.ampulhetas || []).forEach((h, hi) => {
+    if (!fin(h.x) || !fin(h.y)) { problems.push("tempo: ampulheta " + hi + " com geometria inválida"); return; }
+    if (!zones[h.zone]) problems.push("tempo: ampulheta " + hi + " sem zona válida");
+    const under = plats.some((pl) => Math.abs(pl.y - h.y) <= 2 && h.x >= pl.x && h.x <= pl.x + pl.w);
+    if (!under) problems.push("tempo: ampulheta " + hi + " sem plataforma por baixo");
+    if (!signNear(h.x, "interruptor") && !signNear(h.x, "mpulheta")) problems.push("tempo: ampulheta " + hi + " sem placa de ensino");
+  });
+  const areias = plats.filter((pl) => pl.type === "areia");
+  areias.forEach((a, ai) => {
+    if (a.w < TIME.AREIA_MIN_W || a.w > TIME.AREIA_MAX_W) problems.push("tempo: areia " + ai + " com largura injusta");
+    if (areiaCrossTime(a.w) >= TIME.AREIA_CRUMBLE - 0.25) problems.push("tempo: areia " + ai + " larga demais para atravessar");
+    const recovery = plats.some((pl) => pl.type !== "areia" && TIME_WALKABLE[pl.type] && pl.y > a.y && pl.y - a.y <= 280 &&
+      Math.min(pl.x + pl.w, a.x + a.w) - Math.max(pl.x, a.x) >= 60);
+    if (!recovery) problems.push("tempo: areia " + ai + " sem chão de espera segura por baixo");
+  });
+  if (areias.length && !signNear(areias[0].x, "reia")) problems.push("tempo: areias sem placa de ensino");
+  const dunas = plats.filter((pl) => pl.type === "duna");
+  dunas.forEach((d, di) => {
+    if (d.w < TIME.DUNE_MIN_W) problems.push("tempo: duna " + di + " estreita demais");
+    if (duneSpeedOf(d) > TIME.DUNE_MAX_SPEED) problems.push("tempo: duna " + di + " rápida demais");
+    if (Math.abs(duneOffsetAt(d, 0) - duneOffsetAt(d, dunePeriod())) > 1e-6) problems.push("tempo: ciclo da duna " + di + " não fecha");
+    for (const z of zones) {
+      const inside = d.x >= z.x && d.x + d.w <= z.x + z.w;
+      const outside = d.x + d.w <= z.x || d.x >= z.x + z.w;
+      if (!inside && !outside) problems.push("tempo: duna " + di + " atravessa a fronteira de uma zona");
+    }
+    const recovery = plats.some((pl) => pl !== d && TIME_WALKABLE[pl.type] && pl.y > d.y && pl.y - d.y <= 300 &&
+      Math.min(pl.x + pl.w, d.x + d.w) - Math.max(pl.x, d.x) >= 60);
+    if (!recovery) problems.push("tempo: duna " + di + " sem chão de recuperação por baixo");
+  });
+  if (dunas.length && !signNear(dunas[0].x, "duna")) problems.push("tempo: dunas sem placa de ensino");
+  const escaravelhos = (level.inimigos || []).filter((e) => e.tipo === "escaravelho");
+  (level.inimigos || []).forEach((e, ei) => {
+    if (e.tipo !== "escaravelho") problems.push("tempo: inimigo " + ei + " sem fluxo em nível de tempo");
+  });
+  escaravelhos.forEach((e, ei) => {
+    const ground = plats.some((pl) => TIME_WALKABLE[pl.type] && Math.abs(pl.y - (e.y + TIME.SCARAB_H)) <= 2 &&
+      e.x >= pl.x && e.x + (e.alcance || 0) <= pl.x + pl.w);
+    if (!ground) problems.push("tempo: escaravelho " + ei + " sem chão de patrulha");
+  });
+  if (escaravelhos.length && !signNear(escaravelhos[0].x, "scaravelho")) problems.push("tempo: escaravelhos sem placa de ensino");
+  // anéis 100% alcançáveis na rota principal sem cartas (prova geométrica)
+  (level.aneis || []).forEach((r, ri) => {
+    const ok = plats.some((pl) => TIME_WALKABLE[pl.type] && timeRectsOf(pl).some((rc) =>
+      r.x >= rc.x - 120 && r.x <= rc.x + rc.w + 120 && Math.abs(r.y - (rc.y - 19)) <= 200));
+    if (!ok) problems.push("tempo: anel " + ri + " inalcançável sem cartas");
+  });
+  const g = timeGraph(level);
+  if (!g.flagReached) problems.push("tempo: bandeira inalcançável no grafo de tempo");
+  if (g.traps.length) problems.push("tempo: armadilha de tempo em " + g.traps.length + " estado(s) (segmento×fluxo)");
+  if (!g.allBitsSafe) problems.push("tempo: estado de fluxo inseguro (ampulhetas do clone podem prender)");
+  if (!g.checkpointsOk) problems.push("tempo: checkpoint inalcançável no grafo de tempo");
+  return problems;
+}
+function validateSphinx(level) {
+  const problems = [];
+  if (!level.boss10) { problems.push("esfinge: boss10 em falta"); return problems; }
+  const plats = level.plataformas || [];
+  const floor = plats.find((pl) => pl.type === "solid" && pl.y === SPHINX.FLOOR_Y && pl.x <= 0 && pl.x + pl.w >= level.largura);
+  if (!floor) problems.push("esfinge: chão da arena incompleto");
+  const estatuas = plats.filter((pl) => pl.estatua !== undefined);
+  if (estatuas.length !== 3) problems.push("esfinge: têm de existir exatamente 3 estátuas");
+  const syms = estatuas.map((pl) => pl.estatua).sort();
+  if (syms.join(",") !== "0,1,2") problems.push("esfinge: símbolos das estátuas têm de ser sol, lua e estrela");
+  for (const st of estatuas) {
+    if (st.w < SPHINX.STATUE_MIN_W) problems.push("esfinge: estátua estreita demais (símbolo " + st.estatua + ")");
+    if (SPHINX.FLOOR_Y - st.y > maxJumpHeight() - 30) problems.push("esfinge: estátua inalcançável do chão (símbolo " + st.estatua + ")");
+    if (st.y > SPHINX.FLOOR_Y - SPHINX.WAVE_H - 4) problems.push("esfinge: estátua não é refúgio da onda (símbolo " + st.estatua + ")");
+  }
+  const center = estatuas.find((pl) => pl.estatua === 1);
+  if (center) {
+    if (center.y - SPHINX.CORE.y > maxJumpHeight() - 30) problems.push("esfinge: núcleo inalcançável do estrado central");
+    const coreCx = SPHINX.CORE.x + SPHINX.CORE.w / 2;
+    if (coreCx < center.x - 40 || coreCx > center.x + center.w + 40) problems.push("esfinge: núcleo fora do alcance horizontal do estrado");
+  }
+  if (SPHINX.STOMP_PAD < 8) problems.push("esfinge: margem de pisada < 8px");
+  if ((SPHINX.BOUNCE * SPHINX.BOUNCE) / (2 * PHYS.GRAV) < 50) problems.push("esfinge: ressalto da pisada baixo demais");
+  if (SPHINX.OPEN_TIME < 3.2) problems.push("esfinge: janela do núcleo < 3,2s");
+  if (SPHINX.SHOW_ON < 0.45) problems.push("esfinge: símbolo da sequência rápido demais para ler");
+  if (SPHINX.HP !== 6) problems.push("esfinge: HP tem de ser 6");
+  if (esfingePhase(6) !== 0 || esfingePhase(5) !== 0 || esfingePhase(4) !== 1 || esfingePhase(1) !== 1) problems.push("esfinge: aceleração única mal colocada");
+  if (SPHINX.SEQ_LEN[0] !== 3 || SPHINX.SEQ_LEN[1] !== 4) problems.push("esfinge: sequência tem de passar de 3 para 4 símbolos");
+  if (esfingeWaveSpeed(6) !== esfingeWaveSpeed(1)) problems.push("esfinge: a onda acelera (dupla aceleração)");
+  if (SPHINX.WAVE_TELE < 0.9) problems.push("esfinge: telegrafia da onda < 0,9s");
+  if (SPHINX.WAVE_H + 60 >= maxJumpHeight()) problems.push("esfinge: onda alta demais para saltar");
+  if (esfingeWaveCrossTime() >= airtimeToRise(SPHINX.WAVE_H) * 0.95) problems.push("esfinge: onda larga demais para saltar");
+  if (!floor || SPHINX.RUNE_X - 18 < floor.x || SPHINX.RUNE_X + 18 > floor.x + floor.w) problems.push("esfinge: runa de repetição fora do chão");
+  if (!(level.pacotes || []).some((p) => p.give === "reflexo")) problems.push("esfinge: pacote Reflexo garantido em falta");
+  for (const x of SPHINX.CYCLE_PACK_X) {
+    if (!floor || x < floor.x || x > floor.x + floor.w) problems.push("esfinge: pacote de ciclo fora do chão");
+  }
+  const respawnRings = (level.aneis || []).filter((r) => r.respawn);
+  if (respawnRings.length < 6) problems.push("esfinge: anéis com respawn insuficientes");
+  for (const st of estatuas) {
+    const cx = st.x + st.w / 2;
+    if (!respawnRings.some((r) => Math.abs(r.x - cx) <= 120)) problems.push("esfinge: sem anéis junto à estátua " + st.estatua);
+  }
+  const coreCx = SPHINX.CORE.x + SPHINX.CORE.w / 2;
+  if (respawnRings.filter((r) => Math.abs(r.x - coreCx) <= 130).length < 2) problems.push("esfinge: anéis insuficientes junto ao núcleo");
+  if (!(level.checkpoints || []).some((c) => c.y === SPHINX.FLOOR_Y)) problems.push("esfinge: checkpoint fora do chão da arena");
+  const sign = (level.placas || []).some((p) => Math.abs(p.x - 480) <= 460 && (p.texto.includes("státua") || p.texto.includes("Esfinge") || p.texto.includes("símbolo")));
+  if (!sign) problems.push("esfinge: placa de ensino em falta na arena");
+  return problems;
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments, NATURE, TREE, vinePeriod, vineStateAt, vineGrow01, vineRectAt, vineSpeed, vineHoldStart, vineCrossTime, nextSeason, seedHop, treePhase, treeSeasonAttack, validateTree, LEVI, leviPhase, leviJetFlightTime, leviJetVelocity, leviJetTargetX, leviHeadBox, validateLeviathan, VG, VO, EST, MOON, gravZoneAt, zoneSwitched, zoneSign, resolveGravSign, gravStepVy, jumpVelocity, jumpCutVy, glideClampVy, coyoteStarts, bounceVy, landingY, headBumpY, sideExempt, stompHit, surfacePlatY, resizedY, outOfWorld, tideSurfaceAt, tideStateAt, tidePeriodOf, tideRiseSpeed, tideZoneAt, tideCurrentAt, medusaTopAt, medusaVMax, medusaXAt, medusaBoxAt, zoneBaseSign, gravZoneOnlySign, gravApplyDecision, gravSwitchBox, canReachGrav, bestReachGrav, validateMoon, CON, FORGE, COLOSSUS, validateForge, validateColossus, forgeGraph, forgeSegments, railBridge, railEntryOk, railExitOk, beltSpeedOf, beltPushOf, pressPeriod, pressStateAt, pressDropAt, pressHeadRectAt, pressRestRect, pressSafeWindow, pressCrossTime, platePeriod, plateStateAt, plateHeat01, plateCrossTime, plateBucketAt, plateHotInBucket, railLen, railPointAt, railClosestS, railDistTo, railSpeedOf, lunarScale, lunarStepVy, lunarJumpHeight, colossusPhase, colossusFistTargetX, colossusSparkTargetX, colossusCoreBox, colossusBellowsBox, colossusSparkFallTime, TAP, FORJA, PRESS, P, VEIL, REFLEXO, portalPairOf, portalCenterX, portalExitFeet, portalStandsOn, portalCorrect, portalBridge, zoneAt, cloneMirrorCx, espelhoGroupActive, espelhoSolidForPlayer, espelhoSolidForClone, prismBox, sentinelDistracted, reflexoPhase, reflexoMirrorCx, reflexoStompBox, reflexoDashCrossTime, veilGraph, validateVeil, validateReflexo, veilSegments, veilCloneReach, veilGroupsAt, ESP, ESPX, POR, ZE, PRI };
+  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments, NATURE, TREE, vinePeriod, vineStateAt, vineGrow01, vineRectAt, vineSpeed, vineHoldStart, vineCrossTime, nextSeason, seedHop, treePhase, treeSeasonAttack, validateTree, LEVI, leviPhase, leviJetFlightTime, leviJetVelocity, leviJetTargetX, leviHeadBox, validateLeviathan, VG, VO, EST, MOON, gravZoneAt, zoneSwitched, zoneSign, resolveGravSign, gravStepVy, jumpVelocity, jumpCutVy, glideClampVy, coyoteStarts, bounceVy, landingY, headBumpY, sideExempt, stompHit, surfacePlatY, resizedY, outOfWorld, tideSurfaceAt, tideStateAt, tidePeriodOf, tideRiseSpeed, tideZoneAt, tideCurrentAt, medusaTopAt, medusaVMax, medusaXAt, medusaBoxAt, zoneBaseSign, gravZoneOnlySign, gravApplyDecision, gravSwitchBox, canReachGrav, bestReachGrav, validateMoon, CON, FORGE, COLOSSUS, validateForge, validateColossus, forgeGraph, forgeSegments, railBridge, railEntryOk, railExitOk, beltSpeedOf, beltPushOf, pressPeriod, pressStateAt, pressDropAt, pressHeadRectAt, pressRestRect, pressSafeWindow, pressCrossTime, platePeriod, plateStateAt, plateHeat01, plateCrossTime, plateBucketAt, plateHotInBucket, railLen, railPointAt, railClosestS, railDistTo, railSpeedOf, lunarScale, lunarStepVy, lunarJumpHeight, colossusPhase, colossusFistTargetX, colossusSparkTargetX, colossusCoreBox, colossusBellowsBox, colossusSparkFallTime, TAP, FORJA, PRESS, P, VEIL, REFLEXO, portalPairOf, portalCenterX, portalExitFeet, portalStandsOn, portalCorrect, portalBridge, zoneAt, cloneMirrorCx, espelhoGroupActive, espelhoSolidForPlayer, espelhoSolidForClone, prismBox, sentinelDistracted, reflexoPhase, reflexoMirrorCx, reflexoStompBox, reflexoDashCrossTime, veilGraph, validateVeil, validateReflexo, veilSegments, veilCloneReach, veilGroupsAt, ESP, ESPX, POR, ZE, PRI, TIME, SPHINX, flowZoneAt, zoneFlowOf, flowFactorOf, flowFactorAt, flowApplyDecision, jumpRangeFlow, canReachFlow, areiaCrossTime, areiaStateOf, dunePeriod, duneOffsetAt, duneRectAt, duneSpeedOf, scarabSpeedAt, hourglassBox, esfingePhase, esfingeSeqLen, esfingeWaveSpeed, esfingeSequence, esfingeShowCycle, esfingeShowLit, esfingeCoreBox, esfingeWaveCrossTime, AREIA, DUNA, ZF, AMP, ESTATUA, timeGraph, validateTime, validateSphinx, timeRectsOf, timeFallEdge, airtimeToRise };
 }
 
 /* ============================================================
@@ -5830,6 +6435,13 @@ if (typeof document !== "undefined") {
     echoWarn: () => beep(880, 0.09, "square", 0.03, 1174),
     swapWarn: () => { beep(659, 0.12, "sine", 0.05, 988); setTimeout(() => beep(659, 0.12, "sine", 0.05, 988), 150); },
     shield: () => beep(440, 0.1, "square", 0.04, 330),
+    ampulheta: () => { beep(660, 0.12, "sine", 0.05, 990); setTimeout(() => beep(990, 0.16, "sine", 0.045, 1320), 80); },
+    areiaBreak: () => beep(180, 0.2, "sawtooth", 0.05, 90),
+    estatua: () => { beep(784, 0.12, "sine", 0.05, 1046); setTimeout(() => beep(1046, 0.18, "sine", 0.045, 1318), 80); },
+    ondaWarn: () => { beep(220, 0.14, "triangle", 0.06, 196); setTimeout(() => beep(196, 0.2, "triangle", 0.06, 165), 120); },
+    onda: () => beep(150, 0.3, "sawtooth", 0.06, 70),
+    reflexoCard: () => { beep(1046, 0.12, "sine", 0.05, 1318); setTimeout(() => beep(1318, 0.2, "sine", 0.045, 1568), 90); },
+    reflexoWarn: () => { beep(880, 0.09, "sine", 0.035, 880); setTimeout(() => beep(880, 0.09, "sine", 0.035, 880), 140); },
   };
 
   // ---------- estado ----------
@@ -5837,7 +6449,7 @@ if (typeof document !== "undefined") {
     screen: "menu", levelIdx: 0, level: null,
     player: null, cam: { x: 0, y: 0 }, time: 0, ringsGot: 0,
     hand: [], cardCd: 0, tempPlats: [], particles: [], keys: {}, paused: false,
-    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, tree: null, leviathan: null, colossus: null, reflexo: null, rainT: 0, lumeT: 0, bloomT: 0, anchorT: 0, lunarT: 0, guiaT: 0, clone: null, portalCd: 0, finished: false, shake: 0, shakeMag: 0,
+    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, tree: null, leviathan: null, colossus: null, reflexo: null, esfinge: null, rainT: 0, lumeT: 0, bloomT: 0, anchorT: 0, lunarT: 0, guiaT: 0, clone: null, portalCd: 0, reflexoCardT: 0, _cloneCardAxis: 0, _reflexoWarned: false, finished: false, shake: 0, shakeMag: 0,
   };
   window.__cc = G; // gancho de testes (harness lê o estado do jogo)
   G.startLevel = startLevel; // gancho de testes: entrar em níveis ainda fora da cadeia (Fase 7, etapa 5)
@@ -5853,6 +6465,7 @@ if (typeof document !== "undefined") {
       if (e.tipo === "eco") { e.w = 30; e.h = 30; e.py = e.y; e.spawnT = 0; e.t = (e.x % 61) / 61 * 6.28; }
       if (e.tipo === "semente") { e.state = "pausa"; e.t = (e.x % 47) / 47 * NATURE.SEED_PAUSE; e.py = e.y; e.vx = 0; e.vy = 0; e.hopT = 0; e.hopGrav = 0; }
       if (e.tipo === "sentinela") { e.w = VEIL.SENTINEL_W; e.h = VEIL.SENTINEL_H; e.py = e.y; e.t = (e.x % 41) / 41 * 6.28; e.vuln = false; e.teleT = 0; e.graceT = 0; e.lungeT = 0; }
+      if (e.tipo === "escaravelho") { e.w = TIME.SCARAB_W; e.h = TIME.SCARAB_H; e.py = e.y; e.teleT = 0; e.rollA = 0; }
     });
     L.pacotes.forEach((p) => (p.cd = 0));
     L.coracoes.forEach((c) => (c.got = false));
@@ -5940,6 +6553,19 @@ if (typeof document !== "undefined") {
     }
     L._swapSide = 0; // arena do Reflexo: lado «real» inicial (esquerdo)
     if (L._espelhos.length) L._hasGone = true;
+    // Fase 10: zonas de fluxo, ampulhetas-interruptor, areias, dunas móveis e
+    // estátuas da arena (defaults seguros nos níveis antigos)
+    L.zonasTempo = L.zonasTempo || []; L.ampulhetas = L.ampulhetas || [];
+    L._zonasTempo = L.zonasTempo;
+    L._fluxoInv = L._zonasTempo.map(() => false); // zona invertida pela ampulheta?
+    L._ampulhetas = L.ampulhetas.map((h) => ({ ...h, cd: 0, touching: false, flashT: 0 }));
+    L._areias = L.plataformas.filter((p) => p.type === "areia");
+    for (const a of L._areias) { a.standT = 0; a.gone = false; a.regenT = 0; }
+    L._dunas = L.plataformas.filter((p) => p.type === "duna");
+    for (const d of L._dunas) { d.y0 = d.y; d.u = (d.phase || 0) * TIME.DUNE_PERIOD; d.dyStep = 0; }
+    L._estatuas = L.plataformas.filter((p) => p.estatua !== undefined).sort((a, b) => a.x - b.x);
+    for (const st of L._estatuas) { st._on = false; st._flashT = 0; }
+    if (L._areias.length) L._hasGone = true;
     return L;
   }
 
@@ -5964,14 +6590,17 @@ if (typeof document !== "undefined") {
       runT: 0, boostT: 0,
       loop: null, charge: 0, charging: false, tilt: 0, ball: false, spinA: 0, onRamp: null, _prevFeet: null,
       surgeT: 0, swimming: false, swimZone: null, swimTide: null, splashT: 0, glideT: 0, glideDashT: 0, grav: 1, _prevZoneSign: 1, _gravPending: false, _pendingSign: null,
-      rail: null, railCd: 0, _railMoved: false,
+      rail: null, railCd: 0, _railMoved: false, flow: 1, _flowPending: false,
     };
     G.cam.x = 0;
     G.finished = false; G.shake = 0; G.rainT = 0; G.lumeT = 0; G.bloomT = 0; G.anchorT = 0; G.leviathan = null; G.colossus = null; G.reflexo = null; G.lunarT = 0;
     G.guiaT = 0; G.clone = null; G.portalCd = 0; G._portalUsed = false;
+    G.esfinge = null; G.reflexoCardT = 0; G._cloneCardAxis = 0; G._reflexoWarned = false;
     G._anchorJustOn = false; G._anchorWarned = false; G._lunarGrace = false; G._lunarWarned = false; G._guiaWarned = false;
     G.player.grav = resolveGravSign(G.level, G.player, G); // sinal resolvido no ponto de spawn
     G.player._prevZoneSign = gravZoneOnlySign(G.level, G.player);
+    G.player.flow = flowFactorAt(G.level, G.player.x + G.player.w / 2, G.level._fluxoInv); // fluxo resolvido no spawn
+    G.player._flowPending = false;
     G.boss = null;
     G.serpent = G.level.boss2 ? makeSerpent() : null;
     G.phoenix = G.level.boss3 ? makePhoenix() : null;
@@ -5986,6 +6615,8 @@ if (typeof document !== "undefined") {
     if (G.colossus) colossusCyclePack();
     G.reflexo = G.level.boss9 ? makeReflexo() : null;
     if (G.reflexo) reflexoCyclePack();
+    G.esfinge = G.level.boss10 ? makeEsfinge() : null;
+    if (G.esfinge) esfingeCyclePack();
     if (G.level.boss) {
       G.boss = makeBoss(G.level.boss);
       const fl = G.level.plataformas.find((pl) => pl.x === 0 && pl.x + pl.w >= G.level.largura);
@@ -6086,6 +6717,12 @@ if (typeof document !== "undefined") {
       G._guiaWarned = false;
       sfx.guia();
       burst(p.x + p.w / 2, p.y + p.h / 2, "#f2c94c", 14, "star");
+    } else if (id === "reflexo") {
+      G.reflexoCardT = TIME.CLONE_CARD_TIME; // clone espelhado 6s: prime interruptores e apanha anéis
+      G._cloneCardAxis = p.x + p.w / 2; // eixo do espelho no ponto de invocação
+      G._reflexoWarned = false;
+      sfx.reflexoCard();
+      burst(p.x + p.w / 2, p.y + p.h / 2, "#b06ae0", 14, "spark");
     } else if (id === "bandeira") { p.shield = true; }
     G.hand.splice(i, 1);
     G.hand.push(drawCard());
@@ -6155,9 +6792,17 @@ if (typeof document !== "undefined") {
       G.reflexo.y = REFLEXO.FLOOR_Y - REFLEXO.H; G.reflexo.vx = 0; G.reflexo.vy = 0;
       G.reflexo.surgeT = REFLEXO.SURGE_PERIOD;
     }
+    // arena da Esfinge: respawn limpo (sequência nova a mostrar, sem ondas)
+    if (G.esfinge && !G.esfinge.dead) {
+      G.esfinge.state = "mostra"; G.esfinge.progress = 0; G.esfinge.waves = [];
+      G.esfinge.seq = esfingeSequence(Math.random, esfingeSeqLen(G.esfinge.hp));
+      G.esfinge.showT = 0; G.esfinge.t = 0; G.esfinge.invulnT = 0;
+      for (const st of G.level._estatuas || []) st._on = false;
+    }
     G.clone = null; G.portalCd = 0; // o clone reforma na zona; portais livres
     p.grav = resolveGravSign(G.level, p, G); // sinal resolvido no ponto de spawn
     p._prevZoneSign = gravZoneOnlySign(G.level, p); p._gravPending = false; p._pendingSign = null;
+    p.flow = flowFactorAt(G.level, p.x + p.w / 2, G.level._fluxoInv); p._flowPending = false;
     G.cam.x = Math.max(0, p.x - VW / 2);
   }
 
@@ -6228,13 +6873,22 @@ if (typeof document !== "undefined") {
     const p = G.player, L = G.level;
     G.time += dt;
     p._jumpedNow = false;
+    // Fase 10: fluxo temporal — dentro de uma zona, a Faísca integra com
+    // dt × fator (a trajetória do pulo é idêntica; só muda o tempo real de
+    // reação). O fator novo só aplica ao pousar: nunca muda a meio de salto.
+    {
+      const target = flowFactorAt(L, p.x + p.w / 2, L._fluxoInv);
+      const dec = flowApplyDecision(p.flow == null ? target : p.flow, target, p.onGround);
+      p.flow = dec.flow; p._flowPending = dec.pending;
+    }
+    const pdt = dt * p.flow; // relógio da Faísca (fora de zonas: pdt === dt)
     if (G.shake > 0) G.shake -= dt;
     if (G.cardCd > 0) G.cardCd -= dt;
-    if (p.invuln > 0) p.invuln -= dt;
-    if (p.buffer > 0) p.buffer -= dt;
-    if (p.coyote > 0) p.coyote -= dt;
-    if (p.boostT > 0) p.boostT -= dt;
-    if (p.surgeT > 0) p.surgeT -= dt;
+    if (p.invuln > 0) p.invuln -= pdt;
+    if (p.buffer > 0) p.buffer -= pdt;
+    if (p.coyote > 0) p.coyote -= pdt;
+    if (p.boostT > 0) p.boostT -= pdt;
+    if (p.surgeT > 0) p.surgeT -= pdt;
     if (G.anchorT > 0) { // Âncora (Fase 7): força gravidade normal; telégrafo no último segundo
       G.anchorT -= dt;
       if (G.anchorT <= MOON.ANCHOR_WARN && G.anchorT > 0 && !G._anchorWarned) { G._anchorWarned = true; sfx.anchorWarn(); }
@@ -6271,10 +6925,10 @@ if (typeof document !== "undefined") {
       p._prevZoneSign = zoneSignNow;
       G._anchorJustOn = false;
     }
-    if (p.splashT > 0) p.splashT -= dt;
-    if (p.loopCd > 0) p.loopCd -= dt;
+    if (p.splashT > 0) p.splashT -= pdt;
+    if (p.loopCd > 0) p.loopCd -= pdt;
     if (p.formT > 0) {
-      p.formT -= dt;
+      p.formT -= pdt;
       if (p.formT <= 0) {
         if (p.form === "grande") { p.y = resizedY(p, PHYS.PLAYER_H, p.grav || 1); p.w = PHYS.PLAYER_W; p.h = PHYS.PLAYER_H; }
         p.form = null;
@@ -6288,6 +6942,11 @@ if (typeof document !== "undefined") {
       if (G.guiaT < 0) G.guiaT = 0;
     }
     if (G.portalCd > 0) G.portalCd -= dt;
+    if (G.reflexoCardT > 0) { // Reflexo (Fase 10): clone temporário; pisca antes de expirar
+      G.reflexoCardT -= dt;
+      if (G.reflexoCardT <= TIME.CLONE_CARD_WARN && G.reflexoCardT > 0 && !G._reflexoWarned) { G._reflexoWarned = true; sfx.reflexoWarn(); }
+      if (G.reflexoCardT < 0) G.reflexoCardT = 0;
+    }
     // chuva (carta): apaga cortinas/escudo da fénix e arrefece a lava em crosta
     if (G.rainT > 0) {
       G.rainT -= dt;
@@ -6336,6 +6995,17 @@ if (typeof document !== "undefined") {
       pr.dyStep = ny - pr.y; pr.y = ny;
     }
     if (p.standing && p.standing.type === "prensa") { p.y += p.standing.dyStep || 0; }
+    // Fase 10: dunas móveis sobem/descem em ciclo lento no fluxo local e
+    // transportam quem está em cima (como calor/prensas)
+    for (const d of L._dunas || []) {
+      d.u += dt * flowFactorAt(L, d.x + d.w / 2, L._fluxoInv);
+      const ny = d.y0 + duneOffsetAt(d, d.u);
+      d.dyStep = ny - d.y; d.y = ny;
+      if (d.dyStep < -0.2 && Math.random() < 0.3) { // grãos de areia a escorrer na subida
+        G.particles.push({ x: d.x + 10 + Math.random() * (d.w - 20), y: d.y + d.h + 4, vx: (Math.random() - 0.5) * 24, vy: 60 + Math.random() * 40, ttl: 0.3, cor: "#e8cf8f", kind: "spark" });
+      }
+    }
+    if (p.standing && p.standing.type === "duna") { p.y += p.standing.dyStep || 0; }
     // crostas temporárias: afundam com o peso e regeneram
     for (const c of L._crusts) {
       if (c.gone) {
@@ -6378,14 +7048,32 @@ if (typeof document !== "undefined") {
       c.dyStep = ny - c.y; c.y = ny;
     }
     if (p.standing && p.standing.type === "nuvem") { p.y += p.standing.dyStep || 0; }
-    if (p.glideDashT > 0) p.glideDashT -= dt;
-    if (p.glideT > 0 && !p.onGround) p.glideT -= dt;
+    // Fase 10: plataformas de areia tremem sob os pés (aviso ≥0,6s),
+    // desmoronam aos 1,2s em pé e regeneram em 2,5s — relógio no fluxo
+    // local (em tempo lento há mais tempo real para atravessar; só o peso da
+    // Faísca conta: o clone é um reflexo sem peso)
+    for (const a of L._areias || []) {
+      const adt = dt * flowFactorAt(L, a.x + a.w / 2, L._fluxoInv);
+      if (a.gone) {
+        a.regenT -= adt;
+        if (a.regenT <= 0) { a.gone = false; a.standT = 0; burst(a.x + a.w / 2, a.y + 6, "#e8cf8f", 6); }
+        continue;
+      }
+      if (p.standing === a && p.onGround) a.standT += adt; else a.standT = Math.max(0, a.standT - adt * 2);
+      if (a.standT >= TIME.AREIA_CRUMBLE) {
+        a.gone = true; a.regenT = TIME.AREIA_REGEN; a.standT = 0;
+        if (p.standing === a) { p.standing = null; p.onGround = false; }
+        sfx.areiaBreak(); burst(a.x + a.w / 2, a.y + 8, "#e8cf8f", 10);
+      }
+    }
+    if (p.glideDashT > 0) p.glideDashT -= pdt;
+    if (p.glideT > 0 && !p.onGround) p.glideT -= pdt;
     for (const m of L.molas) { if (m.cd > 0) m.cd -= dt; }
 
     const dir = inputDir();
     const speed = PHYS.SPEED * (p.boostT > 0 ? 1.7 : 1) * (p.swimming ? SWIM.SPEED_MULT : 1);
     if (p.loop) {
-      updateLoop(dt); // na pista do loop: física paramétrica própria
+      updateLoop(pdt); // na pista do loop: física paramétrica própria
     } else {
     // arranque carregado: parado com ↓, toque pulo para carregar, solte ↓ para lançar
     if (p.charging) {
@@ -6395,7 +7083,7 @@ if (typeof document !== "undefined") {
         sfx.launch(); burst(p.x + p.w / 2, p.y + p.h - 4, "#ffd54d", 12, "spark");
       } else if (!p.onGround || p.grav < 0) { p.charging = false; p.charge = 0; } // arranque desativado invertido
       else {
-        p.charge = Math.min(1, p.charge + dt / SONIC.CHARGE_TIME);
+        p.charge = Math.min(1, p.charge + pdt / SONIC.CHARGE_TIME);
         if (p.buffer > 0) { p.charge = Math.min(1, p.charge + 0.3); p.buffer = 0; sfx.charge(); }
         if (dir !== 0) p.face = dir;
         p.vx = 0;
@@ -6407,16 +7095,16 @@ if (typeof document !== "undefined") {
     if (p.glideDashT > 0) {
       p.charging = false;
       p.vx = p.face * WIND.GLIDE_DASH_SPEED;
-      p.vy = approach(p.vy, 0, 1600 * dt);
+      p.vy = approach(p.vy, 0, 1600 * pdt);
       G.particles.push({ x: p.x + p.w / 2, y: p.y + p.h / 2, vx: 0, vy: 0, ttl: 0.24, cor: "#aee3ff", ghost: true, r: p.w * 0.5 });
     } else if (p.surgeT > 0) {
       p.charging = false;
       p.vx = p.face * SWIM.SURGE_SPEED;
-      p.vy = approach(p.vy, 0, 900 * dt);
+      p.vy = approach(p.vy, 0, 900 * pdt);
       G.particles.push({ x: p.x + p.w / 2, y: p.y + p.h / 2, vx: 0, vy: 0, ttl: 0.24, cor: "#39c2ff", ghost: true, r: p.w * 0.5 });
     } else if (p.dashT > 0) {
       p.charging = false;
-      p.dashT -= dt;
+      p.dashT -= pdt;
       p.vx = p.face * PHYS.DASH_SPEED;
       p.vy = 0;
       // rasto do dash: fantasmas que desvanecem
@@ -6437,16 +7125,16 @@ if (typeof document !== "undefined") {
       else if (excess) rate = 140; // no ar, o momentum quase não se perde
       else rate = PHYS.ACCEL_AIR * (reversing ? 1.6 : 1);
       if (reversing && p.onGround && Math.abs(p.vx) > 160) dust(p.x + p.w / 2, p.grav < 0 ? p.y : p.y + p.h, 3, p.grav);
-      p.vx = approach(p.vx, target, rate * dt);
+      p.vx = approach(p.vx, target, rate * pdt);
       if (p.onGround && p.onRamp && p.grav > 0 && !p.charging) { // gravidade tangencial da rampa (só gravidade normal)
         const a = slopeAccel(p.onRamp);
-        p.vx += a * dt;
+        p.vx += a * pdt;
         if (Math.abs(p.vx) > SONIC.MOMENTUM_MAX && Math.sign(p.vx) === Math.sign(a)) p.vx = Math.sign(p.vx) * SONIC.MOMENTUM_MAX;
       }
       if (dir !== 0) p.face = dir;
-      p.runT += Math.abs(p.vx) * dt * 0.06; // animação sincronizada com a velocidade real
+      p.runT += Math.abs(p.vx) * pdt * 0.06; // animação sincronizada com a velocidade real
       // rasto de faíscas ao correr depressa / forma de fogo (só visual)
-      p.trailT = (p.trailT || 0) - dt;
+      p.trailT = (p.trailT || 0) - pdt;
       if (p.trailT <= 0 && ((p.onGround && Math.abs(p.vx) > 280) || p.form === "fogo")) {
         p.trailT = 0.045;
         G.particles.push({ x: p.x + p.w / 2 - p.face * 14, y: p.y + p.h - 6, vx: -p.vx * 0.25, vy: -30 - Math.random() * 40, ttl: 0.35, cor: p.form === "fogo" ? "#ff8a3d" : "#ffd54d", kind: "spark" });
@@ -6454,12 +7142,12 @@ if (typeof document !== "undefined") {
       if (p.rail) {
         p.vy = 0; // o carril de íman segura a Faísca (viagem tratada no eixo X)
       } else if (p.swimming) {
-        p.vy += PHYS.GRAV * SWIM.GRAV_MULT * dt;
+        p.vy += PHYS.GRAV * SWIM.GRAV_MULT * pdt;
         if (p.vy > SWIM.MAX_SINK) p.vy = SWIM.MAX_SINK;
       } else if (G.lunarT > 0 || G._lunarGrace) {
-        p.vy = lunarStepVy(p.vy, p.grav, dt); // Luar: magnitude reduzida nos dois sentidos
+        p.vy = lunarStepVy(p.vy, p.grav, pdt); // Luar: magnitude reduzida nos dois sentidos
       } else {
-        p.vy = gravStepVy(p.vy, p.grav, dt); // gravidade espelhada (grav=1: idêntico ao original)
+        p.vy = gravStepVy(p.vy, p.grav, pdt); // gravidade espelhada (grav=1: idêntico ao original)
       }
       // planar do Vendaval: segurar o pulo cai devagar
       const holdingJump = !!(G.keys.Space || G.keys.ArrowUp || G.keys.KeyW || G.keys.jump);
@@ -6471,13 +7159,13 @@ if (typeof document !== "undefined") {
       if (p.grav > 0) for (const t of L.termicas) {
         if (p.x + p.w > t.x && p.x < t.x + t.w && p.y + p.h > t.y && p.y < t.y + t.h) {
           // em pé dentro da coluna também levanta (sem exigir pulo preciso)
-          p.vy = p.onGround ? Math.min(p.vy, -140) : updraftVy(p.vy, dt);
+          p.vy = p.onGround ? Math.min(p.vy, -140) : updraftVy(p.vy, pdt);
           if (Math.random() < 0.4) G.particles.push({ x: t.x + Math.random() * t.w, y: p.y + p.h + 4, vx: 0, vy: -120, ttl: 0.35, cor: "#dff4ff", kind: "spark" });
           break;
         }
       }
     }
-    if (p.squash) p.squash *= Math.pow(0.0001, dt); // decai depressa para 0
+    if (p.squash) p.squash *= Math.pow(0.0001, pdt); // decai depressa para 0
     if (Math.abs(p.squash || 0) < 0.01) p.squash = 0;
 
     if (p.rail && p.buffer > 0) { // saltar do carril quando quiser
@@ -6502,7 +7190,7 @@ if (typeof document !== "undefined") {
       const r = p.rail.r;
       const dirX = Math.sign(r.x2 - r.x1) || 1;
       const slow = dir !== 0 && dir !== dirX ? 0.4 : 1;
-      p.rail.s += railSpeedOf(r) * slow * dt;
+      p.rail.s += railSpeedOf(r) * slow * pdt;
       const len = railLen(r);
       if (p.rail.s >= len) {
         p.rail = null; p.railCd = 0.35;
@@ -6516,7 +7204,7 @@ if (typeof document !== "undefined") {
       }
     }
     // eixo X
-    if (!p._railMoved) p.x += p.vx * dt;
+    if (!p._railMoved) p.x += p.vx * pdt;
     if (p.x < 0) p.x = 0;
     if (p.x > L.largura - p.w) p.x = L.largura - p.w;
     for (const s of p._railMoved ? [] : solids()) {
@@ -6530,14 +7218,14 @@ if (typeof document !== "undefined") {
       g.state = gustStateAt(g, G.time);
       if (g.state !== "blow" || p.glideDashT > 0 || p.dashT > 0) continue;
       if (overlap(p, g)) {
-        p.x += gustPush(g, p.onGround) * dt;
+        p.x += gustPush(g, p.onGround) * pdt;
         if (p.x < 0) p.x = 0;
         if (p.x > L.largura - p.w) p.x = L.largura - p.w;
       }
     }
     // Fase 8: tapete rolante empurra quem está em pé sobre ele
     if (p.onGround && p.standing && p.standing.type === "tapete") {
-      p.x += beltPushOf(p.standing) * dt;
+      p.x += beltPushOf(p.standing) * pdt;
       if (p.x < 0) p.x = 0;
       if (p.x > L.largura - p.w) p.x = L.largura - p.w;
     }
@@ -6545,7 +7233,7 @@ if (typeof document !== "undefined") {
     const wasGround = p.onGround;
     const fallSpeed = p.vy;
     p._prevFeet = p.y + p.h;
-    p.y += p.vy * dt;
+    p.y += p.vy * pdt;
     p.onGround = false;
     p.standing = null;
     for (const s of solids()) {
@@ -6604,10 +7292,10 @@ if (typeof document !== "undefined") {
     if (p.loop) p.tilt = p.loop.ang - Math.PI / 2;
     else {
       const tiltTarget = p.onRamp ? rampAngle(p.onRamp) : 0;
-      p.tilt += (tiltTarget - p.tilt) * Math.min(1, dt * 14);
+      p.tilt += (tiltTarget - p.tilt) * Math.min(1, pdt * 14);
     }
     p.ball = !!(p.loop || p.charging || (p.onGround && Math.abs(p.vx) > SONIC.BALL_SPEED));
-    if (p.ball) p.spinA = (p.spinA || 0) + (p.loop ? (p.loop.s * dt) / 15 : p.vx * dt * 0.055);
+    if (p.ball) p.spinA = (p.spinA || 0) + (p.loop ? (p.loop.s * pdt) / 15 : p.vx * pdt * 0.055);
 
     // pads de impulso
     for (const pad of L.pads) {
@@ -6647,6 +7335,7 @@ if (typeof document !== "undefined") {
           if (G.leviathan && G.leviathan.cyclePack === pk) G.leviathan.cyclePack = null;
           if (G.colossus && G.colossus.cyclePack === pk) G.colossus.cyclePack = null;
           if (G.reflexo && G.reflexo.cyclePack === pk) G.reflexo.cyclePack = null;
+          if (G.esfinge && G.esfinge.cyclePack === pk) G.esfinge.cyclePack = null;
         }
       }
     }
@@ -6796,6 +7485,27 @@ if (typeof document !== "undefined") {
         }
         continue;
       }
+      if (e.tipo === "escaravelho") { // rola em patrulha no fluxo local; pausa e pisca antes de virar
+        const edt = dt * flowFactorAt(L, e.x + e.w / 2, L._fluxoInv);
+        if (e.teleT > 0) {
+          e.teleT -= dt; // telegrafia em tempo real: reação garantida em qualquer fluxo
+          if (e.teleT <= 0) { e.dir = -e.dir; e.teleT = 0; }
+        } else {
+          e.x += e.dir * TIME.SCARAB_SPEED * edt;
+          e.rollA += (e.dir * TIME.SCARAB_SPEED * edt) / 13;
+          if (e.x >= e.x0 + e.alcance && e.dir > 0) { e.x = e.x0 + e.alcance; e.teleT = TIME.SCARAB_TELE; }
+          else if (e.x <= e.x0 && e.dir < 0) { e.x = e.x0; e.teleT = TIME.SCARAB_TELE; }
+        }
+        e.py = e.y;
+        if (overlap(p, { x: e.x, y: e.py, w: e.w, h: e.h })) {
+          const stomp = stompHit(p, { y: e.py, h: e.h }, p.grav, 60, 20);
+          if (stomp || p.dashT > 0 || p.surgeT > 0 || p.glideDashT > 0 || p.form === "fogo" || p.form === "grande") {
+            e.dead = true; e.dying = 0.45; sfx.stomp(); burst(e.x + e.w / 2, e.py + 10, "#e8cf8f", 8, "star");
+            if (stomp) p.vy = bounceVy(560, p.grav);
+          } else hurt(e.x + e.w / 2);
+        }
+        continue;
+      }
       e.x += e.dir * 70 * dt;
       if (e.x > e.x0 + e.alcance) e.dir = -1;
       if (e.x < e.x0 - e.alcance) e.dir = 1;
@@ -6818,6 +7528,8 @@ if (typeof document !== "undefined") {
     updateForge(dt);
     // véu (Fase 9): portais, clone espelhado, prismas e sentinelas
     updateVeil(dt);
+    // tempo (Fase 10): ampulhetas-interruptor invertem o fluxo das zonas
+    updateTime(dt);
     // espinhos
     for (const s of L.espinhos) {
       if (overlap(p, { x: s.x + 4, y: s.y + 6, w: s.w - 8, h: 12 })) hurt(s.x + s.w / 2);
@@ -6866,9 +7578,10 @@ if (typeof document !== "undefined") {
     updateLeviathan(dt);
     updateColossus(dt);
     updateReflexo(dt);
+    updateEsfinge(dt);
     // bandeira final (nas arenas, só depois de o chefe cair)
     if (Math.abs(p.x + p.w / 2 - L.bandeira.x) < 30 && Math.abs(p.y + p.h - L.bandeira.y) < 170) {
-      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead)) && (!L.boss9 || (G.reflexo && G.reflexo.dead))) { finishLevel(); return; }
+      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead)) && (!L.boss9 || (G.reflexo && G.reflexo.dead)) && (!L.boss10 || (G.esfinge && G.esfinge.dead))) { finishLevel(); return; }
     }
     // caiu
     if (outOfWorld(p)) respawn(true); // caiu para baixo ou para cima (WORLD_TOP)
@@ -7599,7 +8312,7 @@ if (typeof document !== "undefined") {
     if (!L._groups) return;
     for (const sw of L.interruptores) {
       if (sw.cd > 0) sw.cd -= dt;
-      const touching = overlap(p, switchBox(sw));
+      const touching = overlap(p, switchBox(sw)) || !!(G.clone && G.clone.active && overlap(G.clone, switchBox(sw))); // o clone (carta Reflexo) também prime
       // só alterna ao entrar no cristal (ficar em cima não alterna em rajada)
       if (touching && !sw.touching && sw.cd <= 0) {
         sw.cd = LIGHT.SWITCH_CD;
@@ -7971,7 +8684,7 @@ if (typeof document !== "undefined") {
 
   // ---------- véu (Fase 9): portais, clone espelhado e prismas ----------
   function cloneSolids() { // plataformas onde o clone se apoia (espelho ativo + sólidos)
-    return G.level.plataformas.filter((pl) => veilCloneSolid(pl, G.level._groups));
+    return G.level.plataformas.filter((pl) => veilCloneSolid(pl, G.level._groups) && !(pl.type === "areia" && pl.gone));
   }
   function updateVeil(dt) {
     const L = G.level, p = G.player;
@@ -8023,25 +8736,28 @@ if (typeof document !== "undefined") {
     const L = G.level, p = G.player;
     const pcx = p.x + p.w / 2;
     const zone = zoneAt(L, pcx);
+    const cardMode = G.reflexoCardT > 0; // carta Reflexo (Fase 10): clone temporário, eixo no ponto de invocação
     let c = G.clone;
-    if (!zone) { // fora da zona: dissolve-se sem penalização
+    if (!zone && !cardMode) { // fora da zona e sem carta: dissolve-se sem penalização
       if (c && c.active) burst(c.x + c.w / 2, c.y + c.h / 2, "#cfd8e8", 8, "spark");
       G.clone = null;
       return;
     }
+    const mirrorCx = zone ? cloneMirrorCx(zone, pcx) : Math.max(20, Math.min(L.largura - 20, 2 * G._cloneCardAxis - pcx));
     if (!c) {
-      c = G.clone = { x: 0, y: 0, w: PHYS.PLAYER_W, h: PHYS.PLAYER_H, vx: 0, vy: 0, active: false, reformT: 0, onGround: false, standing: null, zone: null, runT: 0, face: 1 };
+      c = G.clone = { x: 0, y: 0, w: PHYS.PLAYER_W, h: PHYS.PLAYER_H, vx: 0, vy: 0, active: false, reformT: 0, onGround: false, standing: null, zone: null, runT: 0, face: 1, card: false };
     }
     if (!c.active) { // reforma junto ao reflexo do jogador quando ele pousa
       c.reformT -= dt;
       if (c.reformT > 0 || !p.onGround) return;
-      c.x = cloneMirrorCx(zone, pcx) - c.w / 2; c.y = p.y; c.vx = 0; c.vy = 0;
+      c.x = mirrorCx - c.w / 2; c.y = p.y; c.vx = 0; c.vy = 0;
       c.active = true; c.zone = zone; c.onGround = false; c.standing = null;
       burst(c.x + c.w / 2, c.y + c.h / 2, "#cfd8e8", 8, "spark");
     }
     c.zone = zone;
+    c.card = cardMode && !zone; // clone da carta: apanha anéis normais e pisa estátuas
     // movimento espelhado: persegue o centro refletido com velocidade limitada
-    const targetCx = cloneMirrorCx(zone, pcx);
+    const targetCx = mirrorCx;
     c.vx = Math.max(-VEIL.CLONE_SPEED, Math.min(VEIL.CLONE_SPEED, (targetCx - (c.x + c.w / 2)) * 10));
     if (p._jumpedNow && c.onGround) { c.vy = -PHYS.JUMP; c.onGround = false; c.standing = null; }
     if (!c.onGround && c.vy < 0 && p.vy > c.vy && p.vy < 0) c.vy = p.vy; // corte de pulo espelhado
@@ -8069,11 +8785,12 @@ if (typeof document !== "undefined") {
       burst(c.x + c.w / 2, PHYS.WORLD_H - 20, "#cfd8e8", 6, "spark");
       return;
     }
-    // anéis espelhados: o clone apanha-os para a Faísca
+    // anéis: o clone apanha os espelhados (zona) e, com a carta Reflexo, também os normais
     for (const r of L.aneis) {
-      if (r.mirror && !r.got && Math.abs(c.x + c.w / 2 - r.x) < 26 && Math.abs(c.y + c.h / 2 - r.y) < 30) {
+      if ((r.mirror || c.card) && !r.got && Math.abs(c.x + c.w / 2 - r.x) < 26 && Math.abs(c.y + c.h / 2 - r.y) < 30) {
         r.got = true; p.rings += 1;
         if (!r.counted) { r.counted = true; G.ringsGot += 1; }
+        if (r.respawn) r.respawnT = r.respawn;
         sfx.ring(); updateHud();
         burst(r.x, r.y, "#e8eefc", 6, "spark");
       }
@@ -8424,6 +9141,206 @@ if (typeof document !== "undefined") {
     }
     rf.face = rf.vx > 8 ? 1 : rf.vx < -8 ? -1 : rf.face;
     rf.runT += Math.abs(rf.vx) * dt * 0.04;
+  }
+
+  // ---------- tempo (Fase 10): ampulhetas-interruptor ----------
+  // Tocar (jogador ou clone) inverte o fluxo da zona; o estado lê-se na cor
+  // da ampulheta (dourada = lento, azul = rápido) e da faixa. Cooldown 0,8s;
+  // a inversão a meio de salto só aplica ao pousar (flowApplyDecision).
+  function updateTime(dt) {
+    const L = G.level, p = G.player;
+    if (!L._ampulhetas || !L._ampulhetas.length) return;
+    for (const h of L._ampulhetas) {
+      if (h.cd > 0) h.cd -= dt;
+      if (h.flashT > 0) h.flashT -= dt;
+      const box = hourglassBox(h);
+      const touching = overlap(p, box) || !!(G.clone && G.clone.active && overlap(G.clone, box));
+      if (touching && !h.touching && h.cd <= 0) {
+        L._fluxoInv[h.zone] = !L._fluxoInv[h.zone];
+        h.cd = TIME.SWITCH_CD; h.flashT = 0.35;
+        sfx.ampulheta();
+        burst(h.x, h.y - 26, zoneFlowOf(L._zonasTempo[h.zone], L._fluxoInv[h.zone]) === "lento" ? "#f2c94c" : "#5db9f2", 10, "spark");
+      }
+      h.touching = touching;
+    }
+  }
+
+  // ---------- chefe da Fase 10: Esfinge do Tempo ----------
+  // Mostra uma sequência de símbolos (sol/lua/estrela) em loop sobre a
+  // cabeça; pisar as estátuas na ordem abre o núcleo-cristal 3,6s (▼) para
+  // 1 de 6 pisadas. Estátua errada: onda de areia telegrafada (0,95s) e
+  // esquivável (saltável ou refúgio nas estátuas), sequência recomeça com
+  // aviso — nunca dano instantâneo. A runa no chão repete a sequência sem
+  // castigo (o progresso mantém-se). Uma só aceleração: à 2ª pisada a
+  // sequência passa a 4 símbolos (a onda não acelera). Contacto corporal
+  // empurra/ricochete sem magoar; pacote Reflexo garantido por ciclo.
+  function makeEsfinge() {
+    return {
+      hp: SPHINX.HP, state: "mostra", t: 0, showT: 0,
+      seq: esfingeSequence(Math.random, esfingeSeqLen(SPHINX.HP)), progress: 0,
+      waves: [], invulnT: 0, flashT: 0, cycle: 0, cyclePack: null, stomps: 0,
+      msgKey: "esfingeHint", msgT: 3.6, barW: 1, dead: false, stompedOnce: false, face: -1,
+    };
+  }
+  function esfingeCyclePack() { // Reflexo garantido do lado do jogador + anéis repostos
+    const es = G.esfinge, L = G.level;
+    if (!es) return;
+    if (es.cyclePack) { const i = L.pacotes.indexOf(es.cyclePack); if (i >= 0) L.pacotes.splice(i, 1); }
+    const pcx = G.player ? G.player.x + G.player.w / 2 : 480;
+    const px = pcx < 480 ? SPHINX.CYCLE_PACK_X[0] : SPHINX.CYCLE_PACK_X[1];
+    es.cyclePack = { x: px, y: SPHINX.CYCLE_PACK_Y, give: "reflexo", cd: 0, cycle: true };
+    L.pacotes.push(es.cyclePack);
+    for (const r of L.aneis) if (r.respawn) { r.got = false; r.respawnT = 0; }
+    es.cycle++;
+  }
+  function esfingeNewSequence() {
+    const es = G.esfinge;
+    es.seq = esfingeSequence(Math.random, esfingeSeqLen(es.hp));
+    es.progress = 0; es.showT = 0; es.state = "mostra";
+  }
+  function stompEsfinge() {
+    const es = G.esfinge, p = G.player;
+    es.hp -= 1; es.stomps += 1;
+    es.flashT = 0.3; es.invulnT = SPHINX.INVULN_AFTER;
+    es.stompedOnce = true;
+    p.vy = bounceVy(SPHINX.BOUNCE, p.grav || 1); p.onGround = false; p.standing = null;
+    G.shake = 0.25; G.shakeMag = 6;
+    sfx.bossHit(); sfx.bossThud();
+    burst(480, SPHINX.CORE.y + SPHINX.CORE.h / 2, "#ffe27a", 22, "star");
+    if (es.hp <= 0) {
+      es.state = "morto"; es.t = 1.8; es.dead = true; es.waves = [];
+      es.msgKey = "esfingeDown"; es.msgT = 2.4;
+      sfx.bossDie();
+      burst(480, 380, "#ffe27a", 26); burst(480, 380, "#e8cf8f", 18);
+      G.shake = 0.5; G.shakeMag = 8;
+    } else {
+      es.msgKey = ["esfingeFive", "esfingeFour", "esfingeThree", "esfingeTwo", "esfingeOne"][SPHINX.HP - es.hp - 1] || "esfingeOne";
+      es.msgT = 2.2;
+      es.state = "recupera"; es.t = SPHINX.RECOVER;
+      esfingeCyclePack();
+    }
+  }
+  function updateEsfinge(dt) {
+    const es = G.esfinge, p = G.player, L = G.level;
+    if (!es) return;
+    const S = SPHINX;
+    if (es.invulnT > 0) es.invulnT -= dt;
+    if (es.flashT > 0) es.flashT -= dt;
+    if (es.msgT > 0) es.msgT -= dt;
+    es.barW += ((es.hp / S.HP) - es.barW) * Math.min(1, dt * 6);
+    for (const st of L._estatuas || []) if (st._flashT > 0) st._flashT -= dt;
+    if (es.state === "morto") {
+      es.t -= dt;
+      if (Math.random() < 0.3) burst(480 + (Math.random() - 0.5) * 160, 380 + (Math.random() - 0.5) * 80, "#e8cf8f", 3);
+      return; // bandeira ativa: o jogador caminha até ela
+    }
+    // runa de repetição: reinicia o ciclo de mostra sem tocar no progresso
+    const runeBox = { x: S.RUNE_X - 18, y: S.FLOOR_Y - 44, w: 36, h: 44 };
+    const runeTouch = overlap(p, runeBox) || !!(G.clone && G.clone.active && overlap(G.clone, runeBox));
+    if (runeTouch && !es._runeOn && (es.state === "mostra" || es.state === "entrada")) {
+      es.showT = 0; es.msgKey = "esfingeRepeat"; es.msgT = 1.6;
+      sfx.ampulheta();
+      burst(S.RUNE_X, S.FLOOR_Y - 30, "#ffe27a", 8, "spark");
+    }
+    es._runeOn = runeTouch;
+    // passos nas estátuas (jogador ou clone da carta; só ao entrar na estátua)
+    if (es.state === "mostra" || es.state === "entrada") {
+      for (const st of L._estatuas || []) {
+        const on = p.standing === st || !!(G.clone && G.clone.active && G.clone.standing === st);
+        if (on && !st._on) {
+          st._flashT = 0.4;
+          if (st.estatua === es.seq[es.progress]) {
+            es.progress += 1;
+            sfx.estatua();
+            burst(st.x + st.w / 2, st.y - 30, "#ffe27a", 10, "star");
+            if (es.progress >= es.seq.length) {
+              es.state = "aberto"; es.t = S.OPEN_TIME;
+              es.msgKey = "esfingeOpen"; es.msgT = 2.4;
+              sfx.bellows();
+              burst(480, S.CORE.y + S.CORE.h / 2, "#ffe27a", 18, "star");
+            } else {
+              es.state = "entrada";
+              es.msgKey = "esfingeGood"; es.msgT = 1.4;
+            }
+          } else {
+            es.state = "ondaAviso"; es.t = S.WAVE_TELE;
+            es.msgKey = "esfingeWrong"; es.msgT = 2.2;
+            sfx.ondaWarn();
+            burst(480, S.FLOOR_Y - 10, "#e8cf8f", 12);
+          }
+        }
+        st._on = on;
+      }
+    }
+    switch (es.state) {
+      case "mostra":
+      case "entrada":
+        es.showT += dt; // a sequência repete-se em loop: nunca punir por não decorar
+        break;
+      case "aberto": {
+        es.t -= dt;
+        const core = esfingeCoreBox(true);
+        const wide = { x: core.x - S.STOMP_PAD, y: core.y, w: core.w + S.STOMP_PAD * 2, h: core.h };
+        if (es.invulnT <= 0 && overlap(p, wide)) {
+          if (stompHit(p, core, p.grav, S.STOMP_MIN_VY, 30) || p.dashT > 0 || p.form === "fogo" || p.form === "grande") { stompEsfinge(); break; }
+          if (p.x + p.w / 2 < 480) p.x -= 160 * dt; else p.x += 160 * dt; // encostar empurra, nunca magoa
+        }
+        if (es.t <= 0) {
+          es.msgKey = "esfingeClosed"; es.msgT = 1.8;
+          esfingeNewSequence(); // o núcleo fecha e a sequência recomeça (mesma luta, sem castigo)
+        }
+        break;
+      }
+      case "ondaAviso":
+        es.t -= dt;
+        if (es.t <= 0) {
+          es.state = "onda";
+          es.waves = [
+            { x: 480 - S.WAVE_W, dir: -1 }, { x: 480, dir: 1 },
+          ];
+          es.msgKey = "esfingeWave"; es.msgT = 1.8;
+          sfx.onda();
+        }
+        break;
+      case "onda": {
+        let alive = false;
+        for (const w of es.waves) {
+          w.x += w.dir * S.WAVE_SPEED * dt;
+          if (w.x + S.WAVE_W > -40 && w.x < L.largura + 40) alive = true;
+          const box = { x: w.x + 6, y: S.FLOOR_Y - S.WAVE_H, w: S.WAVE_W - 12, h: S.WAVE_H };
+          if (overlap(p, box)) hurt(w.x + S.WAVE_W / 2);
+        }
+        if (!alive) {
+          es.waves = [];
+          es.progress = 0; es.showT = 0; es.state = "mostra"; // mesma sequência, do princípio (avisado)
+          es.msgKey = "esfingeShow"; es.msgT = 1.8;
+        }
+        break;
+      }
+      case "recupera":
+        es.t -= dt;
+        if (es.t <= 0) {
+          const wasPhase = esfingePhase(es.hp + 1);
+          esfingeNewSequence();
+          if (esfingePhase(es.hp) > wasPhase) { es.msgKey = "esfingeFourSymbols"; es.msgT = 2.4; } // a única aceleração
+        }
+        break;
+    }
+    // núcleo fechado: pisada ricocheteia (escudo), lateral empurra — nunca magoa
+    if (es.state !== "aberto" && es.state !== "morto") {
+      const core = esfingeCoreBox(false);
+      if (overlap(p, core)) {
+        if (stompHit(p, core, p.grav, S.STOMP_MIN_VY, 30)) {
+          // ricochete curto + deslize lateral: nunca vira trampolim infinito
+          // (o jogador escorrega para o estrado da estátua central)
+          p.vy = bounceVy(280, p.grav || 1); p.onGround = false; p.standing = null;
+          p.x += (p.x + p.w / 2 < 480 ? -1 : 1) * 90 * dt;
+          sfx.shield();
+          burst(480, core.y + 4, "#cfd8e8", 5, "spark");
+        } else if (p.x + p.w / 2 < 480) p.x -= 160 * dt; else p.x += 160 * dt;
+      }
+    }
+    es.face = p.x + p.w / 2 >= 480 ? 1 : -1;
   }
 
   // ---------- chefe da Fase 7: Leviatã Lunar ----------
@@ -8791,12 +9708,18 @@ if (typeof document !== "undefined") {
     prismas:    { sky: ["#1a0b33", "#4a1e6e"], far: "#32145c", mid: "#210d40", plat: "#52307d", platDark: "#381f5c", platTop: "#f0d8ff", platTopDark: "#b88ae0", sun: "#f4eaff", glow: "rgba(210,160,255,.55)" },
     salaoReflexos:{ sky: ["#0b1226", "#2c3a6e"], far: "#1c2850", mid: "#121b38", plat: "#3d4a75", platDark: "#293457", platTop: "#e8f2ff", platTopDark: "#a8c0e0", sun: "#ffffff", glow: "rgba(210,230,255,.55)" },
     arenaReflexo:{ sky: ["#0d0b26", "#33255e"], far: "#221a48", mid: "#171030", plat: "#443568", platDark: "#2e2449", platTop: "#eef3ff", platTopDark: "#b0c0e8", sun: "#f4f7ff", glow: "rgba(210,225,255,.6)" },
+    dunasAmanhecer:{ sky: ["#f7a85c", "#ffe3b0"], far: "#d98a4a", mid: "#b8703a", plat: "#c49a5a", platDark: "#9a743e", platTop: "#f2d89a", platTopDark: "#d4b06a", sun: "#fff0c0", glow: "rgba(255,205,120,.65)" },
+    temploAmpulhetas:{ sky: ["#7a4a8c", "#f7c98a"], far: "#8a5a6a", mid: "#6b423f", plat: "#b08a54", platDark: "#85633a", platTop: "#eed9a0", platTopDark: "#c9a75e", sun: "#ffe9b0", glow: "rgba(255,210,140,.6)" },
+    rioAreia:   { sky: ["#e88a5c", "#ffd9a8"], far: "#c4703e", mid: "#9e5630", plat: "#bd9052", platDark: "#8f6a38", platTop: "#f0d294", platTopDark: "#cda65c", sun: "#fff0c0", glow: "rgba(255,200,120,.6)" },
+    camaraEsfinge:{ sky: ["#3a2a5e", "#b8703a"], far: "#5c3a4a", mid: "#42283a", plat: "#a87f4e", platDark: "#7a5a33", platTop: "#e8cf8f", platTopDark: "#b8934e", sun: "#ffd98a", glow: "rgba(255,195,110,.6)" },
+    arenaEsfinge:{ sky: ["#2c1e4a", "#a85c33"], far: "#4a2c3d", mid: "#331e2c", plat: "#9a7444", platDark: "#6e5028", platTop: "#e8cf8f", platTopDark: "#b8934e", sun: "#ffe27a", glow: "rgba(255,205,110,.65)" },
   };
   const CRYSTAL_THEMES = { quartzo: 1, espelhos: 1, abismo: 1, catedral: 1, guardiao: 1 };
   const NATURE_THEMES = { sementes: 1, estacoes: 1, raizes: 1, coracao: 1, arvore: 1 };
   const MOON_THEMES = { praiaLua: 1, grutaLua: 1, marPrata: 1, temploMare: 1, arenaLeviata: 1 };
   const FORGE_THEMES = { portasForja: 1, rioMetal: 1, bigorna: 1, coracaoEstrela: 1, arenaColosso: 1 };
   const VEIL_THEMES = { galeriaVeus: 1, outroLado: 1, prismas: 1, salaoReflexos: 1, arenaReflexo: 1 };
+  const TIME_THEMES = { dunasAmanhecer: 1, temploAmpulhetas: 1, rioAreia: 1, camaraEsfinge: 1, arenaEsfinge: 1 };
 
   // caches de desenho: tudo o que é estático é pré-renderizado uma vez
   const _cache = {};
@@ -8898,6 +9821,38 @@ if (typeof document !== "undefined") {
           for (let i = 0; i < 20; i++) { g.beginPath(); g.arc(rnd(i * 19) * 512, 400 + rnd(i * 7) * 120, 1.8, 0, 7); g.fill(); }
           g.fillStyle = th.far;
         }
+      } else if (TIME_THEMES[tema]) { // Areias do Tempo: dunas, pirâmides, obeliscos e ampulhetas gigantes
+        for (const [cx, r, by] of [[70, 160, 505], [270, 200, 525], [470, 150, 500], [-80, 150, 500], [590, 160, 505]]) { // dunas ao longe
+          g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
+        }
+        for (let i = 0; i < 2; i++) { // pirâmides em silhueta
+          const x = 120 + i * 270 + rnd(i * 7) * 30, h = 120 + rnd(i * 5) * 70, w = h * 1.5;
+          g.beginPath(); g.moveTo(x - w / 2, VH - 40); g.lineTo(x, VH - 40 - h); g.lineTo(x + w / 2, VH - 40); g.closePath(); g.fill();
+          g.fillStyle = "rgba(255,220,150,.4)"; // face iluminada
+          g.beginPath(); g.moveTo(x, VH - 40 - h); g.lineTo(x + w / 2, VH - 40); g.lineTo(x, VH - 40); g.closePath(); g.fill();
+          g.fillStyle = th.far;
+        }
+        for (let i = 0; i < 3; i++) { // obeliscos
+          const x = 60 + i * 170 + rnd(i * 11) * 24, h = 150 + rnd(i * 3) * 90;
+          g.fillRect(x, VH - 40 - h, 14, h);
+          g.beginPath(); g.moveTo(x - 2, VH - 40 - h); g.lineTo(x + 7, VH - 58 - h); g.lineTo(x + 16, VH - 40 - h); g.closePath(); g.fill();
+          g.fillStyle = "rgba(255,220,150,.55)";
+          g.fillRect(x + 4, VH - 40 - h + 16, 6, 4); g.fillRect(x + 4, VH - 40 - h + 30, 6, 4);
+          g.fillStyle = th.far;
+        }
+        for (let i = 0; i < 2; i++) { // ampulhetas gigantes em silhueta
+          const x = 200 + i * 240, y = VH - 210 - rnd(i * 5) * 40;
+          g.fillRect(x - 26, y - 8, 52, 8); g.fillRect(x - 26, y + 76, 52, 8);
+          g.beginPath(); g.moveTo(x - 20, y); g.lineTo(x + 20, y); g.lineTo(x + 4, y + 38); g.lineTo(x - 4, y + 38); g.closePath(); g.fill();
+          g.beginPath(); g.moveTo(x - 4, y + 38); g.lineTo(x + 4, y + 38); g.lineTo(x + 20, y + 76); g.lineTo(x - 20, y + 76); g.closePath(); g.fill();
+          g.fillStyle = "rgba(255,226,122,.65)"; // areia dourada dentro
+          g.beginPath(); g.moveTo(x - 12, y + 8); g.lineTo(x + 12, y + 8); g.lineTo(x, y + 34); g.closePath(); g.fill();
+          g.beginPath(); g.ellipse(x, y + 70, 12, 4, 0, 0, 7); g.fill();
+          g.fillStyle = th.far;
+        }
+        g.fillStyle = "rgba(255,226,150,.5)"; // grãos de areia a brilhar
+        for (let i = 0; i < 16; i++) { g.beginPath(); g.arc(rnd(i * 17) * 512, 80 + rnd(i * 23) * 340, 1.7, 0, 7); g.fill(); }
+        g.fillStyle = th.far;
       } else if (VEIL_THEMES[tema]) { // Espelhos do Véu: pilares de espelho e estilhaços ao longe
         for (let i = 0; i < 4; i++) { // pilares altos de espelho
           const x = 40 + i * 128 + rnd(i * 7) * 22, w = 34 + rnd(i * 3) * 12, h = 240 + rnd(i * 11) * 150;
@@ -9203,6 +10158,24 @@ if (typeof document !== "undefined") {
           for (let i = 0; i < 6; i++) { g.beginPath(); g.ellipse(30 + rnd(i * 29) * 330, VH - 12 - rnd(i * 7) * 10, 5.5, 3.4, 0.4, 0, 7); g.fill(); }
           g.fillStyle = th.mid;
         }
+      } else if (TIME_THEMES[tema]) { // cristas de duna e marcos do tempo próximos
+        for (const [cx, r, by] of [[60, 100, 530], [210, 124, 542], [350, 96, 526], [-40, 96, 526], [460, 100, 530]]) {
+          g.beginPath(); g.arc(cx, by, r, Math.PI, 0); g.fill();
+        }
+        g.strokeStyle = "rgba(255,226,150,.5)"; g.lineWidth = 2.4; g.lineCap = "round"; // linhas de ondulação
+        for (let i = 0; i < 5; i++) {
+          const x = 24 + i * 78 + rnd(i * 7) * 14, y = VH - 46 - rnd(i * 3) * 16;
+          g.beginPath(); g.arc(x, y, 16, Math.PI * 1.1, Math.PI * 1.9); g.stroke();
+          g.beginPath(); g.arc(x + 24, y + 6, 10, Math.PI * 1.1, Math.PI * 1.9); g.stroke();
+        }
+        for (let i = 0; i < 3; i++) { // obeliscos pequenos
+          const x = 50 + i * 130 + rnd(i * 11) * 18, h = 40 + rnd(i * 5) * 30;
+          g.fillRect(x, VH - 24 - h, 10, h);
+          g.beginPath(); g.moveTo(x - 1, VH - 24 - h); g.lineTo(x + 5, VH - 36 - h); g.lineTo(x + 11, VH - 24 - h); g.closePath(); g.fill();
+        }
+        g.fillStyle = "rgba(255,226,150,.85)"; // grãos brilhantes
+        for (let i = 0; i < 9; i++) { g.beginPath(); g.arc(16 + rnd(i * 31) * 350, VH - 10 - rnd(i * 7) * 12, 2, 0, 7); g.fill(); }
+        g.fillStyle = th.mid;
       } else if (VEIL_THEMES[tema]) { // estilhaços de espelho cravados no chão
         g.fillRect(0, VH - 22, 384, 22);
         for (let i = 0; i < 6; i++) {
@@ -9445,6 +10418,20 @@ if (typeof document !== "undefined") {
       ctx.stroke();
       ctx.strokeStyle = "rgba(232,238,252,.45)"; ctx.lineWidth = 2.4; // halo a respirar
       ctx.beginPath(); ctx.arc(mx, my, 46 + Math.sin(t * 0.8) * 2, 0, 7); ctx.stroke();
+    } else if (TIME_THEMES[tema]) { // sol baixo do crepúsculo com anel de ampulheta
+      drawLayer(starTile(), 0.12, 0);
+      const mx = 740 - mod(G.cam.x * 0.03, 80), my = 240;
+      drawGlow(mx, my, 200, th.glow, 0.95);
+      ctx.fillStyle = th.sun; ctx.beginPath(); ctx.arc(mx, my, 48, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.5)";
+      ctx.beginPath(); ctx.arc(mx - 14, my - 16, 12, 0, 7); ctx.fill();
+      ctx.strokeStyle = "rgba(255,226,122,.6)"; ctx.lineWidth = 3; // anel da ampulheta a respirar
+      ctx.beginPath(); ctx.ellipse(mx, my, 68 + Math.sin(t * 0.8) * 3, 20, -0.25, 0, 7); ctx.stroke();
+      ctx.fillStyle = "rgba(255,226,122,.8)"; // grãos a cair do anel
+      for (let i = 0; i < 5; i++) {
+        const gx = mx - 30 + i * 15, gy = my + 26 + mod(t * 22 + i * 17, 46);
+        ctx.beginPath(); ctx.arc(gx, gy, 1.8, 0, 7); ctx.fill();
+      }
     } else if (FORGE_THEMES[tema]) { // estrela-mãe da forja a pulsar sobre as chaminés
       drawLayer(starTile(), 0.12, 0);
       const mx = 792 - mod(G.cam.x * 0.03, 80), my = 88;
@@ -9475,7 +10462,7 @@ if (typeof document !== "undefined") {
     drawLayer(farTile(tema, th), 0.25, 0);
     // nuvens a derivar devagar, espaçadas de forma determinística:
     // várias já visíveis no primeiro ecrã de cada fase (incl. arranque da Fase 1)
-    const nClouds = CRYSTAL_THEMES[tema] ? 0 : (tema === "fortaleza" || MOON_THEMES[tema] || FORGE_THEMES[tema] || VEIL_THEMES[tema]) ? 2 : 6;
+    const nClouds = CRYSTAL_THEMES[tema] ? 0 : (tema === "fortaleza" || MOON_THEMES[tema] || FORGE_THEMES[tema] || VEIL_THEMES[tema] || TIME_THEMES[tema]) ? 2 : 6;
     const span = VW + 360, spacing = span / nClouds;
     for (let i = 0; i < nClouds; i++) {
       const sp = cloudSprite(i % 3);
@@ -9483,7 +10470,7 @@ if (typeof document !== "undefined") {
       const x = mod(i * spacing + 60 - G.cam.x * 0.3 - drift, span) - 180;
       const y = 20 + ((i * 47) % 96);
       const sc = 0.85 + (i % 3) * 0.16;
-      ctx.globalAlpha = tema === "fortaleza" ? 0.22 : (MOON_THEMES[tema] || FORGE_THEMES[tema] || VEIL_THEMES[tema]) ? 0.32 : tema === "arena" ? 0.55 : 0.97;
+      ctx.globalAlpha = tema === "fortaleza" ? 0.22 : (MOON_THEMES[tema] || FORGE_THEMES[tema] || VEIL_THEMES[tema] || TIME_THEMES[tema]) ? 0.32 : tema === "arena" ? 0.55 : 0.97;
       ctx.drawImage(sp, x, y, sp.width * sc, sp.height * sc);
     }
     ctx.globalAlpha = 1;
@@ -9520,6 +10507,17 @@ if (typeof document !== "undefined") {
         ctx.fillStyle = cols[i % 4];
         if (i % 6 === 0) { starGlyph(x, y, 2.8, t * 2 + seed); ctx.fill(); }
         else { ctx.beginPath(); ctx.arc(x, y, 1.8, 0, 7); ctx.fill(); }
+      }
+      ctx.globalAlpha = 1;
+    } else if (TIME_THEMES[tema]) { // motas de areia douradas a derivar no vento do deserto
+      const cols = ["#ffe27a", "#f2d89a", "#ffd54d", "#fff3c8"];
+      for (let i = 0; i < 24; i++) {
+        const seed = i * 43.7;
+        const x = mod(rnd(seed) * VW + t * (10 + rnd(seed + 2) * 14) + Math.sin(t * 0.9 + seed) * 18, VW);
+        const y = mod(rnd(seed + 1) * VH + Math.sin(t * 0.6 + seed) * 14, VH);
+        ctx.globalAlpha = 0.3 + 0.5 * Math.abs(Math.sin(t * 1.3 + seed));
+        ctx.fillStyle = cols[i % 4];
+        ctx.beginPath(); ctx.arc(x, y, 1.8, 0, 7); ctx.fill();
       }
       ctx.globalAlpha = 1;
     } else if (FORGE_THEMES[tema]) { // faíscas e brasas a subir da forja
@@ -9697,6 +10695,7 @@ if (typeof document !== "undefined") {
     else if (id === "florescer") { for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * (Math.PI * 2 / 5); ctx.beginPath(); ctx.ellipse(Math.cos(a) * 5.4, Math.sin(a) * 5.4, 4.6, 3, a, 0, 7); ctx.fill(); } ctx.beginPath(); ctx.arc(0, 0, 3, 0, 7); ctx.fill(); ctx.beginPath(); ctx.moveTo(0, 8); ctx.lineTo(0, 12); ctx.stroke(); }
     else if (id === "luar") { ctx.beginPath(); ctx.arc(0, 0, 9, Math.PI * 0.35, Math.PI * 1.65); ctx.arc(4.4, -1, 7.2, Math.PI * 1.55, Math.PI * 0.45, true); ctx.closePath(); ctx.fill(); starGlyph(7.6, -7.4, 3.6, 0.4); ctx.fill(); }
     else if (id === "estrelaguia") { starGlyph(3, -4, 8.4, 0.3); ctx.fill(); ctx.beginPath(); ctx.moveTo(-3, 1); ctx.lineTo(-10, 8); ctx.moveTo(-1, 4); ctx.lineTo(-6, 10); ctx.moveTo(-6, -1); ctx.lineTo(-11, 3); ctx.stroke(); }
+    else if (id === "reflexo") { ctx.beginPath(); ctx.moveTo(-4, -10); ctx.quadraticCurveTo(1, -3, 0, 2); ctx.quadraticCurveTo(-1, 8, -4, 9); ctx.quadraticCurveTo(-9, 7, -8, 1); ctx.quadraticCurveTo(-8, -4, -6, -6); ctx.quadraticCurveTo(-5, -3, -4, -10); ctx.fill(); ctx.beginPath(); ctx.moveTo(4, -10); ctx.quadraticCurveTo(-1, -3, 0, 2); ctx.quadraticCurveTo(1, 8, 4, 9); ctx.quadraticCurveTo(9, 7, 8, 1); ctx.quadraticCurveTo(8, -4, 6, -6); ctx.quadraticCurveTo(5, -3, 4, -10); ctx.fill(); ctx.setLineDash([2.6, 2.2]); ctx.beginPath(); ctx.moveTo(0, -12); ctx.lineTo(0, 12); ctx.stroke(); ctx.setLineDash([]); }
     else { ctx.font = "bold 15px system-ui"; ctx.textAlign = "center"; ctx.fillText("?", 0, 5); }
     ctx.restore();
   }
@@ -9943,6 +10942,7 @@ if (typeof document !== "undefined") {
     seg(() => drawMoonWorld(t, vis)); // zonas de gravidade, marés e cristais lunares (Fase 7)
     seg(() => drawForgeWorld(t, vis)); // carris de íman (Fase 8)
     seg(() => drawVeilWorld(t, vis)); // portais, zonas-espelho, prismas e clone (Fase 9)
+    seg(() => drawTimeWorld(t, vis)); // zonas de fluxo, ampulhetas e areias a regenerar (Fase 10)
     // plataformas
     for (const s of solids()) { if (vis(s.x, s.w)) seg(() => drawPlat(s, th, t, L.tema)); }
     // rampas e loops (peças de pista do pacote velocidade)
@@ -10006,7 +11006,7 @@ if (typeof document !== "undefined") {
     // bandeira final a ondular (na arena, só aparece quando o golem cai)
     seg(() => {
     const b = L.bandeira;
-    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead)) && (!L.boss9 || (G.reflexo && G.reflexo.dead))) {
+    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead)) && (!L.boss9 || (G.reflexo && G.reflexo.dead)) && (!L.boss10 || (G.esfinge && G.esfinge.dead))) {
       drawGlow(b.x + 16, b.y - 92, 52, "rgba(255,220,120,.45)", 0.7);
       ctx.strokeStyle = "#37474f"; ctx.lineWidth = 4.4; ctx.lineCap = "round";
       ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - 112); ctx.stroke();
@@ -10198,6 +11198,49 @@ if (typeof document !== "undefined") {
         ctx.restore();
         continue;
       }
+      if (e.tipo === "escaravelho") { // escaravelho do tempo: carapaça-domo dourada que rola; pisca antes de virar
+        const dyingSc = e.dying > 0;
+        const cxSc = e.x + e.w / 2, cySc = (dyingSc ? e.y : e.py) + e.h / 2;
+        ctx.save();
+        if (dyingSc) ctx.globalAlpha = Math.min(1, e.dying * 2.4);
+        const tele = e.teleT > 0 && !dyingSc;
+        if (tele) drawGlow(cxSc, cySc, 34, "rgba(255,220,120,.55)", 0.8);
+        ctx.translate(cxSc, cySc + 4);
+        ctx.rotate(tele ? Math.sin(t * 30 + e.x) * 0.06 : 0);
+        ctx.strokeStyle = "#4a2c10"; ctx.lineWidth = 2.4; ctx.lineCap = "round"; // patas animadas
+        for (let i = -1; i <= 1; i++) {
+          const lx = i * 9;
+          const lift = tele ? 0 : Math.sin(e.rollA * 3 + i * 2.1) * 2.4;
+          ctx.beginPath(); ctx.moveTo(lx, 6); ctx.lineTo(lx - 3, 11 - lift); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(lx, 6); ctx.lineTo(lx + 4, 11 + lift); ctx.stroke();
+        }
+        const sg = ctx.createRadialGradient(-4, -8, 3, 0, 0, 20);
+        sg.addColorStop(0, tele && Math.sin(t * 16) > 0 ? "#fff3c8" : "#f2d89a"); sg.addColorStop(1, "#b8862e");
+        ctx.fillStyle = sg;
+        ctx.beginPath(); ctx.ellipse(0, 0, 16, 11.5, 0, Math.PI, 0); ctx.closePath(); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(0, 0, 16, 4, 0, 0, Math.PI); ctx.fill();
+        ctx.strokeStyle = "rgba(90,60,20,.7)"; ctx.lineWidth = 1.8; // linha dos élitros
+        ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(0, 3); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(-9, -8); ctx.quadraticCurveTo(-11, -2, -9, 3); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(9, -8); ctx.quadraticCurveTo(11, -2, 9, 3); ctx.stroke();
+        ctx.fillStyle = "#6e4a1e"; // cabeça + chifre na direção do movimento
+        ctx.beginPath(); ctx.arc(e.dir * 15, 2, 5.4, 0, 7); ctx.fill();
+        ctx.strokeStyle = "#4a2c10"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(e.dir * 18, -1); ctx.quadraticCurveTo(e.dir * 23, -5, e.dir * 21, -9); ctx.stroke();
+        if (dyingSc) {
+          ctx.strokeStyle = "#3a2408"; ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.moveTo(e.dir * 13, 0); ctx.lineTo(e.dir * 17, 4); ctx.moveTo(e.dir * 17, 0); ctx.lineTo(e.dir * 13, 4); ctx.stroke();
+        } else {
+          ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(e.dir * 16, 1, 2.8, 0, 7); ctx.fill();
+          ctx.fillStyle = "#2b1b08"; ctx.beginPath(); ctx.arc(e.dir * 17, 1, 1.4, 0, 7); ctx.fill();
+        }
+        ctx.restore();
+        if (tele) { // «!» da viragem
+          ctx.fillStyle = "#ffd54d"; ctx.font = "bold 17px system-ui"; ctx.textAlign = "center";
+          ctx.fillText("!", cxSc, cySc - 24 + Math.sin(t * 10) * 2);
+        }
+        continue;
+      }
       if (e.tipo === "brasaviva") { // brasa viva: bolinha de fogo que salta em arco
         const dyingB = e.dying > 0;
         const bx = e.x + e.w / 2, by = (dyingB ? e.y : e.py) + e.h / 2;
@@ -10306,6 +11349,7 @@ if (typeof document !== "undefined") {
     seg(() => drawLeviathan(t));
     seg(() => drawColossus(t));
     seg(() => drawReflexo(t));
+    seg(() => drawEsfinge(t));
     seg(() => drawBeams(t)); // feixes por cima do chefe, atrás do jogador
     // fantasmas do dash (atrás do jogador)
     seg(() => {
@@ -10346,6 +11390,7 @@ if (typeof document !== "undefined") {
     seg(() => drawColossusSparks(t));
     seg(() => drawPhoenixEmbers(t));
     seg(() => drawEagleFeathers(t));
+    seg(() => drawEsfingeWave(t)); // cristas da onda de areia por cima, bem visíveis
     // chuva da carta Chuva: riscos a cair na zona à volta do jogador
     seg(() => {
       if (!(G.rainT > 0) || !G.player) return;
@@ -11210,6 +12255,92 @@ if (typeof document !== "undefined") {
       ctx.restore();
     }
   }
+  function drawHourglassGlyph(x, y, r, cor) {
+    ctx.save(); ctx.translate(x, y);
+    ctx.fillStyle = cor;
+    ctx.beginPath(); ctx.moveTo(-r * 0.7, -r); ctx.lineTo(r * 0.7, -r); ctx.lineTo(r * 0.2, 0); ctx.lineTo(-r * 0.2, 0); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-r * 0.2, 0); ctx.lineTo(r * 0.2, 0); ctx.lineTo(r * 0.7, r); ctx.lineTo(-r * 0.7, r); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  function drawTimeWorld(t, vis) { // Fase 10: zonas de fluxo, ampulhetas e areias a regenerar
+    const L = G.level;
+    if (!L || !L._zonasTempo) return;
+    const p = G.player;
+    (L._zonasTempo || []).forEach((z, zi) => {
+      if (!vis(z.x, z.w)) return;
+      const flowName = zoneFlowOf(z, L._fluxoInv[zi]);
+      const slow = flowName === "lento";
+      const cor = slow ? "242,201,76" : "93,185,242";
+      ctx.fillStyle = `rgba(${cor},.08)`;
+      roundRect(z.x, 90, z.w, 440, 14); ctx.fill();
+      // glifos de ampulheta a derivar à velocidade do fluxo (lento: devagar; rápido: depressa)
+      const speed = slow ? 14 : 44;
+      for (let i = 0; i < Math.max(2, Math.floor(z.w / 180)); i++) {
+        const seed = i * 37.7 + z.x;
+        const gx = z.x + 40 + rnd(seed) * Math.max(10, z.w - 80);
+        const gy = 120 + mod(rnd(seed + 1) * 380 + t * speed, 380);
+        drawHourglassGlyph(gx, gy, 9, `rgba(${cor},.55)`);
+      }
+      // bordas: brilham mais quando a mudança de fluxo está pendente (aplica ao pousar)
+      const pending = !!(p && p._flowPending && p.x + p.w / 2 >= z.x - 60 && p.x + p.w / 2 <= z.x + z.w + 60);
+      ctx.strokeStyle = `rgba(${cor},${pending ? 0.95 : 0.45})`;
+      ctx.lineWidth = pending ? 3.4 : 2;
+      ctx.setLineDash([10, 8]);
+      ctx.beginPath(); ctx.moveTo(z.x, 90); ctx.lineTo(z.x, 530); ctx.moveTo(z.x + z.w, 90); ctx.lineTo(z.x + z.w, 530); ctx.stroke();
+      ctx.setLineDash([]);
+      drawHourglassGlyph(z.x + z.w / 2, 76, 13, slow ? "#f2c94c" : "#5db9f2"); // ícone no topo da zona
+    });
+    // ampulhetas-interruptor: o estado lê-se na cor (dourada = lento, azul = rápido)
+    for (const h of L._ampulhetas || []) {
+      if (!vis(h.x - 30, 60)) continue;
+      const flowName = zoneFlowOf(L._zonasTempo[h.zone], L._fluxoInv[h.zone]);
+      const cor = flowName === "lento" ? "#f2c94c" : "#5db9f2";
+      const dim = h.cd > 0;
+      drawGlow(h.x, h.y - 28, h.flashT > 0 ? 56 : 34, flowName === "lento" ? "rgba(242,201,76,.5)" : "rgba(93,185,242,.5)", dim ? 0.45 : 0.8);
+      ctx.fillStyle = "#6e5028"; roundRect(h.x - 14, h.y - 6, 28, 6, 2); ctx.fill(); // pedestal
+      ctx.fillStyle = "#8a6a3b"; roundRect(h.x - 10, h.y - 10, 20, 5, 2); ctx.fill();
+      ctx.save(); ctx.translate(h.x, h.y - 28);
+      ctx.globalAlpha = dim ? 0.55 : 1;
+      ctx.fillStyle = "rgba(255,255,255,.25)"; // vidro
+      ctx.beginPath(); ctx.moveTo(-11, -16); ctx.lineTo(11, -16); ctx.lineTo(3, 0); ctx.lineTo(-3, 0); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-3, 0); ctx.lineTo(3, 0); ctx.lineTo(11, 16); ctx.lineTo(-11, 16); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = cor; // areia: acumulada em baixo no lento, em cima no rápido
+      if (flowName === "lento") { ctx.beginPath(); ctx.moveTo(-8, 12); ctx.lineTo(8, 12); ctx.lineTo(2, 3); ctx.lineTo(-2, 3); ctx.closePath(); ctx.fill(); }
+      else { ctx.beginPath(); ctx.moveTo(-8, -13); ctx.lineTo(8, -13); ctx.lineTo(1, -2); ctx.lineTo(-1, -2); ctx.closePath(); ctx.fill(); }
+      ctx.strokeStyle = "#5a3a12"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(-12, -17); ctx.lineTo(12, -17); ctx.moveTo(-12, 17); ctx.lineTo(12, 17); ctx.stroke();
+      ctx.restore();
+      if (!dim) { // anel pulsante de ensino
+        ctx.strokeStyle = cor; ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.arc(h.x, h.y - 28, 22 + Math.sin(t * 4 + h.x) * 2.4, 0, 7); ctx.stroke();
+      }
+    }
+    // areias desmoronadas: contorno a regenerar (a espera segura vê-se)
+    for (const a of L._areias || []) {
+      if (!a.gone || !vis(a.x, a.w)) continue;
+      const u = 1 - Math.max(0, a.regenT) / TIME.AREIA_REGEN;
+      ctx.save();
+      ctx.globalAlpha = 0.35 + u * 0.4;
+      ctx.strokeStyle = "#f2d89a"; ctx.lineWidth = 2.2; ctx.setLineDash([7, 5]);
+      roundRect(a.x, a.y, a.w, a.h, 5); ctx.stroke();
+      ctx.fillStyle = "rgba(242,216,154,.25)";
+      roundRect(a.x, a.y + a.h * (1 - u), a.w, a.h * u, 5); ctx.fill();
+      ctx.restore();
+    }
+    // carta Reflexo ativa: ampulheta prateada sobre a Faísca (pisca no aviso)
+    if (G.reflexoCardT > 0 && p) {
+      const warn = G.reflexoCardT <= TIME.CLONE_CARD_WARN;
+      const blink = warn && Math.sin(t * 14) < 0 ? 0.3 : 1;
+      ctx.save(); ctx.globalAlpha = blink;
+      drawGlow(p.x + p.w / 2, p.y - 16, 30, "rgba(176,106,224,.55)", 0.85);
+      drawHourglassGlyph(p.x + p.w / 2, p.y - 16 + Math.sin(t * 4) * 2, 9, "#d8b8ff");
+      ctx.restore();
+    }
+    // fluxo pendente: ampulheta branca sobre a Faísca (muda ao pousar)
+    if (p && p._flowPending) {
+      drawHourglassGlyph(p.x + p.w / 2, p.y - 14 + Math.sin(t * 6) * 2, 8, "#ffffff");
+    }
+  }
   function drawReflexo(t) {
     const rf = G.reflexo;
     if (!rf) return;
@@ -11275,9 +12406,242 @@ if (typeof document !== "undefined") {
       ctx.fillText("⇋", 480, R.CENTER_Y - 90 + Math.sin(t * 10) * 1.6);
     }
   }
+  function drawSymbolGlyph(sym, x, y, r, cor) { // 0=sol, 1=lua, 2=estrela (Esfinge)
+    ctx.save(); ctx.translate(x, y);
+    ctx.fillStyle = cor; ctx.strokeStyle = cor;
+    if (sym === 0) { // sol: disco com raios
+      ctx.beginPath(); ctx.arc(0, 0, r * 0.55, 0, 7); ctx.fill();
+      ctx.lineWidth = r * 0.16; ctx.lineCap = "round";
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        ctx.beginPath(); ctx.moveTo(Math.cos(a) * r * 0.72, Math.sin(a) * r * 0.72); ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); ctx.stroke();
+      }
+    } else if (sym === 1) { // lua: crescente
+      ctx.beginPath(); ctx.arc(0, 0, r * 0.8, Math.PI * 0.3, Math.PI * 1.7); ctx.arc(r * 0.38, -r * 0.08, r * 0.62, Math.PI * 1.6, Math.PI * 0.4, true); ctx.closePath(); ctx.fill();
+    } else { // estrela
+      starGlyph(0, 0, r, 0.3); ctx.fill();
+    }
+    ctx.restore();
+  }
+  function drawEsfinge(t) {
+    const es = G.esfinge;
+    if (!es) return;
+    const S = SPHINX, L = G.level, p = G.player;
+    const morto = es.state === "morto";
+    const aberto = es.state === "aberto";
+    const core = esfingeCoreBox(aberto);
+    const coreCx = 480, coreCy = core.y + core.h / 2;
+    const sink = morto ? (1.8 - Math.max(0, es.t)) * 8 : 0;
+    const flash = es.flashT > 0;
+    // sombra no chão
+    ctx.fillStyle = "rgba(20,12,8,.35)";
+    ctx.beginPath(); ctx.ellipse(480, S.FLOOR_Y + 4, 150, 8, 0, 0, 7); ctx.fill();
+    // estátuas-símbolo: disco de pedra na plataforma + símbolo a flutuar (acende com a sequência)
+    const litIdx = (es.state === "mostra" || es.state === "entrada") ? esfingeShowLit(es.seq.length, es.showT) : -1;
+    const litSym = litIdx >= 0 ? es.seq[litIdx] : -1;
+    for (const st of L._estatuas || []) {
+      const cx = st.x + st.w / 2;
+      const lit = st.estatua === litSym;
+      const fl = st._flashT > 0;
+      ctx.fillStyle = "#6e5028"; // disco de pedra
+      ctx.beginPath(); ctx.ellipse(cx, st.y + 3, 32, 7, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = lit || fl ? "#e8cf8f" : "#a87f4e";
+      ctx.beginPath(); ctx.ellipse(cx, st.y + 1, 28, 5.6, 0, 0, 7); ctx.fill();
+      if (lit || fl) drawGlow(cx, st.y - 26, 46, "rgba(255,220,120,.55)", 0.9);
+      drawSymbolGlyph(st.estatua, cx, st.y - 26 + Math.sin(t * 3 + st.x) * 2.4, 14, lit || fl ? "#fff3c8" : "#3a2a14");
+      if (fl) {
+        ctx.strokeStyle = "rgba(255,240,180,.9)"; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.arc(cx, st.y - 26, 24 + (0.4 - st._flashT) * 34, 0, 7); ctx.stroke();
+      }
+    }
+    // runa de repetição no chão (↻ pulsante: repete os símbolos sem castigo)
+    const runePulse = 0.6 + Math.abs(Math.sin(t * 3.4)) * 0.4;
+    drawGlow(S.RUNE_X, S.FLOOR_Y - 16, 36, "rgba(255,226,122,.45)", runePulse);
+    ctx.strokeStyle = `rgba(255,226,122,${runePulse})`; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.ellipse(S.RUNE_X, S.FLOOR_Y - 3, 26, 6, 0, 0, 7); ctx.stroke();
+    ctx.fillStyle = "#ffe27a"; ctx.font = "bold 19px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("↻", S.RUNE_X, S.FLOOR_Y - 18 + Math.sin(t * 3.4) * 2);
+    // telegrafia da onda: monte de areia a crescer no centro + ⚠
+    if (es.state === "ondaAviso") {
+      const u = 1 - Math.max(0, es.t) / S.WAVE_TELE;
+      ctx.fillStyle = "#d9b96a";
+      ctx.beginPath(); ctx.ellipse(480, S.FLOOR_Y - 2, 30 + u * 70, 6 + u * 16, 0, Math.PI, 0); ctx.fill();
+      ctx.strokeStyle = `rgba(255,120,60,${0.5 + Math.sin(t * 12) * 0.3})`; ctx.lineWidth = 2.2;
+      ctx.setLineDash([7, 6]);
+      ctx.beginPath(); ctx.moveTo(20, S.FLOOR_Y - 2); ctx.lineTo(940, S.FLOOR_Y - 2); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = "#ffd54d"; ctx.font = "bold 22px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("⚠", 480, S.FLOOR_Y - 44 + Math.sin(t * 10) * 2);
+    }
+    ctx.save();
+    if (morto) ctx.globalAlpha = Math.max(0.2, es.t / 1.8);
+    // pedestal
+    ctx.fillStyle = flash ? "#e8dcc8" : "#8a6a3b";
+    ctx.beginPath(); ctx.moveTo(378, S.FLOOR_Y + sink); ctx.lineTo(396, 428 + sink); ctx.lineTo(564, 428 + sink); ctx.lineTo(582, S.FLOOR_Y + sink); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#6e5028"; roundRect(392, 436 + sink, 176, 8, 3); ctx.fill();
+    // corpo de leão sentado
+    const bg = ctx.createLinearGradient(400, 260 + sink, 400, 450 + sink);
+    bg.addColorStop(0, flash ? "#f7ecd2" : "#d9b96a"); bg.addColorStop(0.6, flash ? "#e8d9b0" : "#b8934e"); bg.addColorStop(1, flash ? "#d9c89a" : "#8a6a3b");
+    ctx.fillStyle = bg;
+    ctx.beginPath(); // ancas e peito
+    ctx.moveTo(398, 446 + sink);
+    ctx.quadraticCurveTo(384, 386 + sink, 420, 344 + sink);
+    ctx.quadraticCurveTo(438, 300 + sink, 442, 272 + sink);
+    ctx.lineTo(518, 272 + sink);
+    ctx.quadraticCurveTo(522, 300 + sink, 540, 344 + sink);
+    ctx.quadraticCurveTo(576, 386 + sink, 562, 446 + sink);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "rgba(40,26,10,.45)"; ctx.lineWidth = 2.4; ctx.stroke();
+    // patas dianteiras com garras
+    ctx.fillStyle = flash ? "#e8d9b0" : "#c49a4e";
+    roundRect(436, 366 + sink, 22, 76, 8); ctx.fill();
+    roundRect(502, 366 + sink, 22, 76, 8); ctx.fill();
+    ctx.fillStyle = "#8a6a3b";
+    roundRect(432, 436 + sink, 30, 10, 4); ctx.fill();
+    roundRect(498, 436 + sink, 30, 10, 4); ctx.fill();
+    // núcleo-cristal no peito
+    drawGlow(coreCx, coreCy + sink, aberto ? 110 : 46, aberto ? "rgba(255,220,110,.7)" : "rgba(255,170,80,.3)", aberto ? 0.95 : 0.5);
+    ctx.fillStyle = aberto ? "#fff3c8" : "#8a6a4a";
+    ctx.beginPath();
+    ctx.moveTo(coreCx, core.y + sink); ctx.lineTo(coreCx + core.w / 2, coreCy + sink); ctx.lineTo(coreCx, core.y + core.h + sink); ctx.lineTo(coreCx - core.w / 2, coreCy + sink);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = aberto ? "#ffd54d" : "#6e5638";
+    ctx.beginPath();
+    ctx.moveTo(coreCx, core.y + 8 + sink); ctx.lineTo(coreCx + core.w / 2 - 8, coreCy + sink); ctx.lineTo(coreCx, core.y + core.h - 8 + sink); ctx.lineTo(coreCx - core.w / 2 + 8, coreCy + sink);
+    ctx.closePath(); ctx.fill();
+    if (aberto) { // anel de tempo da janela + ▼ pulsante de ensino
+      const frac = Math.max(0, Math.min(1, es.t / S.OPEN_TIME));
+      ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 3.4; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.arc(coreCx, coreCy + sink, 44, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac); ctx.stroke();
+      ctx.fillStyle = "#ffffff"; ctx.font = "bold 26px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("▼", coreCx, core.y - 14 + sink + Math.sin(t * 8) * 3.4);
+    }
+    // nemes (toucado listrado) + cabeça
+    const headY = 240 + sink;
+    ctx.fillStyle = flash ? "#e8dcc8" : "#c49a4e";
+    ctx.beginPath(); // leque do nemes
+    ctx.moveTo(480, headY - 44);
+    ctx.quadraticCurveTo(524, headY - 40, 534, headY + 6);
+    ctx.lineTo(544, headY + 62);
+    ctx.lineTo(516, headY + 62);
+    ctx.quadraticCurveTo(512, headY + 20, 506, headY - 6);
+    ctx.lineTo(454, headY - 6);
+    ctx.quadraticCurveTo(448, headY + 20, 444, headY + 62);
+    ctx.lineTo(416, headY + 62);
+    ctx.lineTo(426, headY + 6);
+    ctx.quadraticCurveTo(436, headY - 40, 480, headY - 44);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "rgba(58,42,20,.5)"; ctx.lineWidth = 2; ctx.stroke();
+    ctx.strokeStyle = "rgba(58,90,140,.65)"; ctx.lineWidth = 3; // riscas azuis do nemes
+    for (let i = 0; i < 4; i++) {
+      const yy = headY - 30 + i * 18;
+      ctx.beginPath(); ctx.moveTo(438 + i * 2, yy); ctx.quadraticCurveTo(480, yy - 8, 522 - i * 2, yy); ctx.stroke();
+    }
+    // rosto sereno
+    const fg = ctx.createRadialGradient(472, headY - 8, 4, 480, headY, 34);
+    fg.addColorStop(0, flash ? "#fff7e0" : "#f2d89a"); fg.addColorStop(1, flash ? "#e8d9b0" : "#c49a4e");
+    ctx.fillStyle = fg;
+    ctx.beginPath(); ctx.ellipse(480, headY, 27, 34, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = "#f2c94c"; // uraeus (sol na testa)
+    ctx.beginPath(); ctx.arc(480, headY - 38, 6, 0, 7); ctx.fill();
+    ctx.strokeStyle = "#3a2a14"; ctx.lineWidth = 2.2; ctx.lineCap = "round";
+    if (morto) { // olhos fechados para sempre
+      ctx.beginPath(); ctx.moveTo(466, headY - 4); ctx.quadraticCurveTo(470, headY - 1, 474, headY - 4); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(486, headY - 4); ctx.quadraticCurveTo(490, headY - 1, 494, headY - 4); ctx.stroke();
+    } else if (es.state === "ondaAviso" || es.state === "onda") { // sobrancelhas zangadas
+      ctx.beginPath(); ctx.moveTo(464, headY - 12); ctx.lineTo(474, headY - 7); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(496, headY - 12); ctx.lineTo(486, headY - 7); ctx.stroke();
+      ctx.fillStyle = "#3a2a14";
+      ctx.beginPath(); ctx.arc(470, headY - 3, 2.6, 0, 7); ctx.arc(490, headY - 3, 2.6, 0, 7); ctx.fill();
+    } else { // olhos serenos a olhar para a Faísca
+      const look = es.face * 1.6;
+      ctx.fillStyle = "#fff";
+      ctx.beginPath(); ctx.ellipse(470, headY - 4, 4.6, 3.4, 0, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(490, headY - 4, 4.6, 3.4, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = "#3a2a14";
+      ctx.beginPath(); ctx.arc(470 + look, headY - 4, 2, 0, 7); ctx.arc(490 + look, headY - 4, 2, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(464, headY - 11); ctx.quadraticCurveTo(470, headY - 13, 476, headY - 11); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(484, headY - 11); ctx.quadraticCurveTo(490, headY - 13, 496, headY - 11); ctx.stroke();
+    }
+    ctx.strokeStyle = "#3a2a14"; ctx.lineWidth = 2; // nariz e sorriso calmo
+    ctx.beginPath(); ctx.moveTo(480, headY + 2); ctx.lineTo(478, headY + 10); ctx.stroke();
+    ctx.beginPath(); ctx.arc(480, headY + 14, 7, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke();
+    ctx.restore();
+    // display da sequência sobre a cabeça (repete em loop; acertados ficam dourados)
+    if (!morto) {
+      const len = es.seq.length;
+      const dy = 148 + sink + Math.sin(t * 2.2) * 2;
+      for (let i = 0; i < len; i++) {
+        const sx = 480 + (i - (len - 1) / 2) * 46;
+        const done = i < es.progress || aberto;
+        const lit = i === litIdx;
+        const shake = (es.state === "ondaAviso" || es.state === "onda") ? Math.sin(t * 22 + i * 2) * 2 : 0;
+        ctx.fillStyle = done ? "rgba(242,201,76,.95)" : lit ? "rgba(255,243,200,.95)" : "rgba(40,26,10,.55)";
+        ctx.beginPath(); ctx.arc(sx + shake, dy, lit ? 19 : 17, 0, 7); ctx.fill();
+        ctx.strokeStyle = done || lit ? "#fff3c8" : "rgba(232,207,143,.7)"; ctx.lineWidth = 2.2; ctx.stroke();
+        if (lit) drawGlow(sx, dy, 30, "rgba(255,220,120,.6)", 0.9);
+        drawSymbolGlyph(es.seq[i], sx + shake, dy, 11, done ? "#5a3a12" : lit ? "#8a5a2b" : "#e8cf8f");
+      }
+      if (es.state === "mostra" || es.state === "entrada") { // seta de leitura por baixo do display
+        ctx.fillStyle = "rgba(255,243,200,.85)"; ctx.font = "bold 13px system-ui"; ctx.textAlign = "center";
+        ctx.fillText("▼", 480, dy + 30 + Math.abs(Math.sin(t * 4)) * 3);
+      }
+    }
+  }
+  function drawEsfingeWave(t) { // cristas da onda de areia (por cima do jogador, bem visíveis)
+    const es = G.esfinge;
+    if (!es || es.state !== "onda") return;
+    const S = SPHINX;
+    for (const w of es.waves) {
+      const x = w.x, y = S.FLOOR_Y;
+      drawGlow(x + S.WAVE_W / 2, y - S.WAVE_H / 2, 60, "rgba(232,207,143,.4)", 0.7);
+      const grd = ctx.createLinearGradient(x, y - S.WAVE_H, x, y);
+      grd.addColorStop(0, "#f7e3ac"); grd.addColorStop(0.55, "#e0bd72"); grd.addColorStop(1, "#c49a4e");
+      ctx.fillStyle = grd;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + S.WAVE_W * 0.3, y - S.WAVE_H - 8, x + S.WAVE_W * 0.55, y - S.WAVE_H * 0.7);
+      ctx.quadraticCurveTo(x + S.WAVE_W * 0.8, y - S.WAVE_H * 0.4, x + S.WAVE_W, y);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "rgba(255,248,220,.9)"; ctx.lineWidth = 2.6; ctx.lineCap = "round"; // crista clara
+      ctx.beginPath();
+      ctx.moveTo(x + 6, y - S.WAVE_H * 0.55);
+      ctx.quadraticCurveTo(x + S.WAVE_W * 0.35, y - S.WAVE_H - 4, x + S.WAVE_W * 0.6, y - S.WAVE_H * 0.62);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(255,240,200,.85)"; // spray de areia
+      for (let i = 0; i < 4; i++) {
+        const sx = x + 10 + i * (S.WAVE_W - 20) / 3 + Math.sin(t * 9 + i * 7 + w.dir) * 3;
+        const sy = y - S.WAVE_H - 6 - mod(t * 60 + i * 23, 18);
+        ctx.beginPath(); ctx.arc(sx, sy, 2, 0, 7); ctx.fill();
+      }
+    }
+  }
+  function drawEsfingeBar() {
+    const es = G.esfinge;
+    if (!es || G.screen !== "game") return;
+    const w = 430, x = (VW - w) / 2, y = 12;
+    ctx.fillStyle = "rgba(32,20,10,.6)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(T("esfingeName"), VW / 2, y + 13);
+    ctx.fillStyle = "rgba(255,255,255,.2)"; roundRect(x, y + 19, w, 13, 6); ctx.fill();
+    const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+    grad.addColorStop(0, "#ffe27a"); grad.addColorStop(1, "#e08a3d");
+    ctx.fillStyle = grad;
+    if (es.barW > 0.01) { roundRect(x, y + 19, Math.max(12, w * es.barW), 13, 6); ctx.fill(); }
+    ctx.strokeStyle = "rgba(32,20,10,.6)"; ctx.lineWidth = 1.6;
+    for (let i = 1; i < 6; i++) { ctx.beginPath(); ctx.moveTo(x + (w / 6) * i, y + 19); ctx.lineTo(x + (w / 6) * i, y + 32); ctx.stroke(); }
+    const msg = es.msgT > 0 ? T(es.msgKey) : (!es.stompedOnce && !es.dead ? T("esfingeHint") : "");
+    if (msg) {
+      ctx.font = "bold 15px system-ui";
+      const mw = ctx.measureText(msg).width + 28;
+      ctx.fillStyle = "rgba(255,243,214,.94)"; roundRect((VW - mw) / 2, y + 48, mw, 30, 9); ctx.fill();
+      ctx.strokeStyle = "#c9a35f"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = "#5a3a12"; ctx.fillText(msg, VW / 2, y + 68);
+    }
+  }
   function drawReflexoBar() {
     const rf = G.reflexo;
-    if (!rf || G.screen !== "game") return;
+    if (!rf) { drawEsfingeBar(); return; }
+    if (G.screen !== "game") return;
     const w = 430, x = (VW - w) / 2, y = 12;
     ctx.fillStyle = "rgba(16,12,38,.6)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
     ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
@@ -12265,6 +13629,57 @@ if (typeof document !== "undefined") {
       }
       return;
     }
+    if (s.type === "areia") { // plataforma de areia: grão, fissuras com o stress e tremor de aviso
+      if (![s.x, s.y, s.w, s.h].every(Number.isFinite)) return;
+      const stress = Math.min(1, (s.standT || 0) / TIME.AREIA_CRUMBLE);
+      const trembling = areiaStateOf(s.standT || 0) === "treme";
+      const x = s.x + (trembling ? Math.sin(t * 34 + s.x) * 1.8 : 0);
+      ctx.fillStyle = "rgba(60,40,15,.25)"; roundRect(x + 3, s.y + 7, s.w, s.h, 6); ctx.fill();
+      const grd = ctx.createLinearGradient(x, s.y, x, s.y + s.h);
+      grd.addColorStop(0, "#f2d89a"); grd.addColorStop(0.5, "#e0bd72"); grd.addColorStop(1, "#c49a4e");
+      ctx.fillStyle = grd; roundRect(x, s.y, s.w, s.h, 6); ctx.fill();
+      ctx.fillStyle = "rgba(255,243,200,.8)"; roundRect(x + 3, s.y + 2, s.w - 6, 3.4, 2); ctx.fill();
+      ctx.fillStyle = "rgba(160,120,50,.5)"; // grãos
+      for (let gx = x + 10; gx < x + s.w - 6; gx += 22) { ctx.beginPath(); ctx.arc(gx + rnd(gx * 3) * 6, s.y + 9 + rnd(gx * 7) * 5, 1.6, 0, 7); ctx.fill(); }
+      if (stress > 0.12) { // fissuras crescem com o stress
+        ctx.strokeStyle = "rgba(90,60,20,.75)"; ctx.lineWidth = 1.8; ctx.lineCap = "round";
+        const n = 2 + Math.floor(stress * 3);
+        for (let i = 0; i < n; i++) {
+          const fx = x + (s.w * (i + 1)) / (n + 1);
+          ctx.beginPath(); ctx.moveTo(fx, s.y + 3); ctx.lineTo(fx - 4, s.y + s.h - 3); ctx.stroke();
+        }
+      }
+      if (stress > 0.05) { // barra de aviso (como a nuvem)
+        ctx.fillStyle = "rgba(60,40,15,.35)"; roundRect(x + s.w / 2 - 16, s.y - 12, 32, 5, 2); ctx.fill();
+        ctx.fillStyle = trembling ? "#ff8a3d" : "#f2c94c";
+        roundRect(x + s.w / 2 - 15, s.y - 11, 30 * (1 - stress), 3, 2); ctx.fill();
+      }
+      return;
+    }
+    if (s.type === "duna") { // duna móvel: monte de areia com seta da fase do ciclo
+      if (![s.x, s.y, s.w, s.h].every(Number.isFinite)) return;
+      const u = s.u || 0;
+      const off = duneOffsetAt(s, u), off2 = duneOffsetAt(s, u + 0.05);
+      const rising = off2 < off - 0.01, falling = off2 > off + 0.01;
+      ctx.fillStyle = "rgba(60,40,15,.22)";
+      ctx.beginPath(); ctx.ellipse(s.x + s.w / 2, s.y + s.h + 5, s.w / 2, 6, 0, 0, 7); ctx.fill();
+      const grd = ctx.createLinearGradient(s.x, s.y - 8, s.x, s.y + s.h);
+      grd.addColorStop(0, "#f7e3ac"); grd.addColorStop(0.55, "#e8cf8f"); grd.addColorStop(1, "#cfa959");
+      ctx.fillStyle = grd;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y + s.h);
+      ctx.quadraticCurveTo(s.x + s.w / 2, s.y - 8, s.x + s.w, s.y + s.h);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "rgba(255,248,220,.85)"; roundRect(s.x + 4, s.y + 1.5, s.w - 8, 3, 2); ctx.fill();
+      ctx.strokeStyle = "rgba(170,130,60,.55)"; ctx.lineWidth = 2; ctx.lineCap = "round"; // ondulações
+      for (let i = 0; i < 3; i++) {
+        const ox = s.x + 18 + (i * (s.w - 36)) / 2;
+        ctx.beginPath(); ctx.arc(ox, s.y + 10 + (i % 2) * 4, 11, Math.PI * 1.12, Math.PI * 1.88); ctx.stroke();
+      }
+      ctx.fillStyle = "#8a5a2b"; ctx.font = "bold 13px system-ui"; ctx.textAlign = "center";
+      ctx.fillText(rising ? "▲" : falling ? "▼" : "◆", s.x + s.w / 2, s.y + s.h - 4);
+      return;
+    }
     if (s.type === "movel") { // plataforma móvel de madeira com setas de direção
       ctx.fillStyle = "rgba(20,20,40,.22)";
       roundRect(s.x + 3, s.y + 10, s.w, s.h, 8); ctx.fill();
@@ -12713,6 +14128,7 @@ if (typeof document !== "undefined") {
     ancora: '<svg viewBox="0 0 24 24"><circle cx="12" cy="4" r="2.2" stroke="currentColor" stroke-width="2.2" fill="none"/><path d="M12 6.5V21M5.5 10.5h13M4 14c0 4.4 3.6 7 8 7s8-2.6 8-7M4 14L2.2 17M20 14l1.8 3" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     luar: '<svg viewBox="0 0 24 24"><path d="M20 13.5A8.5 8.5 0 1 1 10.5 4a7 7 0 0 0 9.5 9.5z" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linejoin="round"/><path d="M17.5 3.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" fill="currentColor"/></svg>',
     estrelaguia: '<svg viewBox="0 0 24 24"><path d="M15 3l1.9 4.4L21.5 8l-3.6 3 1 4.6L15 13.2l-3.9 2.4 1-4.6-3.6-3 4.6-.6z" fill="currentColor"/><path d="M9 14L3 20M12 15.5L7.5 21M6.5 11.5L2.5 16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+    reflexo: '<svg viewBox="0 0 24 24"><path d="M8.2 3.2c1.6 2.6 2.2 4.6 1.7 6.8-.4 1.9-1.7 3-3 2.7-1.4-.3-2-2-1.2-3.9.5-1.1.3-2.2-.2-3.4.7 1.2 1.1.2 1.6-1.1.3-.7.7-1 1.1-1.1z" fill="currentColor"/><path d="M15.8 3.2c-1.6 2.6-2.2 4.6-1.7 6.8.4 1.9 1.7 3 3 2.7 1.4-.3 2-2 1.2-3.9-.5-1.1-.3-2.2.2-3.4-.7 1.2-1.1.2-1.6-1.1-.3-.7-.7-1-1.1-1.1z" fill="currentColor"/><path d="M12 2.5v19" stroke="currentColor" stroke-width="1.6" stroke-dasharray="3 2.4" stroke-linecap="round"/></svg>',
   };
 
   function renderHand() {
@@ -12906,7 +14322,7 @@ if (typeof document !== "undefined") {
   // se o servidor tiver uma versão mais nova, recarrega uma única vez
   // (guarda em sessionStorage contra ciclos), para nunca ficar preso numa
   // build antiga em cache no telemóvel
-  const BUILD_VERSION = "22";
+  const BUILD_VERSION = "23";
   function checkVersion() {
     try {
       if (typeof fetch !== "function") return;
