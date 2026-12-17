@@ -288,6 +288,16 @@ footer { text-align: center; color: #6b5a44; padding: 12px; font-size: 14px; }
 .fase-btn.tema-marPrata  { --tema1: #eaf6ff; --tema2: #3a6a8c; }
 .fase-btn.tema-temploMare{ --tema1: #ffe9a8; --tema2: #2c5f5a; }
 .fase-btn.tema-arenaLeviata{ --tema1: #8fd8e8; --tema2: #1e3a6e; }
+.fase-btn.tema-portasForja{ --tema1: #ffb066; --tema2: #4a2a1a; }
+.fase-btn.tema-rioMetal  { --tema1: #ffd54d; --tema2: #6e2a1a; }
+.fase-btn.tema-bigorna   { --tema1: #c8d8ea; --tema2: #3a4a6e; }
+.fase-btn.tema-coracaoEstrela{ --tema1: #ffe27a; --tema2: #5a2a4a; }
+.fase-btn.tema-arenaColosso{ --tema1: #ffd54d; --tema2: #3d2416; }
+.fase-btn.tema-galeriaVeus{ --tema1: #e8eefc; --tema2: #3a2a6e; }
+.fase-btn.tema-outroLado { --tema1: #d8ecff; --tema2: #2c4a7d; }
+.fase-btn.tema-prismas   { --tema1: #f0d8ff; --tema2: #4a1e6e; }
+.fase-btn.tema-salaoReflexos{ --tema1: #e8f2ff; --tema2: #2c3a6e; }
+.fase-btn.tema-arenaReflexo{ --tema1: #eef3ff; --tema2: #33255e; }
 .chaves-linha { color: #b8860b; font-weight: 800; }
 .jornada-intro { max-width: 560px; margin: 6px auto 4px; color: #5d4a33; font-size: 16px; line-height: 1.45; }
 .jornada-layout { display: flex; gap: 14px; justify-content: center; align-items: flex-start; max-width: 640px; margin: 12px auto; }

@@ -1036,6 +1036,95 @@ function colossusCoreBox(open) {
 function colossusBellowsBox(b) { return { x: b.x - COLOSSUS.BELLOWS_W / 2, y: b.y - COLOSSUS.BELLOWS_H, w: COLOSSUS.BELLOWS_W, h: COLOSSUS.BELLOWS_H }; }
 function colossusSparkFallTime() { return (COLOSSUS.FLOOR_Y - COLOSSUS.SPARK_Y) / COLOSSUS.SPARK_FALL; }
 
+// ---------------- Fase 9: Espelhos do Véu (puro) ----------------
+// Portais do Véu em pares por cor: entrar num sai no par preservando a
+// velocidade (arrefecimento 0,4s; seta de saída + prévia fantasma desenhadas
+// no portal de entrada). Zonas-espelho: o clone espelhado copia os movimentos
+// invertidos na horizontal sobre as plataformas-espelho do lado refletido —
+// prime prismas e apanha anéis do lado dele; nunca magoa nem bloqueia, e
+// dissolve-se sem penalização ao sair da zona. Plataformas-espelho: sólidas
+// para o clone e, com a Estrela Guia ativa, para a Faísca — contorno prateado
+// pulsante sempre legível (regra da fase: nada invisível a sério, nunca teste
+// de memória; ao expirar a carta, a plataforma sob os pés fica sólida até o
+// jogador sair dela). Prismas alternam conjuntos de plataformas-espelho e
+// portas de cristal. Sentinela do Véu: pisável só quando o clone a distrai
+// (brilho de aviso >= 0,9s). Nenhum portal/clone prende o jogador: o grafo de
+// estados prova rota e alcançabilidade reversa (validateVeil).
+const VEIL = {
+  PORTAL_W: 46, PORTAL_H: 74, PORTAL_CD: 0.4, PORTAL_INSET: 6,
+  GUIA_TIME: 6, GUIA_WARN: 1.2,
+  CLONE_SPEED: 380, CLONE_REFORM: 0.8,
+  PRISM_CD: 0.6,
+  SENTINEL_TELE: 0.9, SENTINEL_RANGE: 120, SENTINEL_GRACE: 0.6, SENTINEL_BOB: 12, SENTINEL_W: 34, SENTINEL_H: 40,
+  ESPELHO_MIN_W: 90, ESPELHO_H: 16,
+  MIN_REACTION: 0.7,
+  PORTAL_COLORS: { prata: "#cfd8e8", violeta: "#b06ae0", dourado: "#f2c94c" },
+};
+function portalPairOf(level, po) { return (level.portais || []).find((q) => q !== po && q.pair === po.pair) || null; }
+function portalCenterX(po) { return po.x + VEIL.PORTAL_W / 2; }
+function portalExitFeet(po) { return po.y + VEIL.PORTAL_H; } // pés à saída: assenta no topo da plataforma
+function portalStandsOn(pl, po) { // o portal assenta nesta plataforma (saída segura)
+  return Math.abs(portalExitFeet(po) - pl.y) <= 6 && portalCenterX(po) >= pl.x - 30 && portalCenterX(po) <= pl.x + pl.w + 30;
+}
+function portalCorrect(level, po) { // o portal «certo» do par: entrar aqui sai mais à frente
+  const q = portalPairOf(level, po);
+  return !!q && portalCenterX(q) > portalCenterX(po);
+}
+function portalBridge(level, a, b) { // a rota liga a->b por um par de portais?
+  for (const p1 of level.portais || []) {
+    if (!portalStandsOn(a, p1)) continue;
+    const p2 = portalPairOf(level, p1);
+    if (!p2) continue;
+    if (portalStandsOn(b, p2)) return true;
+    const dy = b.y - portalExitFeet(p2); // sair e cair para b
+    if (dy > 0 && portalCenterX(p2) >= b.x - moonFallDrift(dy) && portalCenterX(p2) <= b.x + b.w + moonFallDrift(dy)) return true;
+  }
+  return false;
+}
+function zoneAt(level, cx) { return (level.zonasEspelho || []).find((z) => cx >= z.x && cx <= z.x + z.w) || null; }
+function cloneMirrorCx(zone, cx) { return 2 * zone.axis - cx; } // centro do clone espelhado
+function espelhoGroupActive(pl, groups) { return !!groups && groups[pl.group] === pl.activeWhen; }
+// Sólida para o jogador: grupo ativo + (Estrela Guia ou «pegajosa» sob os pés);
+// na arena, o lado «real» da troca também é sólido sem carta.
+function espelhoSolidForPlayer(pl, groups, guiaOn, swapSide, sticky) {
+  if (pl.swapSide) return swapSide === (pl.swapSide === "R" ? 1 : 0) || guiaOn || sticky;
+  return espelhoGroupActive(pl, groups) && (guiaOn || sticky);
+}
+function espelhoSolidForClone(pl, groups) {
+  if (pl.swapSide) return true; // a arena não tem clone; por segurança, sólido
+  return espelhoGroupActive(pl, groups);
+}
+function prismBox(pr) { return { x: pr.x - 16, y: pr.y - 40, w: 32, h: 40 }; }
+function sentinelDistracted(level, e, cloneCx) { // clone ativo perto do reflexo da sentinela
+  if (cloneCx == null) return false;
+  const z = zoneAt(level, e.x + VEIL.SENTINEL_W / 2);
+  if (!z) return false;
+  return Math.abs(cloneCx - cloneMirrorCx(z, e.x + VEIL.SENTINEL_W / 2)) <= VEIL.SENTINEL_RANGE;
+}
+// O Reflexo (chefe da Fase 9): Faísca espelhada que copia a posição invertida
+// e repete saltos/dashes com atraso telegrafado por eco fantasma; atravessar
+// um portal desincroniza-o (janela de pisada 3,6s no estrado central). A cada
+// 2 pisadas o espelho troca o lado «real» (aviso 1,0s; plataformas seguras
+// dos dois lados). Uma só aceleração (hp <= 2): espelha mais rápido e o
+// dash-surto vem mais cedo — telegrafias intactas.
+const REFLEXO = {
+  HP: 5, W: 30, H: 40,
+  FLOOR_Y: 460, CENTER_Y: 364, SIDE_Y: 400,
+  PORTAL_X: [110, 850],
+  OPEN_TIME: 3.6, ECHO_DELAY: 1.0, ECHO_TELE: 0.9,
+  SWAP_WARN: 1.0, RECOMPOE: 0.8, DESYNC_GLIDE: 0.5,
+  MIRROR_SPEED: 300, MIRROR_SPEED_FAST: 330, ACCEL_HP: 2,
+  SURGE_PERIOD: 4.5, SURGE_PERIOD_FAST: 3.6,
+  DASH_SPEED: 380, DASH_TIME: 0.45,
+  STOMP_PAD: 9, STOMP_MIN_VY: 40, BOUNCE: 560,
+  MIN_REACTION: 0.7,
+  CYCLE_PACK_Y: 420,
+};
+function reflexoPhase(hp) { return hp <= REFLEXO.ACCEL_HP ? 1 : 0; } // uma só aceleração
+function reflexoMirrorCx(pcx) { return 960 - pcx; }
+function reflexoStompBox(rx, ry) { return { x: rx - REFLEXO.STOMP_PAD, y: ry, w: REFLEXO.W + REFLEXO.STOMP_PAD * 2, h: REFLEXO.H }; }
+function reflexoDashCrossTime() { return (REFLEXO.W + PHYS.PLAYER_W) / REFLEXO.DASH_SPEED; }
+
 // ---------------- Jornada ao Pleroma: fases, chaves e save (puro) ----------------
 // 12 fases (4 níveis + chefe = 1 Chave) + Fase Celestial (Selo da 13ª Fita).
 // A Fase 1 é o jogo original (9 níveis + bónus); as seguintes têm 5 níveis.
@@ -1048,7 +1137,7 @@ const PHASES = [
   { key: 6,  nome: "Raízes do Mundo",    levels: [30, 31, 32, 33, 34], bonus: [], cor: "#57b34c" },
   { key: 7,  nome: "Marés da Lua",       levels: [35, 36, 37, 38, 39], bonus: [], cor: "#5a7fd4" },
   { key: 8,  nome: "Forja das Estrelas", levels: [40, 41, 42, 43, 44], bonus: [], cor: "#f5b301" },
-  { key: 9,  nome: "Espelhos do Véu",    levels: [], bonus: [], cor: "#9b59d0" },
+  { key: 9,  nome: "Espelhos do Véu",    levels: [45, 46, 47, 48, 49], bonus: [], cor: "#9b59d0" },
   { key: 10, nome: "Areias do Tempo",    levels: [], bonus: [], cor: "#e2c53a" },
   { key: 11, nome: "Coro dos Anjos",     levels: [], bonus: [], cor: "#ffd9ec" },
   { key: 12, nome: "Limiar do Uno",      levels: [], bonus: [], cor: "#ffffff" },
@@ -1186,11 +1275,12 @@ const CARDS = {
   florescer: { nome: "Florescer",     desc: "Faz crescer vinhas e pontes de folhas", cor: "#57b34c" },
   ancora:   { nome: "Âncora",        desc: "Gravidade normal por 5s: ignora inversão e correntes", cor: "#5a7fd4" },
   luar:     { nome: "Luar",          desc: "Gravidade da lua por 4s: saltos gigantes e queda lenta", cor: "#c8d8f0" },
+  estrelaguia: { nome: "Estrela Guia", desc: "Plataformas-espelho te seguram por 6s; portais certos brilham dourados", cor: "#f2c94c" },
 };
 // Baralho base (8 cartas originais) + cartas desbloqueadas por chaves.
 const DECK = ["mola", "giro", "anel", "brasa", "gota", "broto", "evolucao", "bandeira"];
-const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume", "florescer", "ancora", "luar"]);
-const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4, florescer: 5, ancora: 6, luar: 7 }; // nº de chaves necessário
+const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume", "florescer", "ancora", "luar", "estrelaguia"]);
+const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4, florescer: 5, ancora: 6, luar: 7, estrelaguia: 8 }; // nº de chaves necessário
 function availableDeck(keysCount) {
   return ALL_CARDS.filter((id) => (CARD_UNLOCK[id] || 0) <= (keysCount || 0));
 }
@@ -1265,16 +1355,21 @@ const I18N = {
       colossusOpen: "The core overheated — stomp it now!", colossusClosed: "The core cooled — stomp both bellows again!",
       colossusBellows: "Bellows pumped! Pump the other one!",
       colossusFist: "His fist is coming down — leave the marked zone!", colossusSpark: "Sparks incoming — watch the marks!",
+      reflexoName: "🪞 THE REFLECTION", reflexoHint: "It copies you! Cross a portal to desync it — then stomp it!",
+      reflexoDown: "The Reflection shatters!", reflexoFour: "Yes! 4 stomps to go!", reflexoThree: "3 stomps to go!", reflexoTwo: "2 stomps to go!", reflexoOne: "Almost! 1 stomp to go!",
+      reflexoOpen: "Desynced — stomp it now!", reflexoClosed: "It recomposed — cross a portal again!",
+      reflexoSwap: "The mirror is swapping sides — reach safe ground!", reflexoEcho: "An echo is coming — watch the ghost!",
       detailNextPhase: " · Next: Phase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>, Key 5 unlocks <strong>Bloom</strong>, Key 6 unlocks <strong>Anchor</strong>, Key 7 unlocks <strong>Moonlight</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
+      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>, Key 5 unlocks <strong>Bloom</strong>, Key 6 unlocks <strong>Anchor</strong>, Key 7 unlocks <strong>Moonlight</strong>, Key 8 unlocks <strong>Guiding Star</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
       help10: "<strong>10.</strong> In <strong>Phase 4</strong>: <strong>wind gusts</strong> warn you before they blow — wait on a safe ledge or run against them. <strong>Updrafts</strong> lift you: jump inside one and float up. <strong>Cloud platforms</strong> hold you (temporary ones fade — keep moving, there is always ground below). The <strong>Gale</strong> card is an air dash: use it mid-jump, then <strong>hold jump to glide</strong> across long gaps. The <strong>Storm Eagle</strong> perches behind a wind shield: a <strong>Gale</strong> or <strong>Speed Spin</strong> pack appears by the perch every cycle — dash through the shield and stomp her 5 times!",
       help9: "<strong>9.</strong> In <strong>Phase 3</strong>: cross lava lakes on <strong>crusts</strong> (temporary ones <strong>sink</strong> — keep moving!), ride <strong>heat platforms</strong> up on thermal jets and cross <strong>flame curtains</strong> while they are out — or douse them with <strong>Rain</strong>, which also crusts the lava under you. The <strong>Lesser Phoenix</strong> perches behind a flame shield: a <strong>Droplet</strong> or <strong>Rain</strong> pack appears by the perch every cycle — douse the shield and stomp her 5 times!",
       help11: "<strong>11.</strong> In <strong>Phase 5</strong>: in the <strong>dark zones</strong> you only see a circle of light around you — follow the glowing <strong>rings and light crystals</strong> (there is always safe ground below). Touch <strong>crystal switches</strong> to swap crystal platforms in pairs and open crystal doors. Cross <strong>light beams</strong> while they are off; <strong>mirrors</strong> bend beams onto target crystals that open the way. Stomp <strong>crystal echoes</strong> and they split into slow fragments. The <strong>Glow</strong> card lights up the dark and switches on nearby crystals. The <strong>Crystal Guardian</strong> opens its core only while both side crystals are lit — a <strong>Glow</strong> pack appears by the core every cycle: light both crystals and stomp the core 5 times!",
       help13: "<strong>13.</strong> In <strong>Phase 7</strong>: <strong>tides</strong> rise and fall — at low tide you walk on the seabed, at high tide you <strong>swim</strong> (tap jump to stroke up and leap out near the surface) and rest on dry <strong>shells</strong>. Rising and falling tides carry a gentle <strong>current</strong>. In <strong>gravity zones</strong> (glowing bands with arrows) gravity flips: you fall up and <strong>walk on the ceiling</strong>; touch a <strong>gravity crystal</strong> to flip its zone back. Stomp <strong>moon jellies</strong> from above as they drift. The <strong>Anchor</strong> card keeps gravity normal for 5 seconds and ignores currents — it blinks before it runs out, and gravity never flips mid-jump: it waits until you land. The <strong>Moon Leviathan</strong> flips the arena's gravity — heed the warning, reach safe ground and stomp him from both sides!",
       help14: "<strong>14.</strong> In <strong>Phase 8</strong>: <strong>conveyor belts</strong> carry you (follow the arrows — you can always run against them). <strong>Forge hammers</strong> warn with a growing shadow before they slam: cross under them while they rest, or stand on top while they are up — there is always safe ground beside the impact zone. <strong>Metal plates</strong> heat up in a cycle: cross while they are cold, flee when they glow. Cross <strong>molten metal</strong> on crusts, like lava. Touch a <strong>magnet rail</strong> and it carries you along — jump off whenever you like. The <strong>Moonlight</strong> card gives you moon gravity for 4 seconds: giant leaps and slow falls (it blinks before it ends, and never drops you mid-jump). The <strong>Iron Colossus</strong> slams his fists and rains sparks — stomp both <strong>bellows</strong> to overheat his core, climb the anvil and stomp the open star-core 6 times!",
+      help15: "<strong>15.</strong> In <strong>Phase 9</strong>: <strong>Veil portals</strong> come in same-colour pairs — step into one and out the other, keeping your speed (the <strong>arrow</strong> and the <strong>ghost preview</strong> show where you will come out, and exits are always safe). In <strong>mirror zones</strong> your <strong>reflection clone</strong> copies your moves in reverse on the other side: it presses <strong>prisms</strong> and grabs <strong>silver rings</strong> for you — it never hurts you and never blocks the way. <strong>Mirror platforms</strong> hold only the clone (their silver outline is always visible, with safe ground below); the <strong>Guiding Star</strong> card makes them hold you too for 6 seconds and lights the true portal gold (it blinks before it ends, and never drops you mid-step). Prisms swap mirror-platform sets and open crystal doors. Stomp a <strong>Veil Sentinel</strong> only while your clone distracts her — she glows first. <strong>The Reflection</strong> copies your every move and echoes your jumps and dashes: cross a portal to desync it, then stomp it 5 times — and watch for the mirror swapping sides!",
       help12: "<strong>12.</strong> In <strong>Phase 6</strong>: <strong>growing vines</strong> warn you before they grow — stand on one and ride it up, or wait for a vine bridge to stretch out (there is always safe ground below). Touch <strong>season totems</strong> to cycle spring → summer → autumn → winter: each season grows its own platforms (winter ones are <strong>icy</strong> — brake early!). Stomp <strong>seedlings</strong> as they hop. The <strong>Bloom</strong> card makes nearby vines grow at once and grows a leaf bridge under you. The <strong>Ancient Tree</strong> opens its heart only while both side buds are bloomed — a <strong>Bloom</strong> pack appears by the heart every cycle: bloom both buds and stomp the heart 5 times! Watch the seasons: jump the <strong>pollen waves</strong> and dodge the <strong>roots</strong> where the ground cracks.",
     },
-    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena", "Seed Valley", "Season Grove", "Root River", "Heart of the Forest", "Ancient Tree Arena", "Full Moon Beach", "Inverted Grotto", "Silver Sea", "Tide Temple", "Leviathan Arena", "Forge Gates", "Metal River", "Celestial Anvil", "Heart of the Star", "Colossus Arena"],
+    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena", "Seed Valley", "Season Grove", "Root River", "Heart of the Forest", "Ancient Tree Arena", "Full Moon Beach", "Inverted Grotto", "Silver Sea", "Tide Temple", "Leviathan Arena", "Forge Gates", "Metal River", "Celestial Anvil", "Heart of the Star", "Colossus Arena", "Veil Gallery", "The Other Side", "Shattered Prisms", "Hall of a Thousand Reflections", "Reflection Arena"],
     phases: ["The Awakening", "Primordial Waters", "Flames of the Ether", "Winds of the Heights", "Crystals of Silence", "Roots of the World", "Moon Tides", "Forge of Stars", "Mirrors of the Veil", "Sands of Time", "Choir of Angels", "Threshold of the One", "Celestial Phase"],
     keyNames: ["Earth", "Water", "Fire", "Air", "Light", "Life", "Moon", "Star", "Veil", "Time", "Sound", "One"],
     cards: {
@@ -1293,6 +1388,7 @@ const I18N = {
       florescer: { name: "Bloom", desc: "Grows vines and leaf bridges at once" },
       ancora: { name: "Anchor", desc: "Normal gravity for 5s: ignores flips and currents" },
       luar: { name: "Moonlight", desc: "Moon gravity for 4s: giant leaps, slow falls" },
+      estrelaguia: { name: "Guiding Star", desc: "Mirror platforms hold you for 6s; true portals shine gold" },
     },
     signs: {
       "Seta direita ou D anda": "Right arrow or D to move",
@@ -1399,6 +1495,15 @@ const I18N = {
       "Luar: gravidade da lua, saltos gigantes!": "Moonlight: moon gravity, giant leaps!",
       "Tudo junto: tapete, martelo, placa e carril!": "All together: belt, hammer, plate and rail!",
       "Pise nos 2 foles e pise no núcleo do Colosso 6 vezes!": "Stomp both bellows and stomp the Colossus core 6 times!",
+      "Portais do Véu: entra num e sai no par da mesma cor!": "Veil portals: step in one and out its same-colour pair!",
+      "A seta mostra onde vais sair!": "The arrow shows where you will come out!",
+      "Zona-espelho: o teu reflexo copia-te ao contrário!": "Mirror zone: your reflection copies you in reverse!",
+      "O reflexo prime os prismas do outro lado!": "Your reflection presses the prisms on the other side!",
+      "Prismas trocam as plataformas-espelho de conjunto!": "Prisms swap the mirror-platform sets!",
+      "Estrela Guia: as plataformas-espelho seguram-te por 6s!": "Guiding Star: mirror platforms hold you for 6s!",
+      "Atravessa o portal: a zona-espelho está do outro lado!": "Cross the portal: the mirror zone is on the other side!",
+      "Sentinela do Véu: só é pisável quando o reflexo a distrai!": "Veil Sentinel: stompable only while your reflection distracts her!",
+      "O Reflexo copia-te! Atravessa um portal para o desincronizar — e pisa-o!": "The Reflection copies you! Cross a portal to desync it — then stomp it!",
       "Núcleo aberto: pise já!": "Core open: stomp now!",
       "Os punhos marcam o chão: sai da sombra!": "His fists mark the floor: leave the shadow!",
       "Faíscas caem do céu: olha as marcas!": "Sparks fall from the sky: watch the marks!"
@@ -1471,16 +1576,21 @@ const I18N = {
       colossusOpen: "O núcleo sobreaqueceu — pise agora!", colossusClosed: "O núcleo arrefeceu — pise nos 2 foles outra vez!",
       colossusBellows: "Fole bombeado! Bombeie o outro!",
       colossusFist: "O punho vai descer — saia da zona marcada!", colossusSpark: "Faíscas a cair — olhe as marcas!",
+      reflexoName: "🪞 O REFLEXO", reflexoHint: "Ele copia você! Atravesse um portal para desincronizá-lo — e pise nele!",
+      reflexoDown: "O Reflexo se partiu!", reflexoFour: "Isso! Faltam 4 pisadas!", reflexoThree: "Faltam 3 pisadas!", reflexoTwo: "Faltam 2 pisadas!", reflexoOne: "Quase! Falta 1 pisada!",
+      reflexoOpen: "Desincronizado — pise agora!", reflexoClosed: "Ele se recompôs — atravesse um portal outra vez!",
+      reflexoSwap: "O espelho vai trocar de lado — alcance chão seguro!", reflexoEcho: "Um eco vem aí — olhe o fantasma!",
       detailNextPhase: " · A seguir: Fase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong>, a Chave 4 desbloqueia o <strong>Lume</strong>, a Chave 5 desbloqueia o <strong>Florescer</strong>, a Chave 6 desbloqueia a <strong>Âncora</strong> e a Chave 7 desbloqueia o <strong>Luar</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
+      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong>, a Chave 4 desbloqueia o <strong>Lume</strong>, a Chave 5 desbloqueia o <strong>Florescer</strong>, a Chave 6 desbloqueia a <strong>Âncora</strong>, a Chave 7 desbloqueia o <strong>Luar</strong> e a Chave 8 desbloqueia a <strong>Estrela Guia</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
       help10: "<strong>10.</strong> Na <strong>Fase 4</strong>: as <strong>rajadas de vento</strong> avisam antes de soprar — espere numa borda segura ou corra contra elas. As <strong>térmicas</strong> sobem você: pule dentro de uma e flutue para cima. As <strong>plataformas de nuvem</strong> seguram você (as temporárias somem — não pare muito, há sempre chão por baixo). A carta <strong>Vendaval</strong> é um dash de ar: use no meio do pulo e <strong>segure o pulo para planar</strong> sobre vãos longos. A <strong>Águia da Tempestade</strong> pousa atrás de um escudo de vento: a cada ciclo aparece um pacote de <strong>Vendaval</strong> ou <strong>Giro Rápido</strong> junto ao poleiro — atravesse o escudo com o dash e pise nela 5 vezes!",
       help9: "<strong>9.</strong> Na <strong>Fase 3</strong>: atravesse os lagos de lava pelas <strong>crostas</strong> (as temporárias <strong>afundam</strong> — não pare!), suba nas <strong>plataformas de calor</strong> com o jato térmico e atravesse as <strong>cortinas de chamas</strong> enquanto estiverem apagadas — ou apague-as com a <strong>Chuva</strong>, que também cria crosta na lava sob você. A <strong>Fénix Menor</strong> pousa atrás de um escudo de chamas: a cada ciclo aparece um pacote de <strong>Gota</strong> ou <strong>Chuva</strong> junto ao poleiro — apague o escudo e pise nela 5 vezes!",
       help11: "<strong>11.</strong> Na <strong>Fase 5</strong>: nas <strong>zonas escuras</strong> você só vê um círculo de luz à sua volta — siga os <strong>anéis e cristais de luz</strong> brilhantes (há sempre chão seguro por baixo). Toque nos <strong>interruptores de cristal</strong> para trocar as plataformas de cristal em pares e abrir portas de cristal. Atravesse os <strong>feixes de luz</strong> enquanto estiverem apagados; os <strong>espelhos</strong> desviam os feixes para cristais-alvo que abrem caminho. Pise nos <strong>ecos de cristal</strong> e eles se partem em fragmentos lentos. A carta <strong>Lume</strong> ilumina o escuro e acende os cristais próximos. O <strong>Guardião de Cristal</strong> só abre o núcleo com os dois cristais laterais acesos — a cada ciclo aparece um pacote de <strong>Lume</strong> junto ao núcleo: acenda os dois cristais e pise no núcleo 5 vezes!",
       help13: "<strong>13.</strong> Na <strong>Fase 7</strong>: as <strong>marés</strong> sobem e descem — na maré baixa você anda no fundo do mar, na maré alta você <strong>nada</strong> (toque pulo para subir e salte para fora junto à superfície) e descanse nas <strong>conchas</strong> secas. A maré a subir e a descer traz uma <strong>corrente</strong> suave. Nas <strong>zonas de gravidade</strong> (faixas brilhantes com setas) a gravidade inverte: você cai para cima e <strong>anda no teto</strong>; toque num <strong>cristal de gravidade</strong> para inverter a zona de volta. Pise nas <strong>medusas lunares</strong> por cima enquanto flutuam. A carta <strong>Âncora</strong> mantém a gravidade normal por 5 segundos e ignora correntes — ela pisca antes de acabar, e a gravidade nunca inverte a meio de um pulo: espera você pousar. O <strong>Leviatã Lunar</strong> inverte a gravidade da arena — ouça o aviso, alcance chão seguro e pise nele dos dois lados!",
       help14: "<strong>14.</strong> Na <strong>Fase 8</strong>: os <strong>tapetes rolantes</strong> levam você (siga as setas — dá sempre para correr contra eles). Os <strong>martelos da forja</strong> avisam com uma sombra crescente antes de esmagar: atravesse por baixo enquanto descansam, ou fique no topo enquanto estiverem recolhidos — há sempre chão seguro ao lado da zona de impacto. As <strong>placas de metal</strong> aquecem em ciclo: atravesse frias, fuja quando brilharem. Atravesse o <strong>metal fundido</strong> pelas crostas, como na lava. Encoste num <strong>carril de íman</strong> e ele leva você — pule para fora quando quiser. A carta <strong>Luar</strong> dá gravidade da lua por 4 segundos: saltos gigantes e queda lenta (ela pisca antes de acabar e nunca te larga a meio do pulo). O <strong>Colosso de Ferro</strong> esmaga com os punhos e faz chover faíscas — pise nos 2 <strong>foles</strong> para sobreaquecer o núcleo, suba na bigorna e pise no núcleo-estrela aberto 6 vezes!",
+      help15: "<strong>15.</strong> Na <strong>Fase 9</strong>: os <strong>portais do Véu</strong> vêm em pares da mesma cor — entre num e saia no outro mantendo a velocidade (a <strong>seta</strong> e a <strong>prévia fantasma</strong> mostram onde você vai sair, e as saídas são sempre seguras). Nas <strong>zonas-espelho</strong>, o seu <strong>clone reflexo</strong> copia os seus movimentos ao contrário do outro lado: ele prime <strong>prismas</strong> e pega <strong>anéis prateados</strong> para você — nunca machuca nem bloqueia o caminho. As <strong>plataformas-espelho</strong> só seguram o clone (o contorno prateado está sempre visível, com chão seguro por baixo); a carta <strong>Estrela Guia</strong> faz elas segurarem você também por 6 segundos e acende o portal certo em dourado (ela pisca antes de acabar e nunca te larga a meio do passo). Os prismas trocam os conjuntos de plataformas-espelho e abrem portas de cristal. Pise na <strong>Sentinela do Véu</strong> só enquanto o clone a distrai — ela brilha antes. <strong>O Reflexo</strong> copia cada movimento seu e repete os seus pulos e dashes: atravesse um portal para desincronizá-lo e pise nele 5 vezes — e cuidado com a troca de lado do espelho!",
       help12: "<strong>12.</strong> Na <strong>Fase 6</strong>: as <strong>vinhas que crescem</strong> avisam antes de crescer — fique em pé numa e suba com ela, ou espere uma ponte de vinha estender-se (há sempre chão seguro por baixo). Toque nos <strong>totens de estação</strong> para ciclar primavera → verão → outono → inverno: cada estação faz crescer as suas plataformas (as de inverno são de <strong>gelo</strong> — freia cedo!). Pise nas <strong>sementes</strong> enquanto saltam. A carta <strong>Florescer</strong> faz as vinhas próximas crescerem já e cria uma ponte de folhas sob você. A <strong>Árvore Anciã</strong> só abre o coração com os dois botões laterais floridos — a cada ciclo aparece um pacote de <strong>Florescer</strong> junto ao coração: faça florir os dois botões e pise no coração 5 vezes! Olhe as estações: pule as <strong>ondas de pólen</strong> e desvie das <strong>raízes</strong> onde o chão racha.",
     },
-    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião", "Vale das Sementes", "Bosque das Estações", "Rio das Raízes", "Coração da Floresta", "Arena da Árvore Anciã", "Praia da Lua Cheia", "Gruta Invertida", "Mar de Prata", "Templo da Maré", "Arena do Leviatã", "Portas da Forja", "Rio de Metal", "Bigorna Celeste", "Coração da Estrela", "Arena do Colosso"],
+    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião", "Vale das Sementes", "Bosque das Estações", "Rio das Raízes", "Coração da Floresta", "Arena da Árvore Anciã", "Praia da Lua Cheia", "Gruta Invertida", "Mar de Prata", "Templo da Maré", "Arena do Leviatã", "Portas da Forja", "Rio de Metal", "Bigorna Celeste", "Coração da Estrela", "Arena do Colosso", "Galeria dos Véus", "O Outro Lado", "Prismas Partidos", "Salão dos Mil Reflexos", "Arena do Reflexo"],
     phases: ["O Despertar", "Águas Primordiais", "Chamas do Éter", "Ventos do Alto", "Cristais do Silêncio", "Raízes do Mundo", "Marés da Lua", "Forja das Estrelas", "Espelhos do Véu", "Areias do Tempo", "Coro dos Anjos", "Limiar do Uno", "Fase Celestial"],
     keyNames: ["Terra", "Água", "Fogo", "Ar", "Luz", "Vida", "Lua", "Estrela", "Véu", "Tempo", "Som", "Uno"],
     cards: {
@@ -1499,6 +1609,7 @@ const I18N = {
       florescer: { name: "Florescer", desc: "Faz crescer vinhas e pontes de folhas" },
       ancora: { name: "Âncora", desc: "Gravidade normal por 5s: ignora inversão e correntes" },
       luar: { name: "Luar", desc: "Gravidade da lua por 4s: saltos gigantes e queda lenta" },
+      estrelaguia: { name: "Estrela Guia", desc: "Plataformas-espelho te seguram por 6s; portais certos brilham dourados" },
     },
     signs: {
       "Seta direita ou D anda": "Seta direita ou D anda",
@@ -1605,6 +1716,15 @@ const I18N = {
       "Luar: gravidade da lua, saltos gigantes!": "Luar: gravidade da lua, saltos gigantes!",
       "Tudo junto: tapete, martelo, placa e carril!": "Tudo junto: tapete, martelo, placa e carril!",
       "Pise nos 2 foles e pise no núcleo do Colosso 6 vezes!": "Pise nos 2 foles e pise no núcleo do Colosso 6 vezes!",
+      "Portais do Véu: entra num e sai no par da mesma cor!": "Portais do Véu: entra num e sai no par da mesma cor!",
+      "A seta mostra onde vais sair!": "A seta mostra onde vais sair!",
+      "Zona-espelho: o teu reflexo copia-te ao contrário!": "Zona-espelho: o teu reflexo copia-te ao contrário!",
+      "O reflexo prime os prismas do outro lado!": "O reflexo prime os prismas do outro lado!",
+      "Prismas trocam as plataformas-espelho de conjunto!": "Prismas trocam as plataformas-espelho de conjunto!",
+      "Estrela Guia: as plataformas-espelho seguram-te por 6s!": "Estrela Guia: as plataformas-espelho seguram-te por 6s!",
+      "Atravessa o portal: a zona-espelho está do outro lado!": "Atravessa o portal: a zona-espelho está do outro lado!",
+      "Sentinela do Véu: só é pisável quando o reflexo a distrai!": "Sentinela do Véu: só é pisável quando o reflexo a distrai!",
+      "O Reflexo copia-te! Atravessa um portal para o desincronizar — e pisa-o!": "O Reflexo copia-te! Atravessa um portal para o desincronizar — e pisa-o!",
       "Núcleo aberto: pise já!": "Núcleo aberto: pise já!",
       "Os punhos marcam o chão: sai da sombra!": "Os punhos marcam o chão: sai da sombra!",
       "Faíscas caem do céu: olha as marcas!": "Faíscas caem do céu: olha as marcas!"
@@ -1635,7 +1755,7 @@ function P(x, y, w, h, type, surface) {
   if (!Number.isFinite(x)) x = 0;
   if (!Number.isFinite(y)) y = 0;
   if (!Number.isFinite(w) || w <= 0) w = 22;
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, concha: 1, tapete: 1, forja: 1, prensa: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, concha: 1, tapete: 1, forja: 1, prensa: 1, espelho: 1 };
   if (!TIPOS[type]) type = "solid";
   if (surface !== "gelo") surface = null;
   return { x, y, w, h, type, surface };
@@ -1671,6 +1791,16 @@ function CON(x, y, w) { return { x, y, w, h: 20, type: "concha", surface: null }
 function TAP(x, y, w, dir, speed) { return { x, y, w, h: 22, type: "tapete", surface: null, dir: dir === -1 ? -1 : 1, speed: speed || FORGE.BELT_SPEED }; }
 function FORJA(x, y, w, phase) { return { x, y, w, h: 20, type: "forja", surface: null, phase: phase || 0 }; }
 function PRESS(x, floorY, phase) { return { x, y: floorY - FORGE.PRESS_DROP - FORGE.PRESS_H, w: FORGE.PRESS_W, h: FORGE.PRESS_H, type: "prensa", surface: null, floorY, phase: phase || 0 }; }
+// Fase 9: plataforma-espelho (sólida para o clone; para a Faísca só com a
+// Estrela Guia — ou no lado «real» da arena, ESPX), portal do Véu (par por
+// cor; y = topo, assenta VEIL.PORTAL_H acima da plataforma), zona-espelho
+// (axis = eixo vertical do clone) e prisma (interruptor pressível dos dois
+// lados; y = topo da plataforma onde assenta).
+function ESP(x, y, w, group, activeWhen) { return { x, y, w, h: VEIL.ESPELHO_H, type: "espelho", surface: null, group: group || "veu", activeWhen: !!activeWhen }; }
+function ESPX(x, y, w, side) { return { x, y, w, h: VEIL.ESPELHO_H, type: "espelho", surface: null, group: "lado", activeWhen: side === "R", swapSide: side }; }
+function POR(x, y, pair, cor) { return { x, y, w: VEIL.PORTAL_W, h: VEIL.PORTAL_H, pair, cor: cor || "prata" }; }
+function ZE(x, w, axis) { return { x, y: 0, w, h: PHYS.WORLD_H, axis }; }
+function PRI(x, y, group) { return { x, y, group }; }
 function ringLine(x, y, n, dx) { const r = []; for (let i = 0; i < n; i++) r.push({ x: x + i * (dx || 34), y }); return r; }
 function ringArc(x, y, n, span, height) {
   const r = [];
@@ -3169,6 +3299,170 @@ const LEVELS = [
     boss8: { x: 480 },
     bandeira: { x: 480, y: 460 }, inicio: { x: 80, y: 420 },
   },
+  {
+    nome: "Galeria dos Véus", tema: "galeriaVeus", par: 485, largura: 3000, veil: true,
+    plataformas: [
+      P(0, 460, 700, 80), P(1200, 460, 760, 80), P(1950, 290, 320, 20),
+      P(2350, 340, 300, 20), P(2650, 460, 350, 80),
+      P(720, 545, 220, 75), P(2050, 540, 600, 80), P(1930, 290, 30, 170),
+    ],
+    rota: [0, 1, 2, 3, 4],
+    aneis: [].concat(ringLine(180, 420, 6, 70), ringArc(740, 420, 3, 140, 40), ringLine(1350, 420, 6, 70), ringLine(2000, 250, 4, 70), ringLine(2400, 300, 3, 80), ringLine(2700, 420, 4, 70)),
+    inimigos: [
+      { x: 1500, y: 434, alcance: 120 }, { x: 2750, y: 434, alcance: 100 },
+    ],
+    espinhos: [],
+    checkpoints: [{ x: 1250, y: 460 }, { x: 2400, y: 340 }],
+    pacotes: [
+      { x: 300, y: 420, give: "anel" }, { x: 1400, y: 420, give: "mola" },
+    ],
+    placas: [
+      { x: 140, y: 460, texto: "Portais do Véu: entra num e sai no par da mesma cor!" },
+      { x: 1820, y: 460, texto: "A seta mostra onde vais sair!" },
+    ],
+    dicas: [{ x: 560, y: 400 }, { x: 1900, y: 400 }, { x: 2050, y: 250 }],
+    pads: [], barreiras: [], coracoes: [],
+    perigos: [], molas: [{ x: 760, y: 545 }, { x: 2300, y: 540 }], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [POR(600, 386, 1, "prata"), POR(1237, 386, 1, "prata"), POR(1877, 386, 2, "violeta"), POR(2027, 216, 2, "violeta")],
+    zonasEspelho: [], prismas: [],
+    bandeira: { x: 2950, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "O Outro Lado", tema: "outroLado", par: 500, largura: 2800, veil: true,
+    plataformas: [
+      P(0, 460, 900, 80), P(900, 460, 1000, 80), P(1900, 460, 900, 80),
+      ESP(1700, 392, 150), ESP(1480, 332, 150), ESP(1260, 282, 150), ESP(1040, 332, 170),
+      DOOR(1980, 240, 26, 220, "porta1"),
+    ],
+    rota: [0, 1, 2],
+    aneis: [].concat(ringLine(180, 420, 6, 70), ringLine(1000, 420, 7, 110), ringLine(2100, 420, 7, 80),
+      [{ x: 1775, y: 352, mirror: true }, { x: 1555, y: 292, mirror: true }, { x: 1335, y: 242, mirror: true }, { x: 1125, y: 292, mirror: true }]),
+    inimigos: [
+      { x: 2300, y: 434, alcance: 110 },
+    ],
+    espinhos: [],
+    checkpoints: [{ x: 1850, y: 460 }, { x: 2050, y: 460 }],
+    pacotes: [
+      { x: 400, y: 420, give: "anel" }, { x: 850, y: 420, give: "estrelaguia" },
+    ],
+    placas: [
+      { x: 140, y: 460, texto: "Zona-espelho: o teu reflexo copia-te ao contrário!" },
+      { x: 950, y: 460, texto: "O reflexo prime os prismas do outro lado!" },
+    ],
+    dicas: [{ x: 500, y: 400 }, { x: 1400, y: 400 }, { x: 1125, y: 300 }],
+    pads: [], barreiras: [], coracoes: [],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [],
+    zonasEspelho: [ZE(900, 1000, 1400)],
+    prismas: [PRI(1125, 332, "porta1")],
+    bandeira: { x: 2720, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Prismas Partidos", tema: "prismas", par: 515, largura: 3200, veil: true,
+    plataformas: [
+      P(0, 460, 800, 80), P(800, 460, 1100, 80), P(1900, 460, 500, 80),
+      P(2400, 460, 200, 80), ESP(2620, 400, 150), ESP(2820, 400, 150), P(3000, 460, 200, 80),
+      ESP(1620, 392, 150, "pa", false), ESP(1400, 332, 150, "pa", false),
+      ESP(1350, 392, 140, "pa", true), ESP(1180, 322, 150, "pa", true), ESP(960, 352, 170, "pa", true),
+      DOOR(1980, 240, 26, 220, "porta2"), P(2600, 540, 400, 80),
+    ],
+    rota: [0, 1, 2, 3, 4, 5, 6],
+    aneis: [].concat(ringLine(180, 420, 5, 70), ringLine(900, 420, 6, 120), ringLine(2050, 420, 5, 70), ringLine(3040, 420, 3, 50),
+      [{ x: 1695, y: 352, mirror: true }, { x: 1475, y: 292, mirror: true }, { x: 1420, y: 352, mirror: true }, { x: 1255, y: 282, mirror: true }, { x: 1045, y: 312, mirror: true },
+       { x: 2695, y: 360 }, { x: 2895, y: 360 }]),
+    inimigos: [
+      { x: 2200, y: 434, alcance: 100 }, { x: 3060, y: 434, alcance: 50 },
+    ],
+    espinhos: [],
+    checkpoints: [{ x: 1850, y: 460 }, { x: 2050, y: 460 }, { x: 2450, y: 460 }],
+    pacotes: [
+      { x: 400, y: 420, give: "anel" }, { x: 750, y: 420, give: "estrelaguia" }, { x: 2520, y: 420, give: "estrelaguia" },
+    ],
+    placas: [
+      { x: 140, y: 460, texto: "Prismas trocam as plataformas-espelho de conjunto!" },
+      { x: 2450, y: 460, texto: "Estrela Guia: as plataformas-espelho seguram-te por 6s!" },
+    ],
+    dicas: [{ x: 850, y: 400 }, { x: 2550, y: 400 }, { x: 1700, y: 300 }],
+    pads: [], barreiras: [], coracoes: [],
+    perigos: [], molas: [{ x: 2950, y: 540 }], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [],
+    zonasEspelho: [ZE(800, 1100, 1350), ZE(2400, 800, 2800)],
+    prismas: [PRI(1475, 332, "pa"), PRI(1045, 352, "porta2")],
+    bandeira: { x: 3120, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Salão dos Mil Reflexos", tema: "salaoReflexos", par: 530, largura: 3400, veil: true,
+    plataformas: [
+      P(0, 460, 700, 80), P(820, 460, 500, 80), P(1320, 460, 1000, 80),
+      P(2320, 460, 400, 80), P(2720, 460, 680, 80), P(700, 540, 620, 80),
+      ESP(2080, 392, 150), ESP(1860, 332, 150), ESP(1640, 282, 150),
+      DOOR(2400, 240, 26, 220, "porta3"),
+      ESP(2850, 380, 150), ESP(3050, 330, 150),
+    ],
+    rota: [0, 1, 2, 3, 4],
+    aneis: [].concat(ringLine(180, 420, 5, 70), ringLine(900, 420, 5, 80), ringLine(1400, 420, 6, 120), ringLine(2500, 420, 4, 70), ringLine(2780, 420, 5, 110),
+      [{ x: 2155, y: 352, mirror: true }, { x: 1935, y: 292, mirror: true }, { x: 1715, y: 242, mirror: true },
+       { x: 2000, y: 320 }, { x: 2067, y: 320 }, { x: 2130, y: 320 }, { x: 2925, y: 340 }, { x: 3125, y: 290 }]),
+    inimigos: [
+      { x: 1000, y: 434, alcance: 90 },
+      { x: 2050, y: 360, tipo: "sentinela" },
+      { x: 3150, y: 350, tipo: "sentinela" },
+    ],
+    espinhos: [],
+    checkpoints: [{ x: 900, y: 460 }, { x: 2280, y: 460 }, { x: 2500, y: 460 }],
+    pacotes: [
+      { x: 300, y: 420, give: "anel" }, { x: 2780, y: 420, give: "estrelaguia" },
+    ],
+    placas: [
+      { x: 140, y: 460, texto: "Atravessa o portal: a zona-espelho está do outro lado!" },
+      { x: 2750, y: 460, texto: "Sentinela do Véu: só é pisável quando o reflexo a distrai!" },
+    ],
+    dicas: [{ x: 620, y: 400 }, { x: 1500, y: 400 }, { x: 2050, y: 300 }, { x: 2900, y: 400 }],
+    pads: [], barreiras: [], coracoes: [],
+    perigos: [], molas: [{ x: 1250, y: 540 }], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [POR(597, 386, 1, "dourado"), POR(877, 386, 1, "dourado")],
+    zonasEspelho: [ZE(1320, 1000, 1820), ZE(2720, 680, 3060)],
+    prismas: [PRI(1935, 332, "porta3")],
+    bandeira: { x: 3320, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Arena do Reflexo", tema: "arenaReflexo", par: 545, largura: 960, veil: true,
+    plataformas: [
+      P(0, 460, 960, 80), P(400, 364, 160, 20),
+      ESPX(150, 400, 150, "L"), ESPX(660, 400, 150, "R"),
+    ],
+    rota: [0],
+    aneis: [
+      { x: 180, y: 420, respawn: 6 }, { x: 300, y: 420, respawn: 6 }, { x: 440, y: 324, respawn: 6 },
+      { x: 520, y: 324, respawn: 6 }, { x: 660, y: 420, respawn: 6 }, { x: 780, y: 420, respawn: 6 },
+      { x: 480, y: 420, respawn: 6 }, { x: 225, y: 360, respawn: 6 },
+    ],
+    inimigos: [], espinhos: [],
+    checkpoints: [{ x: 60, y: 460 }],
+    pacotes: [
+      { x: 200, y: 420, give: "estrelaguia" },
+    ],
+    placas: [
+      { x: 150, y: 460, texto: "O Reflexo copia-te! Atravessa um portal para o desincronizar — e pisa-o!" },
+    ],
+    dicas: [{ x: 480, y: 300 }, { x: 110, y: 380 }, { x: 850, y: 380 }],
+    pads: [], barreiras: [], coracoes: [{ x: 480, y: 324 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [POR(87, 386, 1, "violeta"), POR(827, 386, 1, "violeta")],
+    zonasEspelho: [], prismas: [],
+    boss9: { x: 480 },
+    bandeira: { x: 905, y: 460 }, inicio: { x: 40, y: 420 },
+  },
 ];
 
 // ---------------- Validação de completabilidade (pura) ----------------
@@ -3258,7 +3552,7 @@ function validateLevel(level) {
   const problems = [];
   const plats = level.plataformas;
   // geometria sã: valores não-finitos quebram colisão e fazem o canvas lançar
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, vinhaG: 1, estacao: 1, concha: 1, tapete: 1, forja: 1, prensa: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, vinhaG: 1, estacao: 1, concha: 1, tapete: 1, forja: 1, prensa: 1, espelho: 1 };
   for (const s of plats) {
     if (![s.x, s.y, s.w, s.h].every(Number.isFinite) || s.w <= 0 || s.h <= 0) {
       problems.push(`plataforma x=${s.x} com geometria não-finita (h=${JSON.stringify(s.h)})`);
@@ -3274,7 +3568,7 @@ function validateLevel(level) {
   const route = level.rota.map((i) => plats[i]);
   for (let i = 0; i < route.length - 1; i++) {
     const need = level.rotaNecessita && level.rotaNecessita[i];
-    if (!bestReach(route[i], route[i + 1], need) && !rampLink(level, route[i], route[i + 1]) && !rampLaunchReach(level, route[i], route[i + 1]) && !swimBridge(level, route[i], route[i + 1]) && !updraftBridge(level, route[i], route[i + 1]) && !(level.moon && moonRouteBridge(level, route[i], route[i + 1])) && !railBridge(level, route[i], route[i + 1])) {
+    if (!bestReach(route[i], route[i + 1], need) && !rampLink(level, route[i], route[i + 1]) && !rampLaunchReach(level, route[i], route[i + 1]) && !swimBridge(level, route[i], route[i + 1]) && !updraftBridge(level, route[i], route[i + 1]) && !(level.moon && moonRouteBridge(level, route[i], route[i + 1])) && !railBridge(level, route[i], route[i + 1]) && !portalBridge(level, route[i], route[i + 1])) {
       problems.push(`salto impossível entre rota ${i} e ${i + 1} (need=${need || "pulo"})`);
     }
     if (need && need !== "spring") {
@@ -3452,7 +3746,7 @@ function validateLevel(level) {
   }
   for (const d of doors) {
     if (!(d.h > maxJumpHeight())) problems.push(`porta de cristal em x=${d.x} saltável (não bloqueia)`);
-    const opened = switches.some((sw) => sw.group === d.group) || targets.some((t) => t.group === d.group);
+    const opened = switches.some((sw) => sw.group === d.group) || targets.some((t) => t.group === d.group) || (level.prismas || []).some((pr) => pr.group === d.group);
     if (!opened) problems.push(`porta de cristal em x=${d.x} sem interruptor nem cristal-alvo que a abra`);
   }
   for (const sw of switches) {
@@ -3715,6 +4009,8 @@ function validateLevel(level) {
   if (level.moon) problems.push(...validateMoon(level));
   if (level.boss8) problems.push(...validateColossus(level));
   if (level.forge) problems.push(...validateForge(level));
+  if (level.boss9) problems.push(...validateReflexo(level));
+  if (level.veil) problems.push(...validateVeil(level));
   return problems;
 }
 
@@ -4972,8 +5268,439 @@ function validateColossus(level) {
   return problems;
 }
 
+// ---------------- Fase 9: grafo de estados do Véu + Reflexo ----------------
+// Nós (segmento × bits de prismas × Estrela Guia × lado do espelho). Arestas:
+// andar/saltar/cair (espelho só sólido com a carta ou no lado «real»), pares
+// de portais, alternar prisma (jogador junto ao prisma ou clone alcançável
+// na cadeia-espelho do estado), ganhar a Estrela Guia junto a um pacote,
+// expirar a carta (cair para o chão seguro por baixo) e a troca de lado do
+// chefe (cai para o chão seguro). Portas de cristal fechadas bloqueiam as
+// arestas que as cruzam sem as saltar. A reversa a partir da bandeira e dos
+// respawns prova que nenhum nó alcançável é armadilha: nenhum portal, clone
+// ou prisma prende o jogador (soft-lock).
+const VEIL_WALKABLE = { solid: 1, movel: 1, gelo: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, vinhaG: 1, estacao: 1, concha: 1, espelho: 1 };
+function veilSegments(level) {
+  // segmentos cortados nas fronteiras das portas e das zonas-espelho: uma
+  // porta fechada parte o chão em duas regiões e o grafo tem de o ver.
+  const cuts = new Set();
+  for (const d of level.plataformas || []) if (d.type === "porta") { cuts.add(d.x); cuts.add(d.x + d.w); }
+  for (const z of level.zonasEspelho || []) { cuts.add(z.x); cuts.add(z.x + z.w); }
+  const segs = [];
+  (level.plataformas || []).forEach((p, pi) => {
+    if (!VEIL_WALKABLE[p.type] || ![p.x, p.y, p.w, p.h].every(Number.isFinite)) return;
+    const rects = gravRects(p);
+    const extremes = rects.length > 1 ? [rects[0], rects[rects.length - 1]] : rects;
+    for (const r of extremes) {
+      const xs = [r.x, r.x + r.w];
+      cuts.forEach((c) => { if (c > r.x && c < r.x + r.w) xs.push(c); });
+      xs.sort((a, b) => a - b);
+      for (let i = 0; i < xs.length - 1; i++) {
+        const x0 = xs[i], x1 = xs[i + 1];
+        if (x1 - x0 < 24) continue;
+        segs.push({ plat: p, pi, side: 1, x: x0, w: x1 - x0, y: r.y, rect: { x: x0, y: r.y, w: x1 - x0, h: r.h } });
+      }
+    }
+  });
+  return segs;
+}
+function veilPrismGroups(level) { // grupos que os prismas alternam (bits do grafo)
+  return [...new Set((level.prismas || []).map((pr) => pr.group))];
+}
+function veilGroupsAt(level, bits) { // estado dos grupos: todos falsos, bits dos prismas por cima
+  const groups = {};
+  for (const pl of level.plataformas || []) if (pl.group) groups[pl.group] = false;
+  for (const pr of level.prismas || []) groups[pr.group] = false;
+  veilPrismGroups(level).forEach((g, i) => { groups[g] = !!(bits & (1 << i)); });
+  return groups;
+}
+function veilSegValid(level, seg, bits, guia, swap) {
+  const pl = seg.plat;
+  if (pl.type === "espelho") return espelhoSolidForPlayer(pl, veilGroupsAt(level, bits), guia === 1, swap, false);
+  if (pl.type === "cristal") return veilGroupsAt(level, bits)[pl.group] === pl.activeWhen;
+  return true;
+}
+function veilFallEdge(level, a, b) {
+  const dy = b.y - a.y;
+  if (dy <= 4 || moonIntervalGap(a, b) > moonFallDrift(dy)) return false;
+  const [c0, c1] = moonGapCols(a, b);
+  for (const p of level.plataformas || []) {
+    if (p === a.plat || p === b.plat || !VEIL_WALKABLE[p.type]) continue;
+    if (p.x >= c1 || p.x + p.w <= c0) continue;
+    if (p.y > a.y + 2 && p.y < b.y - 2) return false;
+  }
+  return true;
+}
+function veilDoorBlocks(level, a, b, bits) { // porta fechada no caminho sem salto que a passe
+  const groups = veilGroupsAt(level, bits);
+  const lo = Math.min(a.x + a.w, b.x + b.w), hi = Math.max(a.x, b.x);
+  for (const d of level.plataformas || []) {
+    if (d.type !== "porta" || groups[d.group]) continue; // aberta não bloqueia
+    if (d.x + d.w <= lo || d.x >= hi) continue; // fora do vão entre os segmentos
+    if (d.y + d.h <= a.y - PHYS.PLAYER_H + 4) continue; // passa-se por baixo
+    if (d.y > a.y - maxJumpHeight() + 6) continue; // salta-se por cima
+    return true;
+  }
+  return false;
+}
+function veilCloneSolid(pl, groups) { // plataformas onde o clone se apoia
+  if (!VEIL_WALKABLE[pl.type]) return false;
+  if (pl.type === "espelho") return espelhoSolidForClone(pl, groups);
+  if (pl.type === "cristal") return groups[pl.group] === pl.activeWhen;
+  return true;
+}
+function veilCloneSpawnPlat(level, zone, groups, entryFeet) { // onde o clone nasce (jogador entra em z.x)
+  const cx = cloneMirrorCx(zone, zone.x + 15);
+  let best = null;
+  for (const pl of level.plataformas || []) {
+    if (!veilCloneSolid(pl, groups) || cx < pl.x - 4 || cx > pl.x + pl.w + 4) continue;
+    if (pl.y < entryFeet - 4) continue; // nasce à altura do jogador e cai
+    if (!best || pl.y < best.y) best = pl;
+  }
+  return best;
+}
+function veilCloneReach(level, zone, bits, entryFeet) { // plataformas que o clone alcança no estado
+  const groups = veilGroupsAt(level, bits);
+  const spawn = veilCloneSpawnPlat(level, zone, groups, entryFeet);
+  const reach = new Set();
+  if (!spawn) return reach;
+  const plats = (level.plataformas || []).filter((pl) => veilCloneSolid(pl, groups));
+  const queue = [spawn]; reach.add(spawn);
+  while (queue.length) {
+    const a = queue.shift();
+    for (const b of plats) {
+      if (reach.has(b)) continue;
+      const ra = { x: a.x, y: a.y, w: a.w }, rb = { x: b.x, y: b.y, w: b.w };
+      const ok = reachGravDir(ra, rb, undefined, 1) || veilFallEdge(level, { plat: a, ...ra }, { plat: b, ...rb });
+      if (ok) { reach.add(b); queue.push(b); }
+    }
+  }
+  return reach;
+}
+function veilPrismPlat(level, pr) { // plataforma onde o prisma assenta
+  return (level.plataformas || []).find((pl) => VEIL_WALKABLE[pl.type] && pr.x >= pl.x - 4 && pr.x <= pl.x + pl.w + 4 && Math.abs(pl.y - pr.y) <= 4) || null;
+}
+function veilPrismPressable(level, pr, seg, bits, guia, swap, entryFeetOf) {
+  // jogador junto ao prisma (de pé ou em salto a partir do segmento)
+  if (pr.x >= seg.x - 24 && pr.x <= seg.x + seg.w + 24 && seg.y <= pr.y + 24 && seg.y >= pr.y - (maxJumpHeight() + 40)) return true;
+  // clone: plataforma do prisma alcançável na cadeia-espelho e jogador na zona
+  const zone = (level.zonasEspelho || []).find((z) => pr.x >= z.x - 4 && pr.x <= z.x + z.w + 4);
+  if (!zone) return false;
+  if (seg.x + seg.w < zone.x || seg.x > zone.x + zone.w) return false; // jogador fora da zona: sem clone
+  const plat = veilPrismPlat(level, pr);
+  if (!plat) return false;
+  const reach = veilCloneReach(level, zone, bits, entryFeetOf(zone));
+  if (!reach.has(plat)) return false;
+  const needCx = cloneMirrorCx(zone, pr.x); // onde o jogador tem de estar para o clone tocar no prisma
+  return needCx >= seg.x - 30 && needCx <= seg.x + seg.w + 30;
+}
+const veilGraphCache = new WeakMap();
+function veilGraph(level) {
+  if (veilGraphCache.has(level)) return veilGraphCache.get(level);
+  const segs = veilSegments(level);
+  const prismGroups = veilPrismGroups(level);
+  const hasSwap = (level.plataformas || []).some((pl) => pl.swapSide);
+  const keyOf = (si, bits, guia, swap) => `s${si}|${bits}|${guia}|${swap}`;
+  const parseKey = (key) => { const [id, bits, guia, swap] = key.split("|"); return { idx: Number(id.slice(1)), bits: Number(bits), guia: Number(guia), swap: Number(swap) }; };
+  const supportSeg = (px, py) => {
+    let best = null;
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      if (px < s.x || px > s.x + s.w || Math.abs(s.y - py) > 26) continue;
+      if (!best || Math.abs(s.y - py) < Math.abs(segs[best].y - py)) best = i;
+    }
+    return best;
+  };
+  const entryFeetOf = (zone) => { const si = supportSeg(zone.x + 15, PHYS.WORLD_H); return si != null ? segs[si].y : 460; };
+  const fallTarget = (seg, bits, guia, swap) => { // segmento seguro por baixo (expiração/troca)
+    let best = null;
+    for (let j = 0; j < segs.length; j++) {
+      if (segs[j].plat === seg.plat || !veilSegValid(level, segs[j], bits, guia, swap)) continue;
+      if (veilFallEdge(level, seg, segs[j]) && !veilDoorBlocks(level, seg, segs[j], bits)) {
+        if (best == null || segs[j].y < segs[best].y) best = j;
+      }
+    }
+    return best;
+  };
+  function neighbors(key) {
+    const { idx, bits, guia, swap } = parseKey(key);
+    const seg = segs[idx];
+    const out = [];
+    const valid = (j, b2, g2, s2) => veilSegValid(level, segs[j], b2, g2, s2);
+    // andar / saltar / cair no mesmo estado
+    for (let j = 0; j < segs.length; j++) {
+      if (j === idx || !valid(j, bits, guia, swap)) continue;
+      const o = segs[j];
+      if (o.plat === seg.plat) { out.push(keyOf(j, bits, guia, swap)); continue; }
+      if (veilDoorBlocks(level, seg, o, bits)) continue;
+      if ((reachGravDir(seg.rect, o.rect, undefined, 1) && !moonJumpBlocked(level, seg, o)) || veilFallEdge(level, seg, o)) out.push(keyOf(j, bits, guia, swap));
+    }
+    // molas: do segmento da mola para os segmentos que ela alcança
+    for (const m of level.molas || []) {
+      if (m.x < seg.x - 10 || m.x > seg.x + seg.w + 10 || Math.abs(m.y - seg.y) > 26) continue;
+      for (let j = 0; j < segs.length; j++) {
+        if (j !== idx && valid(j, bits, guia, swap) && springCanReach(m, segs[j].plat)) out.push(keyOf(j, bits, guia, swap));
+      }
+    }
+    // portais: entrar no par a partir deste segmento
+    for (const p1 of level.portais || []) {
+      if (!portalStandsOn(seg.plat, p1)) continue;
+      const p2 = portalPairOf(level, p1);
+      if (!p2) continue;
+      let landed = false;
+      for (let j = 0; j < segs.length; j++) {
+        if (portalStandsOn(segs[j].plat, p2) && valid(j, bits, guia, swap)) { out.push(keyOf(j, bits, guia, swap)); landed = true; }
+      }
+      if (!landed) { // sair e cair para o segmento seguro por baixo da saída
+        const fake = { plat: null, x: portalCenterX(p2) - 15, w: 30, y: portalExitFeet(p2) };
+        const dy = (j) => segs[j].y - fake.y;
+        for (let j = 0; j < segs.length; j++) {
+          if (valid(j, bits, guia, swap) && dy(j) > 0 && portalCenterX(p2) >= segs[j].x - moonFallDrift(dy(j)) && portalCenterX(p2) <= segs[j].x + segs[j].w + moonFallDrift(dy(j))) out.push(keyOf(j, bits, guia, swap));
+        }
+      }
+    }
+    // alternar prisma (jogador ou clone)
+    (level.prismas || []).forEach((pr) => {
+      const bit = 1 << prismGroups.indexOf(pr.group);
+      if (!veilPrismPressable(level, pr, seg, bits, guia, swap, entryFeetOf)) return;
+      const nb = bits ^ bit;
+      if (valid(idx, nb, guia, swap)) out.push(keyOf(idx, nb, guia, swap));
+      else { const ft = fallTarget(seg, nb, guia, swap); if (ft != null) out.push(keyOf(ft, nb, guia, swap)); }
+    });
+    // ganhar a Estrela Guia junto a um pacote (respawn: sempre disponível)
+    if (guia === 0) {
+      const pack = (level.pacotes || []).some((pk) => pk.give === "estrelaguia" && pk.x >= seg.x - 30 && pk.x <= seg.x + seg.w + 30 && Math.abs(pk.y + 40 - seg.y) <= 70);
+      if (pack) out.push(keyOf(idx, bits, 1, swap));
+    } else {
+      // expirar a carta: fica (se o segmento aguentar) ou cai para chão seguro
+      if (valid(idx, bits, 0, swap)) out.push(keyOf(idx, bits, 0, swap));
+      else { const ft = fallTarget(seg, bits, 0, swap); if (ft != null) out.push(keyOf(ft, bits, 0, swap)); }
+    }
+    // troca de lado do espelho (chefe): o lado fantasma cai para chão seguro
+    if (hasSwap) {
+      const ns = swap ^ 1;
+      if (valid(idx, bits, guia, ns)) out.push(keyOf(idx, bits, guia, ns));
+      else { const ft = fallTarget(seg, bits, guia, ns); if (ft != null) out.push(keyOf(ft, bits, guia, ns)); }
+    }
+    return out;
+  }
+  const startSeg = supportSeg(level.inicio.x + PHYS.PLAYER_W / 2, level.inicio.y + PHYS.PLAYER_H);
+  const flagSeg = supportSeg(level.bandeira.x, level.bandeira.y);
+  const respawnSegs = new Set();
+  if (startSeg != null) respawnSegs.add(startSeg);
+  for (const cp of level.checkpoints || []) { const s = supportSeg(cp.x, cp.y); if (s != null) respawnSegs.add(s); }
+  const adjacency = new Map(), visited = new Set();
+  let startKey = null;
+  if (startSeg != null && veilSegValid(level, segs[startSeg], 0, 0, 0)) {
+    startKey = keyOf(startSeg, 0, 0, 0);
+    const queue = [startKey]; visited.add(startKey);
+    while (queue.length) {
+      const k = queue.shift();
+      const ns = neighbors(k);
+      adjacency.set(k, ns);
+      for (const n of ns) if (!visited.has(n)) { visited.add(n); queue.push(n); }
+    }
+  }
+  const safe = new Set();
+  if (visited.size) {
+    const rev = new Map();
+    for (const [k, ns] of adjacency) for (const n of ns) { if (!rev.has(n)) rev.set(n, []); rev.get(n).push(k); }
+    const queue = [];
+    for (const k of visited) {
+      const p = parseKey(k);
+      if (p.idx === flagSeg || respawnSegs.has(p.idx)) { safe.add(k); queue.push(k); }
+    }
+    while (queue.length) {
+      const k = queue.shift();
+      for (const prev of rev.get(k) || []) if (!safe.has(prev)) { safe.add(prev); queue.push(prev); }
+    }
+  }
+  const traps = [...visited].filter((k) => !safe.has(k));
+  const flagReached = flagSeg != null && [...visited].some((k) => parseKey(k).idx === flagSeg);
+  const graph = { segs, startSeg, flagSeg, respawnSegs, visited, adjacency, safe, traps, flagReached, supportSeg, parseKey, entryFeetOf };
+  veilGraphCache.set(level, graph);
+  return graph;
+}
+function validateVeil(level) {
+  const problems = [];
+  if (!level || !level.veil) return problems;
+  const plats = level.plataformas || [];
+  const walkable = (pl) => VEIL_WALKABLE[pl.type];
+  const teachPts = (level.placas || []).map((pl) => pl.x).concat((level.dicas || []).map((d) => d.x));
+  const taught = (x) => teachPts.some((tx) => Math.abs(tx - x) <= 520);
+  // portais: pares completos, saídas seguras e ensino visual
+  const portais = level.portais || [];
+  for (const po of portais) {
+    if (![po.x, po.y].every(Number.isFinite) || !VEIL.PORTAL_COLORS[po.cor]) { problems.push(`portal em x=${po.x} com geometria ou cor inválida`); continue; }
+    const pair = portalPairOf(level, po);
+    if (!pair) { problems.push(`portal em x=${po.x} sem par`); continue; }
+    if (pair.cor !== po.cor) problems.push(`par de portais em x=${po.x} com cores diferentes`);
+    const stands = plats.some((pl) => walkable(pl) && portalStandsOn(pl, po));
+    if (!stands) {
+      const dy = (pl) => pl.y - portalExitFeet(po);
+      const falls = plats.some((pl) => walkable(pl) && dy(pl) > 0 && portalCenterX(po) >= pl.x - moonFallDrift(dy(pl)) && portalCenterX(po) <= pl.x + pl.w + moonFallDrift(dy(pl)));
+      if (!falls) problems.push(`portal em x=${po.x} sem saída segura (flutua sobre o vazio)`);
+    }
+    const exitBox = { x: po.x, y: po.y, w: VEIL.PORTAL_W, h: VEIL.PORTAL_H };
+    const feet = portalExitFeet(po);
+    if ((level.perigos || []).some((hz) => exitBox.x < hz.x + hz.w && exitBox.x + exitBox.w > hz.x && feet >= hz.y - 6 && feet <= hz.y + hz.h)) {
+      problems.push(`portal em x=${po.x} com saída sobre perigo`);
+    }
+    if ((level.espinhos || []).some((sp) => po.x < sp.x + sp.w && po.x + VEIL.PORTAL_W > sp.x && Math.abs(portalExitFeet(po) - (sp.y + 14)) < 30)) {
+      problems.push(`portal em x=${po.x} com saída sobre espinhos`);
+    }
+  }
+  if (portais.length && !taught(Math.min(...portais.map((po) => po.x)))) problems.push("primeiro portal sem ensino (placa/dica)");
+  if (!(VEIL.PORTAL_CD >= 0.3 && VEIL.PORTAL_CD <= 0.6)) problems.push("arrefecimento de portal fora da faixa justa (0,3–0,6s)");
+  // plataformas-espelho: largas, com grupo e chão seguro por baixo
+  const espelhos = plats.filter((pl) => pl.type === "espelho");
+  for (const s of espelhos) {
+    if (s.w < VEIL.ESPELHO_MIN_W) problems.push(`plataforma-espelho em x=${s.x} estreita demais (${s.w}px)`);
+    if (!s.group) problems.push(`plataforma-espelho em x=${s.x} sem grupo`);
+    const below = plats.some((pl) => pl !== s && walkable(pl) && pl.type !== "espelho" && pl.y > s.y && pl.y <= 560 && pl.x < s.x + s.w && pl.x + pl.w > s.x);
+    if (!below) problems.push(`plataforma-espelho em x=${s.x} sem chão seguro por baixo (a carta expira e o clone cai)`);
+  }
+  if (espelhos.length && !taught(Math.min(...espelhos.map((s) => s.x)))) problems.push("primeira plataforma-espelho sem ensino (placa/dica)");
+  // zonas-espelho: eixo dentro da zona, clone nasce e cadeia alcançável
+  const g = veilGraph(level);
+  for (const z of level.zonasEspelho || []) {
+    if (![z.x, z.w, z.axis].every(Number.isFinite) || z.w < 300) { problems.push(`zona-espelho em x=${z.x} com geometria inválida`); continue; }
+    if (z.axis < z.x || z.axis > z.x + z.w) problems.push(`zona-espelho em x=${z.x} com eixo fora da zona`);
+    if (!veilCloneSpawnPlat(level, z, veilGroupsAt(level, 0), g.entryFeetOf(z))) problems.push(`zona-espelho em x=${z.x}: o clone não tem onde nascer`);
+    if (!taught(z.x)) problems.push(`zona-espelho em x=${z.x} sem ensino (placa/dica)`);
+  }
+  // prismas: assentam numa plataforma, têm efeito e são pressíveis (grafo)
+  for (const pr of level.prismas || []) {
+    if (![pr.x, pr.y].every(Number.isFinite)) { problems.push("prisma com geometria não-finita"); continue; }
+    if (!veilPrismPlat(level, pr)) problems.push(`prisma em x=${pr.x} sem plataforma por baixo`);
+    const effect = espelhos.some((s) => s.group === pr.group) || plats.some((pl) => pl.type === "porta" && pl.group === pr.group);
+    if (!effect) problems.push(`prisma em x=${pr.x} sem plataformas-espelho nem portas do grupo`);
+    const bit = 1 << veilPrismGroups(level).indexOf(pr.group);
+    let toggles = false;
+    for (const [k, ns] of g.adjacency) if (ns.some((n) => (g.parseKey(n).bits & bit) !== (g.parseKey(k).bits & bit))) { toggles = true; break; }
+    if (!toggles) problems.push(`prisma em x=${pr.x} inalcançável (nem jogador nem clone o prime)`);
+  }
+  if ((level.prismas || []).length && !taught(Math.min(...level.prismas.map((pr) => pr.x)))) problems.push("primeiro prisma sem ensino (placa/dica)");
+  // carta Estrela Guia: pacote garantido antes das travessias de espelho da rota
+  const rotaEspelho = (level.rota || []).map((i) => plats[i]).filter((pl) => pl && pl.type === "espelho");
+  if (rotaEspelho.length) {
+    const first = Math.min(...rotaEspelho.map((pl) => pl.x));
+    if (!(level.pacotes || []).some((pk) => pk.give === "estrelaguia" && pk.x < first)) {
+      problems.push("travessia de plataformas-espelho sem pacote de Estrela Guia antes");
+    }
+    if (!(VEIL.GUIA_TIME >= 5)) problems.push("Estrela Guia curta demais para atravessar");
+    if (!(VEIL.GUIA_WARN >= 1.0)) problems.push("Estrela Guia sem aviso de expiração generoso");
+  }
+  // anéis do clone: alcançáveis a partir da cadeia-espelho em algum estado
+  const allBits = [];
+  for (let b = 0; b < (1 << veilPrismGroups(level).length); b++) allBits.push(b);
+  for (const r of level.aneis || []) {
+    if (!r.mirror) continue;
+    const zone = zoneAt(level, r.x);
+    if (!zone) { problems.push(`anel espelho em x=${r.x} fora de zona-espelho`); continue; }
+    const ok = allBits.some((b) => [...veilCloneReach(level, zone, b, g.entryFeetOf(zone))]
+      .some((pl) => r.x >= pl.x - 60 && r.x <= pl.x + pl.w + 60 && r.y >= pl.y - 170 && r.y <= pl.y + 10));
+    if (!ok) problems.push(`anel espelho em x=${r.x} inalcançável pelo clone`);
+  }
+  // sentinelas: dentro de zona, distração alcançável, sem bloquear a rota
+  for (const e of level.inimigos || []) {
+    if (e.tipo !== "sentinela") continue;
+    const cx = e.x + VEIL.SENTINEL_W / 2;
+    const zone = zoneAt(level, cx);
+    if (!zone) { problems.push(`sentinela em x=${e.x} fora de zona-espelho (o clone nunca a distrai)`); continue; }
+    if (VEIL.SENTINEL_TELE < 0.9) problems.push(`sentinela em x=${e.x} com telegrafia curta demais (${VEIL.SENTINEL_TELE}s)`);
+    const mirrorCx = cloneMirrorCx(zone, cx);
+    const distract = allBits.some((b) => [...veilCloneReach(level, zone, b, g.entryFeetOf(zone))]
+      .some((pl) => pl.x - VEIL.SENTINEL_RANGE <= mirrorCx && mirrorCx <= pl.x + pl.w + VEIL.SENTINEL_RANGE));
+    if (!distract) problems.push(`sentinela em x=${e.x} sem distração alcançável pelo clone`);
+    const under = plats.filter((pl) => walkable(pl) && cx >= pl.x && cx <= pl.x + pl.w && pl.y > e.y).sort((a, b) => a.y - b.y)[0];
+    if (under) {
+      if (under.y - (e.y + VEIL.SENTINEL_H + VEIL.SENTINEL_BOB) < PHYS.PLAYER_H + 8) problems.push(`sentinela em x=${e.x} bloqueia a rota (não dá para passar por baixo)`);
+      if (!(under.y - maxJumpHeight() < e.y + VEIL.SENTINEL_H - 10)) problems.push(`sentinela em x=${e.x} alta demais para pisar`);
+    }
+  }
+  // grafo: rota completa, checkpoints alcançáveis e zero armadilhas
+  if (g.startSeg == null) problems.push("início sem superfície de apoio no grafo do véu");
+  if (g.flagSeg == null) problems.push("bandeira sem superfície de apoio no grafo do véu");
+  if (g.startSeg != null && !g.flagReached) problems.push("grafo do véu: bandeira inalcançável a partir do início");
+  for (const cp of level.checkpoints || []) {
+    const si = g.supportSeg(cp.x, cp.y);
+    if (si == null) { problems.push(`checkpoint em x=${cp.x} sem apoio no grafo do véu`); continue; }
+    if (![...g.visited].some((k) => g.parseKey(k).idx === si)) problems.push(`checkpoint em x=${cp.x} inalcançável no grafo do véu`);
+  }
+  g.traps.slice(0, 3).forEach((k) => {
+    const p = g.parseKey(k);
+    problems.push(`grafo do véu: armadilha de estado em x=${g.segs[p.idx].x} (prismas ${p.bits}, guia ${p.guia}) sem caminho para a bandeira nem respawn`);
+  });
+  if (g.traps.length > 3) problems.push(`grafo do véu: ${g.traps.length} nós em armadilha de estado no total`);
+  return problems;
+}
+// Validação d'O Reflexo: desincronia sempre alcançável por portal, janela
+// >= 3,4s, ecos telegrafados >= 0,9s com vão seguro (saltável / refúgios),
+// troca de lado com aviso >= 1s e plataformas seguras dos dois lados, pacote
+// de Estrela Guia garantido por ciclo e uma só aceleração.
+function validateReflexo(level) {
+  const problems = [];
+  if (!level) return problems;
+  if (!level.boss9) { problems.push("arena do Reflexo sem boss9"); return problems; }
+  const plats = level.plataformas || [];
+  const floor = plats.find((pl) => pl.y === REFLEXO.FLOOR_Y && pl.x <= 0 && pl.x + pl.w >= level.largura);
+  if (!floor) { problems.push("arena do reflexo sem chão completo"); return problems; }
+  const center = plats.find((pl) => Math.abs(pl.y - REFLEXO.CENTER_Y) <= 4 && pl.w >= 120 && 480 >= pl.x && 480 <= pl.x + pl.w);
+  if (!center) problems.push("arena do reflexo sem estrado central");
+  else if (REFLEXO.FLOOR_Y - center.y > maxJumpHeight() - 30) problems.push("estrado central inalcançável do chão");
+  const sides = { L: null, R: null };
+  for (const pl of plats) if (pl.swapSide) sides[pl.swapSide] = pl;
+  if (!sides.L || !sides.R) problems.push("arena do reflexo sem as 2 plataformas laterais da troca de lado");
+  for (const side of ["L", "R"]) {
+    const pl = sides[side];
+    if (!pl) continue;
+    if (Math.abs(pl.y - REFLEXO.SIDE_Y) > 4 || pl.w < 100) problems.push(`plataforma lateral ${side} do reflexo fora do sítio ou estreita`);
+    if (REFLEXO.FLOOR_Y - pl.y > maxJumpHeight() - 30) problems.push(`plataforma lateral ${side} inalcançável do chão`);
+    if (center && !canReach(pl, center)) problems.push(`do lado ${side} não se alcança o estrado central`);
+  }
+  // portais: par completo sobre o chão (desincronia sempre alcançável)
+  const portais = level.portais || [];
+  if (portais.length !== 2 || portais[0].pair !== portais[1].pair) problems.push("arena do reflexo sem o par de portais");
+  for (const po of portais) {
+    if (!portalStandsOn(floor, po)) problems.push(`portal em x=${po.x} não assenta no chão da arena`);
+    if (!REFLEXO.PORTAL_X.some((px) => Math.abs(portalCenterX(po) - px) <= 30)) problems.push(`portal em x=${po.x} fora das posições da arena`);
+  }
+  // pisada: do estrado e do chão, com margem
+  if (center && REFLEXO.FLOOR_Y - (center.y - REFLEXO.H) > maxJumpHeight() - 8) problems.push("reflexo atordoado inalcançável do chão");
+  if (REFLEXO.STOMP_PAD < 8) problems.push("margem de pisada do reflexo pequena demais");
+  if (!((REFLEXO.BOUNCE * REFLEXO.BOUNCE) / (2 * PHYS.GRAV) > 50)) problems.push("bounce da pisada no reflexo fraco demais");
+  // janelas e telegrafias de justiça
+  if (REFLEXO.OPEN_TIME < 3.4) problems.push(`janela do reflexo curta demais (${REFLEXO.OPEN_TIME}s)`);
+  if (REFLEXO.ECHO_TELE < 0.9) problems.push(`eco do reflexo com telegrafia curta demais (${REFLEXO.ECHO_TELE}s)`);
+  if (REFLEXO.ECHO_DELAY < REFLEXO.ECHO_TELE + 0.05) problems.push("eco do reflexo sem tempo de telegrafia");
+  if (REFLEXO.SWAP_WARN < 1.0) problems.push(`troca de lado do reflexo com aviso curto demais (${REFLEXO.SWAP_WARN}s)`);
+  if (REFLEXO.HP !== 5) problems.push(`reflexo com HP != 5 (${REFLEXO.HP})`);
+  if (!(reflexoPhase(5) === 0 && reflexoPhase(3) === 0 && reflexoPhase(2) === 1 && reflexoPhase(1) === 1)) problems.push("reflexo com mais de uma aceleração");
+  if (!(REFLEXO.MIRROR_SPEED_FAST < PHYS.SPEED)) problems.push("reflexo espelha mais rápido que a Faísca corre");
+  // dash ecoado: saltável por cima e com refúgios (plataformas laterais/estrado)
+  const airtime = jumpRange(0) / PHYS.SPEED;
+  if (!(reflexoDashCrossTime() < airtime * 0.7)) problems.push("dash do reflexo rápido demais para saltar");
+  if (!(maxJumpHeight() > REFLEXO.H + 30)) problems.push("dash do reflexo não saltável por cima");
+  // pacote de Estrela Guia garantido por ciclo sobre o chão
+  if (!(level.pacotes || []).some((pk) => pk.give === "estrelaguia")) problems.push("arena do reflexo sem pacote de Estrela Guia");
+  for (const px of REFLEXO.PORTAL_X) {
+    if (!plats.some((pl) => pl.y === REFLEXO.FLOOR_Y && px >= pl.x && px <= pl.x + pl.w)) problems.push(`pacote de ciclo do reflexo em x=${px} fora do chão`);
+  }
+  // anéis com respawn junto aos portais e ao estrado
+  const respawnRings = (level.aneis || []).filter((r) => r.respawn > 0);
+  if (respawnRings.length < 6) problems.push(`arena do reflexo com poucos anéis com respawn (${respawnRings.length})`);
+  if (respawnRings.filter((r) => REFLEXO.PORTAL_X.some((px) => Math.abs(r.x - px) <= 120)).length < 2) problems.push("anéis com respawn junto aos portais insuficientes");
+  if (respawnRings.filter((r) => Math.abs(r.x - 480) <= 120).length < 2) problems.push("anéis com respawn junto ao estrado insuficientes");
+  if (!(level.checkpoints || []).some((c) => Math.abs(c.y - REFLEXO.FLOOR_Y) <= 26 && c.x >= floor.x && c.x <= floor.x + floor.w)) {
+    problems.push("arena do reflexo sem checkpoint seguro no chão");
+  }
+  const teach = (level.placas || []).some((s) => Math.abs(s.x - 480) <= 460);
+  if (!teach) problems.push("arena do reflexo sem placa de ensino");
+  return problems;
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments, NATURE, TREE, vinePeriod, vineStateAt, vineGrow01, vineRectAt, vineSpeed, vineHoldStart, vineCrossTime, nextSeason, seedHop, treePhase, treeSeasonAttack, validateTree, LEVI, leviPhase, leviJetFlightTime, leviJetVelocity, leviJetTargetX, leviHeadBox, validateLeviathan, VG, VO, EST, MOON, gravZoneAt, zoneSwitched, zoneSign, resolveGravSign, gravStepVy, jumpVelocity, jumpCutVy, glideClampVy, coyoteStarts, bounceVy, landingY, headBumpY, sideExempt, stompHit, surfacePlatY, resizedY, outOfWorld, tideSurfaceAt, tideStateAt, tidePeriodOf, tideRiseSpeed, tideZoneAt, tideCurrentAt, medusaTopAt, medusaVMax, medusaXAt, medusaBoxAt, zoneBaseSign, gravZoneOnlySign, gravApplyDecision, gravSwitchBox, canReachGrav, bestReachGrav, validateMoon, CON, FORGE, COLOSSUS, validateForge, validateColossus, forgeGraph, forgeSegments, railBridge, railEntryOk, railExitOk, beltSpeedOf, beltPushOf, pressPeriod, pressStateAt, pressDropAt, pressHeadRectAt, pressRestRect, pressSafeWindow, pressCrossTime, platePeriod, plateStateAt, plateHeat01, plateCrossTime, plateBucketAt, plateHotInBucket, railLen, railPointAt, railClosestS, railDistTo, railSpeedOf, lunarScale, lunarStepVy, lunarJumpHeight, colossusPhase, colossusFistTargetX, colossusSparkTargetX, colossusCoreBox, colossusBellowsBox, colossusSparkFallTime, TAP, FORJA, PRESS, P };
+  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments, NATURE, TREE, vinePeriod, vineStateAt, vineGrow01, vineRectAt, vineSpeed, vineHoldStart, vineCrossTime, nextSeason, seedHop, treePhase, treeSeasonAttack, validateTree, LEVI, leviPhase, leviJetFlightTime, leviJetVelocity, leviJetTargetX, leviHeadBox, validateLeviathan, VG, VO, EST, MOON, gravZoneAt, zoneSwitched, zoneSign, resolveGravSign, gravStepVy, jumpVelocity, jumpCutVy, glideClampVy, coyoteStarts, bounceVy, landingY, headBumpY, sideExempt, stompHit, surfacePlatY, resizedY, outOfWorld, tideSurfaceAt, tideStateAt, tidePeriodOf, tideRiseSpeed, tideZoneAt, tideCurrentAt, medusaTopAt, medusaVMax, medusaXAt, medusaBoxAt, zoneBaseSign, gravZoneOnlySign, gravApplyDecision, gravSwitchBox, canReachGrav, bestReachGrav, validateMoon, CON, FORGE, COLOSSUS, validateForge, validateColossus, forgeGraph, forgeSegments, railBridge, railEntryOk, railExitOk, beltSpeedOf, beltPushOf, pressPeriod, pressStateAt, pressDropAt, pressHeadRectAt, pressRestRect, pressSafeWindow, pressCrossTime, platePeriod, plateStateAt, plateHeat01, plateCrossTime, plateBucketAt, plateHotInBucket, railLen, railPointAt, railClosestS, railDistTo, railSpeedOf, lunarScale, lunarStepVy, lunarJumpHeight, colossusPhase, colossusFistTargetX, colossusSparkTargetX, colossusCoreBox, colossusBellowsBox, colossusSparkFallTime, TAP, FORJA, PRESS, P, VEIL, REFLEXO, portalPairOf, portalCenterX, portalExitFeet, portalStandsOn, portalCorrect, portalBridge, zoneAt, cloneMirrorCx, espelhoGroupActive, espelhoSolidForPlayer, espelhoSolidForClone, prismBox, sentinelDistracted, reflexoPhase, reflexoMirrorCx, reflexoStompBox, reflexoDashCrossTime, veilGraph, validateVeil, validateReflexo, veilSegments, veilCloneReach, veilGroupsAt, ESP, ESPX, POR, ZE, PRI };
 }
 
 /* ============================================================
@@ -5095,6 +5822,14 @@ if (typeof document !== "undefined") {
     slam: () => { beep(80, 0.24, "sine", 0.1, 45); beep(160, 0.12, "square", 0.05, 90); },
     sparkWarn: () => { beep(1568, 0.09, "square", 0.03, 2093); setTimeout(() => beep(1568, 0.09, "square", 0.03, 2093), 130); },
     rail: () => beep(1046, 0.12, "sine", 0.04, 1568),
+    portal: () => { beep(660, 0.16, "sine", 0.05, 1320); setTimeout(() => beep(990, 0.18, "sine", 0.045, 1980), 60); },
+    prism: () => { beep(1174, 0.14, "triangle", 0.05, 1568); setTimeout(() => beep(1568, 0.16, "sine", 0.04, 2093), 70); },
+    guia: () => { beep(784, 0.2, "sine", 0.05, 1174); setTimeout(() => beep(1174, 0.24, "sine", 0.045, 1760), 90); },
+    guiaWarn: () => beep(1046, 0.1, "sine", 0.035, 932),
+    desync: () => { beep(523, 0.2, "sawtooth", 0.045, 262); setTimeout(() => beep(784, 0.16, "sine", 0.05, 1174), 110); },
+    echoWarn: () => beep(880, 0.09, "square", 0.03, 1174),
+    swapWarn: () => { beep(659, 0.12, "sine", 0.05, 988); setTimeout(() => beep(659, 0.12, "sine", 0.05, 988), 150); },
+    shield: () => beep(440, 0.1, "square", 0.04, 330),
   };
 
   // ---------- estado ----------
@@ -5102,10 +5837,11 @@ if (typeof document !== "undefined") {
     screen: "menu", levelIdx: 0, level: null,
     player: null, cam: { x: 0, y: 0 }, time: 0, ringsGot: 0,
     hand: [], cardCd: 0, tempPlats: [], particles: [], keys: {}, paused: false,
-    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, tree: null, leviathan: null, colossus: null, rainT: 0, lumeT: 0, bloomT: 0, anchorT: 0, lunarT: 0, finished: false, shake: 0, shakeMag: 0,
+    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, tree: null, leviathan: null, colossus: null, reflexo: null, rainT: 0, lumeT: 0, bloomT: 0, anchorT: 0, lunarT: 0, guiaT: 0, clone: null, portalCd: 0, finished: false, shake: 0, shakeMag: 0,
   };
   window.__cc = G; // gancho de testes (harness lê o estado do jogo)
   G.startLevel = startLevel; // gancho de testes: entrar em níveis ainda fora da cadeia (Fase 7, etapa 5)
+  G.reloadSave = () => { try { save = normalizeSave(JSON.parse(localStorage.getItem(SAVE_KEY) || "{}")); } catch (e) {} }; // gancho de testes: recarregar o save do armazenamento
 
   function cloneLevel(idx) {
     const L = JSON.parse(JSON.stringify(LEVELS[idx]));
@@ -5116,6 +5852,7 @@ if (typeof document !== "undefined") {
       if (e.tipo === "brasaviva") { e.state = "pausa"; e.t = (e.x % 53) / 53 * FIRE.EMBERLING_PAUSE; e.py = e.y; e.vx = 0; e.vy = 0; e.hopT = 0; e.hopGrav = 0; e.trailT = 0; }
       if (e.tipo === "eco") { e.w = 30; e.h = 30; e.py = e.y; e.spawnT = 0; e.t = (e.x % 61) / 61 * 6.28; }
       if (e.tipo === "semente") { e.state = "pausa"; e.t = (e.x % 47) / 47 * NATURE.SEED_PAUSE; e.py = e.y; e.vx = 0; e.vy = 0; e.hopT = 0; e.hopGrav = 0; }
+      if (e.tipo === "sentinela") { e.w = VEIL.SENTINEL_W; e.h = VEIL.SENTINEL_H; e.py = e.y; e.t = (e.x % 41) / 41 * 6.28; e.vuln = false; e.teleT = 0; e.graceT = 0; e.lungeT = 0; }
     });
     L.pacotes.forEach((p) => (p.cd = 0));
     L.coracoes.forEach((c) => (c.got = false));
@@ -5186,6 +5923,23 @@ if (typeof document !== "undefined") {
     L._presses = L.plataformas.filter((pl) => pl.type === "prensa");
     L._presses.forEach((pr) => { pr.y0 = pr.y; pr.dyStep = 0; pr._state = pressStateAt(pr, 0); });
     L._railes = L.railes;
+    // Fase 9: portais, zonas-espelho, prismas e plataformas-espelho (defaults
+    // seguros nos níveis antigos). Os grupos dos prismas entram em _groups;
+    // as plataformas-espelho saem dos sólidos do jogador até a Estrela Guia
+    // (updateVeil gere `gone` por frame: grupo + carta + «pegajosa»).
+    L.portais = L.portais || []; L.zonasEspelho = L.zonasEspelho || []; L.prismas = L.prismas || [];
+    L._portais = L.portais; L._zonas = L.zonasEspelho; L._prismas = L.prismas;
+    L._prismas.forEach((pr) => { pr.cd = 0; pr.touching = false; });
+    for (const pr of L._prismas) L._groups[pr.group] = false;
+    L._espelhos = L.plataformas.filter((pl) => pl.type === "espelho");
+    for (const s of L._espelhos) {
+      if (!(s.group in L._groups)) L._groups[s.group] = false;
+      s._groupActive = espelhoGroupActive(s, L._groups);
+      s._sticky = false;
+      s.gone = !espelhoSolidForPlayer(s, L._groups, false, 0, false); // sem Estrela Guia, o espelho não segura a Faísca
+    }
+    L._swapSide = 0; // arena do Reflexo: lado «real» inicial (esquerdo)
+    if (L._espelhos.length) L._hasGone = true;
     return L;
   }
 
@@ -5213,8 +5967,9 @@ if (typeof document !== "undefined") {
       rail: null, railCd: 0, _railMoved: false,
     };
     G.cam.x = 0;
-    G.finished = false; G.shake = 0; G.rainT = 0; G.lumeT = 0; G.bloomT = 0; G.anchorT = 0; G.leviathan = null; G.colossus = null; G.lunarT = 0;
-    G._anchorJustOn = false; G._anchorWarned = false; G._lunarGrace = false; G._lunarWarned = false;
+    G.finished = false; G.shake = 0; G.rainT = 0; G.lumeT = 0; G.bloomT = 0; G.anchorT = 0; G.leviathan = null; G.colossus = null; G.reflexo = null; G.lunarT = 0;
+    G.guiaT = 0; G.clone = null; G.portalCd = 0; G._portalUsed = false;
+    G._anchorJustOn = false; G._anchorWarned = false; G._lunarGrace = false; G._lunarWarned = false; G._guiaWarned = false;
     G.player.grav = resolveGravSign(G.level, G.player, G); // sinal resolvido no ponto de spawn
     G.player._prevZoneSign = gravZoneOnlySign(G.level, G.player);
     G.boss = null;
@@ -5229,6 +5984,8 @@ if (typeof document !== "undefined") {
     if (G.leviathan) leviathanCyclePack();
     G.colossus = G.level.boss8 ? makeColossus() : null;
     if (G.colossus) colossusCyclePack();
+    G.reflexo = G.level.boss9 ? makeReflexo() : null;
+    if (G.reflexo) reflexoCyclePack();
     if (G.level.boss) {
       G.boss = makeBoss(G.level.boss);
       const fl = G.level.plataformas.find((pl) => pl.x === 0 && pl.x + pl.w >= G.level.largura);
@@ -5324,6 +6081,11 @@ if (typeof document !== "undefined") {
       G._lunarGrace = false; G._lunarWarned = false;
       sfx.luar();
       burst(p.x + p.w / 2, p.y + p.h / 2, "#dfe9ff", 12, "spark");
+    } else if (id === "estrelaguia") {
+      G.guiaT = VEIL.GUIA_TIME; // plataformas-espelho sólidas 6s + portal certo dourado
+      G._guiaWarned = false;
+      sfx.guia();
+      burst(p.x + p.w / 2, p.y + p.h / 2, "#f2c94c", 14, "star");
     } else if (id === "bandeira") { p.shield = true; }
     G.hand.splice(i, 1);
     G.hand.push(drawCard());
@@ -5386,6 +6148,14 @@ if (typeof document !== "undefined") {
       G.leviathan.state = "submerso"; G.leviathan.t = 1.2; G.leviathan.jets = [];
       G.leviathan.headY = LEVI.WATER_Y + 40;
     }
+    // arena do Reflexo: respawn limpo (espelha de novo, sem ecos nem dash)
+    if (G.reflexo && !G.reflexo.dead) {
+      G.reflexo.state = "espelha"; G.reflexo.echoes = []; G.reflexo.dashT = 0;
+      G.reflexo.x = reflexoMirrorCx(p.spawn.x + p.w / 2) - REFLEXO.W / 2;
+      G.reflexo.y = REFLEXO.FLOOR_Y - REFLEXO.H; G.reflexo.vx = 0; G.reflexo.vy = 0;
+      G.reflexo.surgeT = REFLEXO.SURGE_PERIOD;
+    }
+    G.clone = null; G.portalCd = 0; // o clone reforma na zona; portais livres
     p.grav = resolveGravSign(G.level, p, G); // sinal resolvido no ponto de spawn
     p._prevZoneSign = gravZoneOnlySign(G.level, p); p._gravPending = false; p._pendingSign = null;
     G.cam.x = Math.max(0, p.x - VW / 2);
@@ -5457,6 +6227,7 @@ if (typeof document !== "undefined") {
     if (G.screen !== "game" || G.paused) return;
     const p = G.player, L = G.level;
     G.time += dt;
+    p._jumpedNow = false;
     if (G.shake > 0) G.shake -= dt;
     if (G.cardCd > 0) G.cardCd -= dt;
     if (p.invuln > 0) p.invuln -= dt;
@@ -5511,6 +6282,12 @@ if (typeof document !== "undefined") {
     }
     G.tempPlats = G.tempPlats.filter((t) => (t.ttl -= dt) > 0);
     if (G.lumeT > 0) G.lumeT -= dt; // Lume (carta): luz intensa temporária
+    if (G.guiaT > 0) { // Estrela Guia (Fase 9): espelhos sólidos; pisca antes de expirar
+      G.guiaT -= dt;
+      if (G.guiaT <= VEIL.GUIA_WARN && G.guiaT > 0 && !G._guiaWarned) { G._guiaWarned = true; sfx.guiaWarn(); }
+      if (G.guiaT < 0) G.guiaT = 0;
+    }
+    if (G.portalCd > 0) G.portalCd -= dt;
     // chuva (carta): apaga cortinas/escudo da fénix e arrefece a lava em crosta
     if (G.rainT > 0) {
       G.rainT -= dt;
@@ -5714,7 +6491,7 @@ if (typeof document !== "undefined") {
       burst(p.x + p.w / 2, Math.min(p.y + p.h, z.y + 8), "#bfe8ff", 5);
     } else if (!p.charging && p.buffer > 0 && (p.onGround || p.coyote > 0)) {
       p.vy = jumpVelocity(p.grav, p.onRamp && p.grav > 0 ? launchBoost(p.vx, p.onRamp) : 0); // rampa a subir lança (só gravidade normal)
-      p.onGround = false; p.coyote = 0; p.buffer = 0; p.squash = -0.14; sfx.jump();
+      p.onGround = false; p.coyote = 0; p.buffer = 0; p.squash = -0.14; sfx.jump(); p._jumpedNow = true; // o clone espelha este pulo (Fase 9)
       dust(p.x + p.w / 2, p.grav < 0 ? p.y : p.y + p.h, 4, p.grav);
     }
 
@@ -5836,9 +6613,9 @@ if (typeof document !== "undefined") {
     for (const pad of L.pads) {
       if (overlap(p, { x: pad.x, y: pad.y, w: pad.w, h: 10 })) { p.boostT = 0.8; p.vx = PHYS.SPEED * 1.7; }
     }
-    // anéis
+    // anéis (os espelhados são do clone: updateVeil trata deles)
     for (const r of L.aneis) {
-      if (!r.got && Math.abs(p.x + p.w / 2 - r.x) < 26 && Math.abs(p.y + p.h / 2 - r.y) < 30) {
+      if (!r.got && !r.mirror && Math.abs(p.x + p.w / 2 - r.x) < 26 && Math.abs(p.y + p.h / 2 - r.y) < 30) {
         r.got = true; p.rings += 1;
         if (!r.counted) { r.counted = true; G.ringsGot += 1; } // respawn não infla as estrelas
         if (r.respawn) r.respawnT = r.respawn;
@@ -5869,6 +6646,7 @@ if (typeof document !== "undefined") {
           if (G.tree && G.tree.cyclePack === pk) G.tree.cyclePack = null;
           if (G.leviathan && G.leviathan.cyclePack === pk) G.leviathan.cyclePack = null;
           if (G.colossus && G.colossus.cyclePack === pk) G.colossus.cyclePack = null;
+          if (G.reflexo && G.reflexo.cyclePack === pk) G.reflexo.cyclePack = null;
         }
       }
     }
@@ -5994,6 +6772,30 @@ if (typeof document !== "undefined") {
         }
         continue;
       }
+      if (e.tipo === "sentinela") { // Sentinela do Véu: flutua junto ao espelho; só pisável distraída pelo clone
+        e.t += dt;
+        e.py = e.y + Math.sin(G.time * 1.8 + e.t) * VEIL.SENTINEL_BOB;
+        const distracted = !!(G.clone && G.clone.active && sentinelDistracted(L, e, G.clone.x + G.clone.w / 2));
+        if (distracted) {
+          e.teleT += dt; e.graceT = VEIL.SENTINEL_GRACE;
+          if (e.teleT >= VEIL.SENTINEL_TELE && !e.vuln) { e.vuln = true; sfx.echoWarn(); burst(e.x + e.w / 2, e.py, "#e8eefc", 6, "spark"); }
+        } else {
+          e.graceT -= dt;
+          if (e.graceT <= 0) { e.vuln = false; e.teleT = 0; }
+        }
+        if (overlap(p, { x: e.x, y: e.py, w: e.w, h: e.h })) {
+          const stomp = stompHit(p, { y: e.py, h: e.h }, p.grav, 40, 22);
+          const dashKill = p.dashT > 0 || p.surgeT > 0 || p.glideDashT > 0 || p.form === "fogo" || p.form === "grande";
+          if (e.vuln && (stomp || dashKill)) {
+            e.dead = true; e.dying = 0.45; sfx.stomp(); burst(e.x + e.w / 2, e.py + 10, "#e8eefc", 8, "star");
+            if (stomp) p.vy = bounceVy(560, p.grav);
+          } else if (stomp) { // escudo do véu: ricochete sem dano (ensina a distração)
+            p.vy = bounceVy(560, p.grav); sfx.shield();
+            burst(e.x + e.w / 2, e.py + 4, "#cfd8e8", 5, "spark");
+          } else hurt(e.x + e.w / 2);
+        }
+        continue;
+      }
       e.x += e.dir * 70 * dt;
       if (e.x > e.x0 + e.alcance) e.dir = -1;
       if (e.x < e.x0 - e.alcance) e.dir = 1;
@@ -6014,6 +6816,8 @@ if (typeof document !== "undefined") {
     // lua (Fase 7): cristais de gravidade, medusas e correntes de maré
     updateMoon(dt);
     updateForge(dt);
+    // véu (Fase 9): portais, clone espelhado, prismas e sentinelas
+    updateVeil(dt);
     // espinhos
     for (const s of L.espinhos) {
       if (overlap(p, { x: s.x + 4, y: s.y + 6, w: s.w - 8, h: 12 })) hurt(s.x + s.w / 2);
@@ -6061,9 +6865,10 @@ if (typeof document !== "undefined") {
     updateTree(dt);
     updateLeviathan(dt);
     updateColossus(dt);
+    updateReflexo(dt);
     // bandeira final (nas arenas, só depois de o chefe cair)
     if (Math.abs(p.x + p.w / 2 - L.bandeira.x) < 30 && Math.abs(p.y + p.h - L.bandeira.y) < 170) {
-      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead))) { finishLevel(); return; }
+      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead)) && (!L.boss9 || (G.reflexo && G.reflexo.dead))) { finishLevel(); return; }
     }
     // caiu
     if (outOfWorld(p)) respawn(true); // caiu para baixo ou para cima (WORLD_TOP)
@@ -6779,6 +7584,13 @@ if (typeof document !== "undefined") {
       if (s.gone && G.player && G.player.standing === s) { G.player.standing = null; G.player.onGround = false; }
       burst(s.x + s.w / 2, s.y + 6, value ? "#8be9ff" : "#b39ddb", 6, "spark");
     }
+    // Fase 9: plataformas-espelho do grupo alternam de conjunto (o `gone` final
+    // depende também da Estrela Guia — updateVeil recalcula-o por frame)
+    for (const s of L._espelhos || []) {
+      if (s.group !== group) continue;
+      s._groupActive = espelhoGroupActive(s, L._groups);
+      burst(s.x + s.w / 2, s.y + 6, s._groupActive ? "#e8eefc" : "#8a7bb8", 6, "spark");
+    }
     G._sc = null; // sólidos mudaram
   }
   function switchBox(sw) { return { x: sw.x - 18, y: sw.y - 46, w: 36, h: 46 }; }
@@ -7157,6 +7969,117 @@ if (typeof document !== "undefined") {
     }
   }
 
+  // ---------- véu (Fase 9): portais, clone espelhado e prismas ----------
+  function cloneSolids() { // plataformas onde o clone se apoia (espelho ativo + sólidos)
+    return G.level.plataformas.filter((pl) => veilCloneSolid(pl, G.level._groups));
+  }
+  function updateVeil(dt) {
+    const L = G.level, p = G.player;
+    if (!L._portais) return;
+    // plataformas-espelho: sólido p/ a Faísca = grupo ativo + (Estrela Guia ou
+    // «pegajosa» sob os pés — expirar nunca larga o jogador a meio do passo)
+    for (const s of L._espelhos || []) {
+      s._sticky = p.standing === s;
+      const solid = espelhoSolidForPlayer(s, L._groups, G.guiaT > 0, L._swapSide, s._sticky);
+      if (s.gone === solid) { s.gone = !solid; G._sc = null; }
+    }
+    // portais: entrar num sai no par da mesma cor, velocidade preservada
+    G._portalUsed = false;
+    if (G.portalCd <= 0) {
+      for (const po of L._portais) {
+        const box = { x: po.x + VEIL.PORTAL_INSET, y: po.y + 8, w: VEIL.PORTAL_W - VEIL.PORTAL_INSET * 2, h: VEIL.PORTAL_H - 8 };
+        if (!overlap(p, box)) continue;
+        const pair = portalPairOf(L, po);
+        if (!pair) break;
+        burst(portalCenterX(po), po.y + VEIL.PORTAL_H / 2, VEIL.PORTAL_COLORS[po.cor], 10, "spark");
+        p.x = portalCenterX(pair) - p.w / 2;
+        p.y = portalExitFeet(pair) - p.h;
+        p.standing = null; p.onGround = false; p.rail = null;
+        G.portalCd = VEIL.PORTAL_CD;
+        G._portalUsed = true; // o Reflexo desincroniza (updateReflexo)
+        G.cam.x = Math.max(0, Math.min(L.largura - VW, p.x + p.w / 2 - VW / 2));
+        sfx.portal();
+        burst(portalCenterX(pair), pair.y + VEIL.PORTAL_H / 2, VEIL.PORTAL_COLORS[pair.cor], 10, "spark");
+        break;
+      }
+    }
+    // clone espelhado (prime prismas e apanha anéis do lado dele)
+    updateClone(dt);
+    // prismas: jogador ou clone prime (só ao entrar; arrefecimento curto)
+    for (const pr of L._prismas) {
+      if (pr.cd > 0) pr.cd -= dt;
+      const box = prismBox(pr);
+      const touching = overlap(p, box) || !!(G.clone && G.clone.active && overlap(G.clone, box));
+      if (touching && !pr.touching && pr.cd <= 0) {
+        pr.cd = VEIL.PRISM_CD;
+        applyGroup(pr.group, !L._groups[pr.group]);
+        sfx.prism();
+        burst(pr.x, pr.y - 26, L._groups[pr.group] ? "#e8eefc" : "#b06ae0", 10, "star");
+      }
+      pr.touching = touching;
+    }
+  }
+  function updateClone(dt) {
+    const L = G.level, p = G.player;
+    const pcx = p.x + p.w / 2;
+    const zone = zoneAt(L, pcx);
+    let c = G.clone;
+    if (!zone) { // fora da zona: dissolve-se sem penalização
+      if (c && c.active) burst(c.x + c.w / 2, c.y + c.h / 2, "#cfd8e8", 8, "spark");
+      G.clone = null;
+      return;
+    }
+    if (!c) {
+      c = G.clone = { x: 0, y: 0, w: PHYS.PLAYER_W, h: PHYS.PLAYER_H, vx: 0, vy: 0, active: false, reformT: 0, onGround: false, standing: null, zone: null, runT: 0, face: 1 };
+    }
+    if (!c.active) { // reforma junto ao reflexo do jogador quando ele pousa
+      c.reformT -= dt;
+      if (c.reformT > 0 || !p.onGround) return;
+      c.x = cloneMirrorCx(zone, pcx) - c.w / 2; c.y = p.y; c.vx = 0; c.vy = 0;
+      c.active = true; c.zone = zone; c.onGround = false; c.standing = null;
+      burst(c.x + c.w / 2, c.y + c.h / 2, "#cfd8e8", 8, "spark");
+    }
+    c.zone = zone;
+    // movimento espelhado: persegue o centro refletido com velocidade limitada
+    const targetCx = cloneMirrorCx(zone, pcx);
+    c.vx = Math.max(-VEIL.CLONE_SPEED, Math.min(VEIL.CLONE_SPEED, (targetCx - (c.x + c.w / 2)) * 10));
+    if (p._jumpedNow && c.onGround) { c.vy = -PHYS.JUMP; c.onGround = false; c.standing = null; }
+    if (!c.onGround && c.vy < 0 && p.vy > c.vy && p.vy < 0) c.vy = p.vy; // corte de pulo espelhado
+    c.vy += PHYS.GRAV * (c.vy < 0 ? 1 : PHYS.FALL_MULT) * dt;
+    if (c.vy > PHYS.MAX_FALL) c.vy = PHYS.MAX_FALL;
+    const sols = cloneSolids();
+    c.x += c.vx * dt;
+    for (const s of sols) {
+      if (!overlap(c, s)) continue;
+      if (c.vx > 0) c.x = s.x - c.w; else if (c.vx < 0) c.x = s.x + s.w;
+      c.vx = 0;
+    }
+    const prevFeet = c.y + c.h;
+    c.y += c.vy * dt;
+    c.onGround = false; c.standing = null;
+    for (const s of sols) {
+      if (!overlap(c, s)) continue;
+      if (c.vy >= 0 && prevFeet <= s.y + 8) { c.y = s.y - c.h; c.vy = 0; c.onGround = true; c.standing = s; }
+      else if (c.vy < 0 && prevFeet - c.h >= s.y + s.h - 8) { c.y = s.y + s.h; c.vy = 0; }
+    }
+    c.face = c.vx > 8 ? 1 : c.vx < -8 ? -1 : c.face;
+    c.runT += Math.abs(c.vx) * dt * 0.04;
+    if (c.y > PHYS.WORLD_H + 60) { // caiu do mundo refletido: dissolve e reforma
+      c.active = false; c.reformT = VEIL.CLONE_REFORM;
+      burst(c.x + c.w / 2, PHYS.WORLD_H - 20, "#cfd8e8", 6, "spark");
+      return;
+    }
+    // anéis espelhados: o clone apanha-os para a Faísca
+    for (const r of L.aneis) {
+      if (r.mirror && !r.got && Math.abs(c.x + c.w / 2 - r.x) < 26 && Math.abs(c.y + c.h / 2 - r.y) < 30) {
+        r.got = true; p.rings += 1;
+        if (!r.counted) { r.counted = true; G.ringsGot += 1; }
+        sfx.ring(); updateHud();
+        burst(r.x, r.y, "#e8eefc", 6, "spark");
+      }
+    }
+  }
+
   // ---------- chefe da Fase 8: Colosso de Ferro ----------
   // Máquina: idle -> fistWarn (sombra marcada) -> fistSlam -> idle ->
   // sparkWarn (marcas) -> sparks -> idle. Pisadas nos 2 foles sobreaquecem
@@ -7329,6 +8252,178 @@ if (typeof document !== "undefined") {
         break;
       }
     }
+  }
+
+  // ---------- chefe da Fase 9: O Reflexo ----------
+  // Máquina: espelha (copia a posição invertida; repete pulos/dashes com
+  // atraso telegrafado por fantasma; dash-surto periódico) -> desync (portal
+  // atravessado: desliza ao estrado) -> atordoado (janela 3,6s, ▼) ->
+  // recompoe -> espelha. A cada 2 pisadas: swapWarn (1,0s) troca o lado
+  // «real» do espelho. Contacto: pisada em «espelha» ricocheteia no escudo;
+  // lateral magoa só em «espelha»; atordoado empurra sem magoar;
+  // reposicionamento nunca magoa. Uma só aceleração (hp <= 2).
+  function makeReflexo() {
+    return {
+      hp: REFLEXO.HP, state: "espelha", t: 0,
+      x: 885, y: REFLEXO.FLOOR_Y - REFLEXO.H, vx: 0, vy: 0, onGround: true,
+      face: -1, runT: 0, echoes: [], surgeT: REFLEXO.SURGE_PERIOD, dashT: 0, dashDir: 1,
+      stomps: 0, lastSwapStomps: 0, invulnT: 0, flashT: 0,
+      cycle: 0, cyclePack: null, lastPortalX: REFLEXO.PORTAL_X[0],
+      msgKey: "reflexoHint", msgT: 3.6, barW: 1, dead: false, stompedOnce: false, _prevDash: false,
+    };
+  }
+  function reflexoCyclePack() { // Estrela Guia garantida junto ao portal de saída + anéis repostos
+    const rf = G.reflexo, L = G.level;
+    if (!rf) return;
+    if (rf.cyclePack) { const i = L.pacotes.indexOf(rf.cyclePack); if (i >= 0) L.pacotes.splice(i, 1); }
+    const px = rf.lastPortalX < 480 ? rf.lastPortalX + 70 : rf.lastPortalX - 70;
+    rf.cyclePack = { x: px, y: REFLEXO.CYCLE_PACK_Y, give: "estrelaguia", cd: 0, cycle: true };
+    L.pacotes.push(rf.cyclePack);
+    for (const r of L.aneis) if (r.respawn) { r.got = false; r.respawnT = 0; }
+    rf.cycle++;
+  }
+  function stompReflexo() {
+    const rf = G.reflexo, p = G.player;
+    rf.hp -= 1; rf.stomps += 1;
+    rf.flashT = 0.3; rf.invulnT = 0.8; rf.stompedOnce = true;
+    p.vy = bounceVy(REFLEXO.BOUNCE, p.grav || 1); p.onGround = false; p.standing = null;
+    G.shake = 0.25; G.shakeMag = 6;
+    sfx.bossHit(); sfx.glass();
+    burst(480, REFLEXO.CENTER_Y - 20, "#e8eefc", 20, "star");
+    if (rf.hp <= 0) {
+      rf.state = "morto"; rf.t = 1.8; rf.dead = true; rf.echoes = [];
+      rf.msgKey = "reflexoDown"; rf.msgT = 2.4;
+      sfx.bossDie();
+      burst(480, REFLEXO.CENTER_Y - 20, "#e8eefc", 26); burst(480, REFLEXO.CENTER_Y - 20, "#b06ae0", 18);
+      G.shake = 0.5; G.shakeMag = 8;
+    } else {
+      rf.msgKey = ["reflexoFour", "reflexoThree", "reflexoTwo", "reflexoOne"][REFLEXO.HP - rf.hp - 1] || "reflexoOne";
+      rf.msgT = 2.2;
+      rf.state = "recompoe"; rf.t = REFLEXO.RECOMPOE;
+      reflexoCyclePack();
+    }
+  }
+  function reflexoMove(dt) {
+    const rf = G.reflexo, R = REFLEXO;
+    const box = () => ({ x: rf.x, y: rf.y, w: R.W, h: R.H });
+    rf.x += rf.vx * dt;
+    rf.x = Math.max(4, Math.min(960 - R.W - 4, rf.x));
+    for (const s of solids()) {
+      if (!overlap(box(), s)) continue;
+      if (rf.vx > 0) rf.x = s.x - R.W; else if (rf.vx < 0) rf.x = s.x + s.w;
+    }
+    const prevFeet = rf.y + R.H;
+    rf.y += rf.vy * dt;
+    rf.onGround = false;
+    for (const s of solids()) {
+      if (!overlap(box(), s)) continue;
+      if (rf.vy >= 0 && prevFeet <= s.y + 8) { rf.y = s.y - R.H; rf.vy = 0; rf.onGround = true; }
+      else if (rf.vy < 0 && prevFeet - R.H >= s.y + s.h - 8) { rf.y = s.y + s.h; rf.vy = 0; }
+    }
+    if (rf.y > R.FLOOR_Y - R.H + 40) { rf.y = R.FLOOR_Y - R.H; rf.vy = 0; rf.onGround = true; } // nunca cai do mundo
+  }
+  function updateReflexo(dt) {
+    const rf = G.reflexo;
+    if (!rf) return;
+    const R = REFLEXO, p = G.player, L = G.level;
+    if (rf.msgT > 0) rf.msgT -= dt;
+    if (rf.flashT > 0) rf.flashT -= dt;
+    if (rf.invulnT > 0) rf.invulnT -= dt;
+    rf.barW += (rf.hp / R.HP - rf.barW) * Math.min(1, dt * 5);
+    if (rf.state === "morto") { rf.t -= dt; return; }
+    const pcx = p.x + p.w / 2, rcx = rf.x + R.W / 2;
+    // ecos: regista o pulo/dash da Faísca (o fantasma telegrafa ECHO_TELE antes)
+    const dashing = p.dashT > 0 || p.glideDashT > 0;
+    if (rf.state === "espelha") {
+      if (p._jumpedNow) rf.echoes.push({ kind: "jump", at: G.time + R.ECHO_DELAY });
+      if (dashing && !rf._prevDash) rf.echoes.push({ kind: "dash", at: G.time + R.ECHO_DELAY });
+      rf.surgeT -= dt;
+      if (rf.surgeT <= 0) {
+        rf.echoes.push({ kind: "dash", at: G.time + R.ECHO_TELE, surge: true });
+        rf.surgeT = reflexoPhase(rf.hp) ? R.SURGE_PERIOD_FAST : R.SURGE_PERIOD;
+        rf.msgKey = "reflexoEcho"; rf.msgT = 1.2; sfx.echoWarn();
+      }
+    }
+    rf._prevDash = dashing;
+    for (let i = rf.echoes.length - 1; i >= 0; i--) {
+      const e = rf.echoes[i];
+      if (G.time < e.at) continue;
+      rf.echoes.splice(i, 1);
+      if (rf.state !== "espelha") continue;
+      if (e.kind === "jump" && rf.onGround) { rf.vy = -PHYS.JUMP; rf.onGround = false; }
+      if (e.kind === "dash") { rf.dashDir = pcx >= rcx ? 1 : -1; rf.dashT = R.DASH_TIME; sfx.launch(); }
+    }
+    // atravessar um portal desincroniza o Reflexo
+    if (G._portalUsed && rf.state === "espelha") {
+      rf.state = "desync"; rf.t = R.DESYNC_GLIDE; rf.echoes = []; rf.dashT = 0;
+      rf.lastPortalX = pcx < 480 ? R.PORTAL_X[0] : R.PORTAL_X[1];
+      sfx.desync();
+    }
+    switch (rf.state) {
+      case "espelha": {
+        const target = reflexoMirrorCx(pcx);
+        const sp = reflexoPhase(rf.hp) ? R.MIRROR_SPEED_FAST : R.MIRROR_SPEED;
+        if (rf.dashT > 0) { rf.dashT -= dt; rf.vx = rf.dashDir * R.DASH_SPEED; }
+        else rf.vx = Math.max(-sp, Math.min(sp, (target - rcx) * 6));
+        rf.vy += PHYS.GRAV * (rf.vy < 0 ? 1 : PHYS.FALL_MULT) * dt;
+        if (rf.vy > PHYS.MAX_FALL) rf.vy = PHYS.MAX_FALL;
+        reflexoMove(dt);
+        if (overlap(p, { x: rf.x, y: rf.y, w: R.W, h: R.H })) {
+          const stomp = stompHit(p, { y: rf.y, h: R.H }, p.grav, R.STOMP_MIN_VY, 22);
+          if (stomp) { p.vy = bounceVy(R.BOUNCE, p.grav); p.onGround = false; sfx.shield(); burst(rf.x + R.W / 2, rf.y, "#cfd8e8", 6, "spark"); }
+          else hurt(rf.x + R.W / 2);
+        }
+        break;
+      }
+      case "desync": { // desliza ao estrado central (nunca magoa)
+        rf.t -= dt;
+        const tx = 480 - R.W / 2, ty = R.CENTER_Y - R.H;
+        rf.x += (tx - rf.x) * Math.min(1, dt * 8);
+        rf.y += (ty - rf.y) * Math.min(1, dt * 8);
+        rf.vx = 0; rf.vy = 0;
+        if (rf.t <= 0) { rf.state = "atordoado"; rf.t = R.OPEN_TIME; rf.x = tx; rf.y = ty; rf.msgKey = "reflexoOpen"; rf.msgT = 2.2; }
+        break;
+      }
+      case "atordoado": {
+        rf.t -= dt;
+        if (overlap(p, reflexoStompBox(rf.x, rf.y))) {
+          const stomp = stompHit(p, { y: rf.y, h: R.H }, p.grav, R.STOMP_MIN_VY, 24);
+          if (stomp && rf.invulnT <= 0) stompReflexo();
+          else if (!stomp) p.vx = (pcx < 480 ? -1 : 1) * 240; // empurra sem magoar
+        }
+        if (rf.state === "atordoado" && rf.t <= 0) {
+          rf.state = "recompoe"; rf.t = R.RECOMPOE; rf.msgKey = "reflexoClosed"; rf.msgT = 1.8;
+          reflexoCyclePack();
+        }
+        break;
+      }
+      case "recompoe": { // volta à posição espelhada (nunca magoa)
+        rf.t -= dt;
+        const tx = reflexoMirrorCx(pcx) - R.W / 2, ty = R.FLOOR_Y - R.H;
+        rf.x += (tx - rf.x) * Math.min(1, dt * 6);
+        rf.y += (ty - rf.y) * Math.min(1, dt * 6);
+        if (rf.t <= 0) {
+          rf.x = tx; rf.y = ty; rf.vx = 0; rf.vy = 0; rf.onGround = true;
+          if (rf.stomps > 0 && rf.stomps % 2 === 0 && rf.stomps !== rf.lastSwapStomps) {
+            rf.state = "swapWarn"; rf.t = R.SWAP_WARN; rf.msgKey = "reflexoSwap"; rf.msgT = 2.0; sfx.swapWarn();
+          } else { rf.state = "espelha"; rf.surgeT = Math.min(rf.surgeT, 2.5); }
+        }
+        break;
+      }
+      case "swapWarn": {
+        rf.t -= dt;
+        if (rf.t <= 0) {
+          L._swapSide = L._swapSide ^ 1;
+          rf.lastSwapStomps = rf.stomps;
+          rf.state = "espelha"; rf.surgeT = Math.min(rf.surgeT, 2.5);
+          burst(480, R.CENTER_Y - 60, "#e8eefc", 16, "star");
+          sfx.prism();
+        }
+        break;
+      }
+    }
+    rf.face = rf.vx > 8 ? 1 : rf.vx < -8 ? -1 : rf.face;
+    rf.runT += Math.abs(rf.vx) * dt * 0.04;
   }
 
   // ---------- chefe da Fase 7: Leviatã Lunar ----------
@@ -7691,11 +8786,17 @@ if (typeof document !== "undefined") {
     bigorna:    { sky: ["#141c2e", "#3a4a6e"], far: "#26334d", mid: "#1a2438", plat: "#4a5468", platDark: "#333d4f", platTop: "#c8d8ea", platTopDark: "#93a9c4", sun: "#ffe9b0", glow: "rgba(255,220,150,.5)" },
     coracaoEstrela:{ sky: ["#1c1030", "#5a2a4a"], far: "#3a1e3d", mid: "#28142c", plat: "#5c3a4a", platDark: "#3e2633", platTop: "#ffb066", platTopDark: "#c4743c", sun: "#ffe27a", glow: "rgba(255,210,110,.6)" },
     arenaColosso:{ sky: ["#120d0a", "#3d2416"], far: "#2c1a12", mid: "#1e120c", plat: "#5c4638", platDark: "#3f2f24", platTop: "#ffb066", platTopDark: "#c4743c", sun: "#ffd54d", glow: "rgba(255,170,80,.6)" },
+    galeriaVeus:{ sky: ["#141033", "#3a2a6e"], far: "#2a1e52", mid: "#1c143c", plat: "#4a3a75", platDark: "#31245a", platTop: "#e8eefc", platTopDark: "#a8b8e0", sun: "#eef3ff", glow: "rgba(200,215,255,.55)" },
+    outroLado:  { sky: ["#0d1b33", "#2c4a7d"], far: "#1e3358", mid: "#142441", plat: "#3a5480", platDark: "#273a5c", platTop: "#d8ecff", platTopDark: "#93b8dc", sun: "#eaf6ff", glow: "rgba(170,220,255,.5)" },
+    prismas:    { sky: ["#1a0b33", "#4a1e6e"], far: "#32145c", mid: "#210d40", plat: "#52307d", platDark: "#381f5c", platTop: "#f0d8ff", platTopDark: "#b88ae0", sun: "#f4eaff", glow: "rgba(210,160,255,.55)" },
+    salaoReflexos:{ sky: ["#0b1226", "#2c3a6e"], far: "#1c2850", mid: "#121b38", plat: "#3d4a75", platDark: "#293457", platTop: "#e8f2ff", platTopDark: "#a8c0e0", sun: "#ffffff", glow: "rgba(210,230,255,.55)" },
+    arenaReflexo:{ sky: ["#0d0b26", "#33255e"], far: "#221a48", mid: "#171030", plat: "#443568", platDark: "#2e2449", platTop: "#eef3ff", platTopDark: "#b0c0e8", sun: "#f4f7ff", glow: "rgba(210,225,255,.6)" },
   };
   const CRYSTAL_THEMES = { quartzo: 1, espelhos: 1, abismo: 1, catedral: 1, guardiao: 1 };
   const NATURE_THEMES = { sementes: 1, estacoes: 1, raizes: 1, coracao: 1, arvore: 1 };
   const MOON_THEMES = { praiaLua: 1, grutaLua: 1, marPrata: 1, temploMare: 1, arenaLeviata: 1 };
   const FORGE_THEMES = { portasForja: 1, rioMetal: 1, bigorna: 1, coracaoEstrela: 1, arenaColosso: 1 };
+  const VEIL_THEMES = { galeriaVeus: 1, outroLado: 1, prismas: 1, salaoReflexos: 1, arenaReflexo: 1 };
 
   // caches de desenho: tudo o que é estático é pré-renderizado uma vez
   const _cache = {};
@@ -7797,6 +8898,23 @@ if (typeof document !== "undefined") {
           for (let i = 0; i < 20; i++) { g.beginPath(); g.arc(rnd(i * 19) * 512, 400 + rnd(i * 7) * 120, 1.8, 0, 7); g.fill(); }
           g.fillStyle = th.far;
         }
+      } else if (VEIL_THEMES[tema]) { // Espelhos do Véu: pilares de espelho e estilhaços ao longe
+        for (let i = 0; i < 4; i++) { // pilares altos de espelho
+          const x = 40 + i * 128 + rnd(i * 7) * 22, w = 34 + rnd(i * 3) * 12, h = 240 + rnd(i * 11) * 150;
+          g.fillRect(x, VH - h, w, h);
+          g.fillStyle = "rgba(232,238,252,.5)"; // face espelhada
+          g.fillRect(x + 4, VH - h + 10, w - 8, h - 24);
+          g.fillStyle = "rgba(255,255,255,.65)"; // reflexo diagonal
+          g.beginPath(); g.moveTo(x + 8, VH - 16); g.lineTo(x + w - 10, VH - h + 26); g.lineTo(x + w - 18, VH - h + 26); g.lineTo(x + 2, VH - 16); g.closePath(); g.fill();
+          g.fillStyle = th.far;
+        }
+        for (let i = 0; i < 7; i++) { // estilhaços pendurados
+          const x = 24 + i * 74 + rnd(i * 11) * 22, h = 46 + rnd(i * 5) * 80, w = 10 + rnd(i * 3) * 9;
+          g.beginPath(); g.moveTo(x - w, 0); g.lineTo(x, h); g.lineTo(x + w, 0); g.closePath(); g.fill();
+        }
+        g.fillStyle = "rgba(216,232,255,.75)"; // poeira de prata
+        for (let i = 0; i < 18; i++) { g.beginPath(); g.arc(rnd(i * 17) * 512, 60 + rnd(i * 23) * 380, 1.7, 0, 7); g.fill(); }
+        g.fillStyle = th.far;
       } else if (FORGE_THEMES[tema]) { // Forja das Estrelas: fábricas, chaminés e engrenagens ao longe
         for (let i = 0; i < 4; i++) { // chaminés com fumo
           const x = 36 + i * 128 + rnd(i * 7) * 26, h = 200 + rnd(i * 11) * 150, w = 24 + rnd(i * 3) * 10;
@@ -8085,6 +9203,18 @@ if (typeof document !== "undefined") {
           for (let i = 0; i < 6; i++) { g.beginPath(); g.ellipse(30 + rnd(i * 29) * 330, VH - 12 - rnd(i * 7) * 10, 5.5, 3.4, 0.4, 0, 7); g.fill(); }
           g.fillStyle = th.mid;
         }
+      } else if (VEIL_THEMES[tema]) { // estilhaços de espelho cravados no chão
+        g.fillRect(0, VH - 22, 384, 22);
+        for (let i = 0; i < 6; i++) {
+          const x = 24 + i * 64 + rnd(i * 7) * 18, h = 26 + rnd(i * 5) * 42, w = 9 + rnd(i * 3) * 8;
+          g.beginPath(); g.moveTo(x - w, VH - 20); g.lineTo(x, VH - 20 - h); g.lineTo(x + w, VH - 20); g.closePath(); g.fill();
+          g.fillStyle = "rgba(232,238,252,.55)";
+          g.beginPath(); g.moveTo(x, VH - 20 - h); g.lineTo(x + w, VH - 20); g.lineTo(x + 2, VH - 20); g.closePath(); g.fill();
+          g.fillStyle = th.mid;
+        }
+        g.fillStyle = "rgba(232,238,252,.8)"; // cacos brilhantes
+        for (let i = 0; i < 9; i++) { g.beginPath(); g.arc(16 + rnd(i * 31) * 350, VH - 8 - rnd(i * 7) * 10, 2, 0, 7); g.fill(); }
+        g.fillStyle = th.mid;
       } else if (FORGE_THEMES[tema]) { // bigornas, engrenagens e brasas próximas
         g.fillRect(0, VH - 24, 384, 24);
         for (let i = 0; i < 4; i++) { // bigornas
@@ -8302,6 +9432,19 @@ if (typeof document !== "undefined") {
       ctx.beginPath(); ctx.arc(mx - 11, my - 7, 7, 0, 7); ctx.arc(mx + 9, my + 11, 5.4, 0, 7); ctx.arc(mx + 14, my - 13, 4, 0, 7); ctx.fill();
       ctx.strokeStyle = "rgba(230,242,255,.4)"; ctx.lineWidth = 2.4; // halo a respirar
       ctx.beginPath(); ctx.arc(mx, my, 46 + Math.sin(t * 0.8) * 2, 0, 7); ctx.stroke();
+    } else if (VEIL_THEMES[tema]) { // lua-espelho rachada sobre o véu
+      drawLayer(starTile(), 0.12, 0);
+      const mx = 792 - mod(G.cam.x * 0.03, 80), my = 88;
+      drawGlow(mx, my, 150, th.glow, 0.95);
+      ctx.fillStyle = th.sun; ctx.beginPath(); ctx.arc(mx, my, 36, 0, 7); ctx.fill();
+      ctx.strokeStyle = "rgba(90,110,160,.75)"; ctx.lineWidth = 2; // rachas do espelho
+      ctx.beginPath();
+      ctx.moveTo(mx - 28, my - 18); ctx.lineTo(mx - 6, my - 2); ctx.lineTo(mx - 16, my + 16);
+      ctx.moveTo(mx - 6, my - 2); ctx.lineTo(mx + 16, my + 8); ctx.lineTo(mx + 28, my + 22);
+      ctx.moveTo(mx - 6, my - 2); ctx.lineTo(mx + 4, my - 24);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(232,238,252,.45)"; ctx.lineWidth = 2.4; // halo a respirar
+      ctx.beginPath(); ctx.arc(mx, my, 46 + Math.sin(t * 0.8) * 2, 0, 7); ctx.stroke();
     } else if (FORGE_THEMES[tema]) { // estrela-mãe da forja a pulsar sobre as chaminés
       drawLayer(starTile(), 0.12, 0);
       const mx = 792 - mod(G.cam.x * 0.03, 80), my = 88;
@@ -8332,7 +9475,7 @@ if (typeof document !== "undefined") {
     drawLayer(farTile(tema, th), 0.25, 0);
     // nuvens a derivar devagar, espaçadas de forma determinística:
     // várias já visíveis no primeiro ecrã de cada fase (incl. arranque da Fase 1)
-    const nClouds = CRYSTAL_THEMES[tema] ? 0 : (tema === "fortaleza" || MOON_THEMES[tema] || FORGE_THEMES[tema]) ? 2 : 6;
+    const nClouds = CRYSTAL_THEMES[tema] ? 0 : (tema === "fortaleza" || MOON_THEMES[tema] || FORGE_THEMES[tema] || VEIL_THEMES[tema]) ? 2 : 6;
     const span = VW + 360, spacing = span / nClouds;
     for (let i = 0; i < nClouds; i++) {
       const sp = cloudSprite(i % 3);
@@ -8340,7 +9483,7 @@ if (typeof document !== "undefined") {
       const x = mod(i * spacing + 60 - G.cam.x * 0.3 - drift, span) - 180;
       const y = 20 + ((i * 47) % 96);
       const sc = 0.85 + (i % 3) * 0.16;
-      ctx.globalAlpha = tema === "fortaleza" ? 0.22 : (MOON_THEMES[tema] || FORGE_THEMES[tema]) ? 0.32 : tema === "arena" ? 0.55 : 0.97;
+      ctx.globalAlpha = tema === "fortaleza" ? 0.22 : (MOON_THEMES[tema] || FORGE_THEMES[tema] || VEIL_THEMES[tema]) ? 0.32 : tema === "arena" ? 0.55 : 0.97;
       ctx.drawImage(sp, x, y, sp.width * sc, sp.height * sc);
     }
     ctx.globalAlpha = 1;
@@ -8365,6 +9508,18 @@ if (typeof document !== "undefined") {
         ctx.globalAlpha = 0.3 + 0.5 * Math.abs(Math.sin(t * 1.5 + seed));
         ctx.fillStyle = cols[i % 4];
         ctx.beginPath(); ctx.arc(x, y, 1.9, 0, 7); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    } else if (VEIL_THEMES[tema]) { // poeira de prata a flutuar no véu
+      const cols = ["#e8eefc", "#cfd8e8", "#ffffff", "#d8c8ff"];
+      for (let i = 0; i < 24; i++) {
+        const seed = i * 41.3;
+        const x = mod(rnd(seed) * VW + Math.sin(t * 0.7 + seed) * 26, VW);
+        const y = mod(rnd(seed + 1) * VH - t * (5 + rnd(seed + 2) * 7), VH);
+        ctx.globalAlpha = 0.3 + 0.5 * Math.abs(Math.sin(t * 1.4 + seed));
+        ctx.fillStyle = cols[i % 4];
+        if (i % 6 === 0) { starGlyph(x, y, 2.8, t * 2 + seed); ctx.fill(); }
+        else { ctx.beginPath(); ctx.arc(x, y, 1.8, 0, 7); ctx.fill(); }
       }
       ctx.globalAlpha = 1;
     } else if (FORGE_THEMES[tema]) { // faíscas e brasas a subir da forja
@@ -8541,6 +9696,7 @@ if (typeof document !== "undefined") {
     else if (id === "ancora") { ctx.beginPath(); ctx.arc(0, -8, 3, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0, -5); ctx.lineTo(0, 10); ctx.moveTo(-6, -2); ctx.lineTo(6, -2); ctx.moveTo(-8, 3); ctx.quadraticCurveTo(-8, 10, 0, 10); ctx.quadraticCurveTo(8, 10, 8, 3); ctx.moveTo(-8, 3); ctx.lineTo(-10.5, 6); ctx.moveTo(8, 3); ctx.lineTo(10.5, 6); ctx.stroke(); }
     else if (id === "florescer") { for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * (Math.PI * 2 / 5); ctx.beginPath(); ctx.ellipse(Math.cos(a) * 5.4, Math.sin(a) * 5.4, 4.6, 3, a, 0, 7); ctx.fill(); } ctx.beginPath(); ctx.arc(0, 0, 3, 0, 7); ctx.fill(); ctx.beginPath(); ctx.moveTo(0, 8); ctx.lineTo(0, 12); ctx.stroke(); }
     else if (id === "luar") { ctx.beginPath(); ctx.arc(0, 0, 9, Math.PI * 0.35, Math.PI * 1.65); ctx.arc(4.4, -1, 7.2, Math.PI * 1.55, Math.PI * 0.45, true); ctx.closePath(); ctx.fill(); starGlyph(7.6, -7.4, 3.6, 0.4); ctx.fill(); }
+    else if (id === "estrelaguia") { starGlyph(3, -4, 8.4, 0.3); ctx.fill(); ctx.beginPath(); ctx.moveTo(-3, 1); ctx.lineTo(-10, 8); ctx.moveTo(-1, 4); ctx.lineTo(-6, 10); ctx.moveTo(-6, -1); ctx.lineTo(-11, 3); ctx.stroke(); }
     else { ctx.font = "bold 15px system-ui"; ctx.textAlign = "center"; ctx.fillText("?", 0, 5); }
     ctx.restore();
   }
@@ -8786,6 +9942,7 @@ if (typeof document !== "undefined") {
     seg(() => drawNatureWorld(t, vis)); // fantasmas das vinhas/estações e totens (Fase 6)
     seg(() => drawMoonWorld(t, vis)); // zonas de gravidade, marés e cristais lunares (Fase 7)
     seg(() => drawForgeWorld(t, vis)); // carris de íman (Fase 8)
+    seg(() => drawVeilWorld(t, vis)); // portais, zonas-espelho, prismas e clone (Fase 9)
     // plataformas
     for (const s of solids()) { if (vis(s.x, s.w)) seg(() => drawPlat(s, th, t, L.tema)); }
     // rampas e loops (peças de pista do pacote velocidade)
@@ -8849,7 +10006,7 @@ if (typeof document !== "undefined") {
     // bandeira final a ondular (na arena, só aparece quando o golem cai)
     seg(() => {
     const b = L.bandeira;
-    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead))) {
+    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead)) && (!L.boss9 || (G.reflexo && G.reflexo.dead))) {
       drawGlow(b.x + 16, b.y - 92, 52, "rgba(255,220,120,.45)", 0.7);
       ctx.strokeStyle = "#37474f"; ctx.lineWidth = 4.4; ctx.lineCap = "round";
       ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - 112); ctx.stroke();
@@ -8870,10 +10027,10 @@ if (typeof document !== "undefined") {
       const spin = Math.abs(Math.cos(t * 3.4 + r.x * 0.09));
       const rx = 3.4 + spin * 6.4;
       const cy = r.y + bob;
-      drawGlow(r.x, cy, 24 + spin * 9, "rgba(255,205,60,.55)", 0.45 + spin * 0.3); // halo (sprite em cache, sem shadowBlur)
-      ctx.strokeStyle = "#c98a00"; ctx.lineWidth = 5.4;
+      drawGlow(r.x, cy, 24 + spin * 9, r.mirror ? "rgba(216,232,255,.55)" : "rgba(255,205,60,.55)", 0.45 + spin * 0.3); // halo (sprite em cache, sem shadowBlur)
+      ctx.strokeStyle = r.mirror ? "#8fa3c4" : "#c98a00"; ctx.lineWidth = 5.4;
       ctx.beginPath(); ctx.ellipse(r.x, cy, rx, 12, 0, 0, Math.PI * 2); ctx.stroke();
-      ctx.strokeStyle = "#ffd54d"; ctx.lineWidth = 3.4;
+      ctx.strokeStyle = r.mirror ? "#e8eefc" : "#ffd54d"; ctx.lineWidth = 3.4;
       ctx.beginPath(); ctx.ellipse(r.x, cy, rx, 12, 0, 0, Math.PI * 2); ctx.stroke();
       // clarão especular: arco branco curto que viaja pelo anel
       const ha = t * 4.6 + r.x * 0.11;
@@ -8997,6 +10154,50 @@ if (typeof document !== "undefined") {
         ctx.restore();
         continue;
       }
+      if (e.tipo === "sentinela") { // Sentinela do Véu: olho-máscara flutuante com estilhaço
+        const dyingV = e.dying > 0;
+        const cxv = e.x + e.w / 2 + Math.sin(t * 1.3 + e.x) * 4, cyv = (dyingV ? e.y : e.py) + e.h / 2;
+        ctx.save();
+        if (dyingV) ctx.globalAlpha = Math.min(1, e.dying * 2.4);
+        drawGlow(cxv, cyv, 40, e.vuln ? "rgba(232,238,252,.6)" : "rgba(150,130,220,.4)", 0.8);
+        // estilhaço de espelho por trás
+        ctx.fillStyle = "#8fa3c4";
+        ctx.beginPath(); ctx.moveTo(cxv, cyv - 26); ctx.lineTo(cxv + 15, cyv + 8); ctx.lineTo(cxv - 15, cyv + 8); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,.5)";
+        ctx.beginPath(); ctx.moveTo(cxv, cyv - 26); ctx.lineTo(cxv + 15, cyv + 8); ctx.lineTo(cxv + 2, cyv + 8); ctx.closePath(); ctx.fill();
+        // corpo-olho
+        const vg = ctx.createRadialGradient(cxv - 4, cyv - 5, 3, cxv, cyv, 19);
+        vg.addColorStop(0, dyingV ? "#ffffff" : "#d8e4f7"); vg.addColorStop(1, "#5a6f9e");
+        ctx.fillStyle = vg;
+        ctx.beginPath(); ctx.ellipse(cxv, cyv, 16.5, 14, 0, 0, 7); ctx.fill();
+        if (dyingV) {
+          ctx.strokeStyle = "#26345c"; ctx.lineWidth = 2.2; ctx.lineCap = "round";
+          ctx.beginPath(); ctx.moveTo(cxv - 5, cyv - 4); ctx.lineTo(cxv + 5, cyv + 4); ctx.moveTo(cxv + 5, cyv - 4); ctx.lineTo(cxv - 5, cyv + 4); ctx.stroke();
+        } else {
+          // íris: olha para o clone quando distraída, para a Faísca quando não
+          const look = e.vuln || e.teleT > 0 ? -1 : 1;
+          ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(cxv, cyv - 1, 8.6, 0, 7); ctx.fill();
+          ctx.fillStyle = e.vuln ? "#f2c94c" : "#7a4fd0";
+          ctx.beginPath(); ctx.arc(cxv + look * 3.4, cyv - 1, 4.8, 0, 7); ctx.fill();
+          ctx.fillStyle = "#141033"; ctx.beginPath(); ctx.arc(cxv + look * 3.4, cyv - 1, 2.2, 0, 7); ctx.fill();
+          ctx.strokeStyle = "#26345c"; ctx.lineWidth = 2.2; ctx.lineCap = "round"; // sobrancelha
+          ctx.beginPath(); ctx.moveTo(cxv - 9, cyv - 12); ctx.lineTo(cxv - 2, cyv - 9.4); ctx.moveTo(cxv + 2, cyv - 9.4); ctx.lineTo(cxv + 9, cyv - 12); ctx.stroke();
+        }
+        if (!dyingV && !e.vuln) { // escudo do véu (anel) — pisada ricocheteia
+          ctx.strokeStyle = "rgba(207,216,232,.85)"; ctx.lineWidth = 2.6;
+          ctx.beginPath(); ctx.arc(cxv, cyv, 22 + Math.sin(t * 4 + e.x) * 1.6, 0, 7); ctx.stroke();
+        }
+        if (!dyingV && e.teleT > 0 && !e.vuln) { // telegrafia da distração: anel a encher
+          ctx.strokeStyle = "#f2c94c"; ctx.lineWidth = 3; ctx.lineCap = "round";
+          ctx.beginPath(); ctx.arc(cxv, cyv, 26, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, e.teleT / VEIL.SENTINEL_TELE)); ctx.stroke();
+        }
+        if (!dyingV && e.vuln) { // distraída: «pisa agora»
+          ctx.fillStyle = "#f2c94c"; ctx.font = "bold 20px system-ui"; ctx.textAlign = "center";
+          ctx.fillText("▼", cxv, cyv - 34 + Math.abs(Math.sin(t * 5)) * 5);
+        }
+        ctx.restore();
+        continue;
+      }
       if (e.tipo === "brasaviva") { // brasa viva: bolinha de fogo que salta em arco
         const dyingB = e.dying > 0;
         const bx = e.x + e.w / 2, by = (dyingB ? e.y : e.py) + e.h / 2;
@@ -9104,6 +10305,7 @@ if (typeof document !== "undefined") {
     seg(() => drawTree(t));
     seg(() => drawLeviathan(t));
     seg(() => drawColossus(t));
+    seg(() => drawReflexo(t));
     seg(() => drawBeams(t)); // feixes por cima do chefe, atrás do jogador
     // fantasmas do dash (atrás do jogador)
     seg(() => {
@@ -9881,6 +11083,222 @@ if (typeof document !== "undefined") {
       }
     }
   }
+  // ---------- Fase 9: desenho do véu e do Reflexo ----------
+  function drawVeilFlame(cx, cy, face, runT, alpha, stunned, t) { // Faísca prateada (clone / Reflexo)
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(cx, cy);
+    ctx.scale(face, 1);
+    const flick = Math.sin(t * 9 + cx * 0.05) * 1.6;
+    drawGlow(0, 2, 34, "rgba(216,232,255,.5)", 0.75);
+    // pés alternados
+    const step = Math.sin(runT * 6) * 5;
+    ctx.fillStyle = "#8fa3c4";
+    ctx.beginPath(); ctx.ellipse(-6 + step, 19, 6.4, 3.4, 0, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(6 - step, 19, 6.4, 3.4, 0, 0, 7); ctx.fill();
+    // corpo-chama prateado
+    const fg = ctx.createRadialGradient(-4, -6, 3, 0, 0, 22);
+    fg.addColorStop(0, "#ffffff"); fg.addColorStop(0.55, "#d8e4f7"); fg.addColorStop(1, "#8fa3c4");
+    ctx.fillStyle = fg;
+    ctx.beginPath();
+    ctx.moveTo(flick, -21);
+    ctx.quadraticCurveTo(13, -8, 12, 4);
+    ctx.quadraticCurveTo(11, 16, 0, 17);
+    ctx.quadraticCurveTo(-12, 16, -12, 3);
+    ctx.quadraticCurveTo(-12, -8, flick - 4, -13);
+    ctx.quadraticCurveTo(flick - 1, -9, flick, -21);
+    ctx.fill();
+    ctx.fillStyle = "rgba(176,106,224,.5)"; // núcleo violeta do véu
+    ctx.beginPath(); ctx.ellipse(0, 5, 6.4, 8.4, 0, 0, 7); ctx.fill();
+    if (stunned) {
+      ctx.strokeStyle = "#26345c"; ctx.lineWidth = 2.2; ctx.lineCap = "round";
+      for (const ex of [-5, 5]) { ctx.beginPath(); ctx.moveTo(ex - 3, -6); ctx.lineTo(ex + 3, 0); ctx.moveTo(ex + 3, -6); ctx.lineTo(ex - 3, 0); ctx.stroke(); }
+    } else {
+      ctx.fillStyle = "#fff";
+      ctx.beginPath(); ctx.arc(-5, -3, 3.8, 0, 7); ctx.arc(5.4, -3, 3.8, 0, 7); ctx.fill();
+      ctx.fillStyle = "#26345c";
+      ctx.beginPath(); ctx.arc(-3.6, -3, 1.9, 0, 7); ctx.arc(6.8, -3, 1.9, 0, 7); ctx.fill();
+      ctx.strokeStyle = "#26345c"; ctx.lineWidth = 1.8; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.arc(1, 3.4, 3.2, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function drawVeilWorld(t, vis) { // zonas-espelho, portais, prismas, clone e contornos
+    const L = G.level;
+    if (!L || !L._portais) return;
+    const p = G.player;
+    // zonas-espelho: chão de vidro com brilho + eixo do espelho
+    for (const z of L._zonas || []) {
+      if (!vis(z.x, z.w)) continue;
+      const active = p && p.x + p.w / 2 >= z.x && p.x + p.w / 2 <= z.x + z.w;
+      ctx.fillStyle = active ? "rgba(216,232,255,.13)" : "rgba(216,232,255,.06)";
+      roundRect(z.x, 120, z.w, 400, 14); ctx.fill();
+      ctx.strokeStyle = active ? "rgba(232,238,252,.55)" : "rgba(216,232,255,.3)";
+      ctx.lineWidth = 2; ctx.setLineDash([9, 7]);
+      ctx.beginPath(); ctx.moveTo(z.axis, 120); ctx.lineTo(z.axis, 520); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(232,238,252,.85)"; ctx.font = "bold 15px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("⇋", z.axis, 112);
+      // reflexo fantasma do jogador no eixo (prévia do clone)
+      if (active && p) {
+        const mcx = cloneMirrorCx(z, p.x + p.w / 2);
+        ctx.save(); ctx.globalAlpha = 0.28;
+        drawVeilFlame(mcx, p.y + p.h / 2, -(p.face || 1), p.runT || 0, 0.5, false, t);
+        ctx.restore();
+      }
+    }
+    // contornos fantasma das plataformas-espelho não sólidas (sempre legíveis)
+    for (const s of L._espelhos || []) {
+      if (!s.gone || !vis(s.x, s.w)) continue;
+      ctx.save();
+      ctx.globalAlpha = 0.55 + Math.sin(t * 2.6 + s.x) * 0.15;
+      ctx.strokeStyle = "#e8eefc"; ctx.lineWidth = 2.2;
+      ctx.setLineDash([7, 5]);
+      roundRect(s.x, s.y, s.w, s.h, 5); ctx.stroke();
+      ctx.fillStyle = "rgba(232,238,252,.10)";
+      roundRect(s.x, s.y, s.w, s.h, 5); ctx.fill();
+      ctx.restore();
+    }
+    // prismas: cristal que troca conjuntos (estado legível por cor)
+    for (const pr of L._prismas || []) {
+      if (!vis(pr.x - 30, 60)) continue;
+      const on = !!L._groups[pr.group];
+      drawGlow(pr.x, pr.y - 24, on ? 52 : 32, on ? "rgba(232,238,252,.55)" : "rgba(176,106,224,.4)", 0.8 + Math.sin(t * 2.6 + pr.x) * 0.15);
+      ctx.save(); ctx.translate(pr.x, pr.y - 24); ctx.rotate(Math.sin(t * 1.8 + pr.x) * 0.14);
+      const pg = ctx.createLinearGradient(0, -20, 0, 20);
+      pg.addColorStop(0, on ? "#ffffff" : "#d8b8ff"); pg.addColorStop(1, on ? "#8fa3c4" : "#7a4fd0");
+      ctx.fillStyle = pg;
+      ctx.beginPath(); ctx.moveTo(0, -20); ctx.lineTo(13, 0); ctx.lineTo(0, 20); ctx.lineTo(-13, 0); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.8)";
+      ctx.beginPath(); ctx.moveTo(0, -20); ctx.lineTo(13, 0); ctx.lineTo(0, 0); ctx.closePath(); ctx.fill();
+      ctx.restore();
+      ctx.fillStyle = on ? "#e8eefc" : "#b06ae0"; ctx.font = "bold 13px system-ui"; ctx.textAlign = "center";
+      ctx.fillText(on ? "✦" : "✧", pr.x, pr.y - 52 + Math.sin(t * 3 + pr.x) * 2);
+    }
+    // portais: anel oval da cor do par + seta de saída + prévia fantasma
+    for (const po of L._portais) {
+      if (!vis(po.x - 40, VEIL.PORTAL_W + 80)) continue;
+      const cxp = portalCenterX(po), cyp = po.y + VEIL.PORTAL_H / 2;
+      const cor = VEIL.PORTAL_COLORS[po.cor];
+      const correct = G.guiaT > 0 && portalCorrect(L, po);
+      drawGlow(cxp, cyp, correct ? 62 : 44, correct ? "rgba(242,201,76,.6)" : "rgba(216,232,255,.4)", 0.8 + Math.sin(t * 3 + po.x) * 0.15);
+      ctx.strokeStyle = correct ? "#f2c94c" : cor; ctx.lineWidth = correct ? 5 : 4;
+      ctx.beginPath(); ctx.ellipse(cxp, cyp, 20, 34, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = "rgba(255,255,255,.75)"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(cxp, cyp, 15, 29, 0, t * 2.4 + po.x, t * 2.4 + po.x + 2.2); ctx.stroke();
+      ctx.fillStyle = "rgba(20,16,51,.35)";
+      ctx.beginPath(); ctx.ellipse(cxp, cyp, 14, 28, 0, 0, Math.PI * 2); ctx.fill();
+      const pair = portalPairOf(L, po);
+      if (pair) { // seta de saída: aponta para o lado do par
+        const dir = portalCenterX(pair) >= cxp ? 1 : -1;
+        ctx.fillStyle = correct ? "#f2c94c" : "#ffffff"; ctx.font = "bold 17px system-ui"; ctx.textAlign = "center";
+        ctx.fillText(dir > 0 ? "»" : "«", cxp, po.y - 8 + Math.sin(t * 4 + po.x) * 2);
+      }
+    }
+    // clone espelhado
+    if (G.clone && G.clone.active) {
+      const c = G.clone;
+      drawVeilFlame(c.x + c.w / 2, c.y + c.h / 2, c.face, c.runT, 0.88, false, t);
+    }
+    // Estrela Guia ativa: estrela sobre a Faísca (pisca no aviso de expiração)
+    if (G.guiaT > 0 && p) {
+      const warn = G.guiaT <= VEIL.GUIA_WARN;
+      const blink = warn && Math.sin(t * 14) < 0 ? 0.3 : 1;
+      ctx.save(); ctx.globalAlpha = blink;
+      drawGlow(p.x + p.w / 2, p.y - 16, 30, "rgba(242,201,76,.55)", 0.85);
+      ctx.fillStyle = "#f2c94c";
+      starGlyph(p.x + p.w / 2, p.y - 16 + Math.sin(t * 4) * 2, 8.4, t * 2.4); ctx.fill();
+      ctx.restore();
+    }
+  }
+  function drawReflexo(t) {
+    const rf = G.reflexo;
+    if (!rf) return;
+    const R = REFLEXO, p = G.player;
+    const cx = rf.x + R.W / 2, cy = rf.y + R.H / 2;
+    const morto = rf.state === "morto";
+    const stunned = rf.state === "atordoado";
+    // espelho central da arena (o eixo da simetria)
+    ctx.save();
+    ctx.globalAlpha = rf.state === "swapWarn" ? 0.5 + Math.sin(t * 14) * 0.3 : 0.34;
+    ctx.strokeStyle = "#e8eefc"; ctx.lineWidth = 2.4; ctx.setLineDash([10, 8]);
+    ctx.beginPath(); ctx.moveTo(480, 120); ctx.lineTo(480, R.FLOOR_Y); ctx.stroke();
+    ctx.restore();
+    // sombra no chão
+    ctx.fillStyle = "rgba(12,10,30,.35)";
+    ctx.beginPath(); ctx.ellipse(cx, R.FLOOR_Y + 4, 26, 6, 0, 0, 7); ctx.fill();
+    // fantasmas dos ecos pendentes (telegrafia ≥0,9s antes de executar)
+    if (rf.state === "espelha") {
+      for (const e of rf.echoes) {
+        const lead = e.at - G.time;
+        if (lead > R.ECHO_TELE || lead <= 0) continue;
+        const u = 1 - lead / R.ECHO_TELE;
+        ctx.save(); ctx.globalAlpha = 0.25 + u * 0.45;
+        if (e.kind === "jump") {
+          ctx.strokeStyle = "#e8eefc"; ctx.lineWidth = 2.4; ctx.lineCap = "round";
+          ctx.beginPath(); ctx.moveTo(cx, rf.y - 14 - u * 10); ctx.lineTo(cx, rf.y - 4 - u * 10); ctx.stroke();
+          ctx.fillStyle = "#e8eefc"; ctx.font = "bold 16px system-ui"; ctx.textAlign = "center";
+          ctx.fillText("▲", cx, rf.y - 16 - u * 10);
+        } else {
+          const dir = p && p.x + p.w / 2 >= cx ? 1 : -1;
+          ctx.fillStyle = "#e8eefc"; ctx.font = "bold 19px system-ui"; ctx.textAlign = "center";
+          ctx.fillText(dir > 0 ? "»»" : "««", cx + dir * (22 + u * 14), cy + 6);
+        }
+        ctx.restore();
+      }
+    }
+    // corpo
+    ctx.save();
+    if (morto) ctx.globalAlpha = Math.max(0.15, rf.t / 1.8);
+    if (rf.state === "desync" || rf.state === "recompoe") ctx.globalAlpha = 0.55 + Math.sin(t * 10) * 0.15;
+    if (rf.flashT > 0) { ctx.fillStyle = "rgba(255,255,255,.5)"; ctx.beginPath(); ctx.arc(cx, cy, 26, 0, 7); ctx.fill(); }
+    drawVeilFlame(cx, cy, rf.face, rf.runT, 1, stunned || morto, t);
+    ctx.restore();
+    if (rf.state === "espelha" && rf.dashT <= 0) { // escudo do véu: pisada ricocheteia
+      ctx.strokeStyle = "rgba(207,216,232,.8)"; ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.arc(cx, cy, 27 + Math.sin(t * 4) * 1.8, 0, 7); ctx.stroke();
+    }
+    if (stunned) { // janela de pisada: ▼ pulsante + anel com o tempo da janela
+      ctx.strokeStyle = "rgba(242,201,76,.9)"; ctx.lineWidth = 4; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.arc(cx, cy, 34, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, rf.t / R.OPEN_TIME)); ctx.stroke();
+      ctx.fillStyle = "#f2c94c"; ctx.font = "bold 30px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("▼", cx, rf.y - 30 + Math.abs(Math.sin(t * 5)) * 8);
+      ctx.fillStyle = "#ffd54d";
+      for (let i = 0; i < 3; i++) {
+        const a = t * 6 + (i * Math.PI * 2) / 3;
+        starGlyph(cx + Math.cos(a) * 22, rf.y - 10 + Math.sin(a) * 4, 5, a); ctx.fill();
+      }
+    }
+    if (rf.state === "swapWarn") { // aviso da troca de lado
+      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(480, R.CENTER_Y - 96, 13, 0, 7); ctx.fill();
+      ctx.strokeStyle = "#b06ae0"; ctx.lineWidth = 2.4; ctx.stroke();
+      ctx.fillStyle = "#b06ae0"; ctx.font = "bold 17px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("⇋", 480, R.CENTER_Y - 90 + Math.sin(t * 10) * 1.6);
+    }
+  }
+  function drawReflexoBar() {
+    const rf = G.reflexo;
+    if (!rf || G.screen !== "game") return;
+    const w = 430, x = (VW - w) / 2, y = 12;
+    ctx.fillStyle = "rgba(16,12,38,.6)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(T("reflexoName"), VW / 2, y + 13);
+    ctx.fillStyle = "rgba(255,255,255,.2)"; roundRect(x, y + 19, w, 13, 6); ctx.fill();
+    const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+    grad.addColorStop(0, "#e8eefc"); grad.addColorStop(1, "#b06ae0");
+    ctx.fillStyle = grad;
+    if (rf.barW > 0.01) { roundRect(x, y + 19, Math.max(12, w * rf.barW), 13, 6); ctx.fill(); }
+    ctx.strokeStyle = "rgba(16,12,38,.6)"; ctx.lineWidth = 1.6;
+    for (let i = 1; i < 5; i++) { ctx.beginPath(); ctx.moveTo(x + (w / 5) * i, y + 19); ctx.lineTo(x + (w / 5) * i, y + 32); ctx.stroke(); }
+    const msg = rf.msgT > 0 ? T(rf.msgKey) : (!rf.stompedOnce && !rf.dead ? T("reflexoHint") : "");
+    if (msg) {
+      ctx.font = "bold 15px system-ui";
+      const mw = ctx.measureText(msg).width + 28;
+      ctx.fillStyle = "rgba(255,243,214,.94)"; roundRect((VW - mw) / 2, y + 48, mw, 30, 9); ctx.fill();
+      ctx.strokeStyle = "#c9a35f"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = "#5a3a12"; ctx.fillText(msg, VW / 2, y + 68);
+    }
+  }
+
   function drawColossusSparks(t) { // marcas de telegrafia + faíscas a cair (por cima do jogador)
     const co = G.colossus;
     if (!co) return;
@@ -10037,7 +11455,8 @@ if (typeof document !== "undefined") {
   }
   function drawColossusBar() {
     const co = G.colossus;
-    if (!co || G.screen !== "game") return;
+    if (!co) { drawReflexoBar(); return; }
+    if (G.screen !== "game") return;
     const w = 430, x = (VW - w) / 2, y = 12;
     ctx.fillStyle = "rgba(20,12,8,.6)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
     ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
@@ -10652,6 +12071,26 @@ if (typeof document !== "undefined") {
     ctx.restore();
   }
   function drawPlat(s, th, t, tema) {
+    if (s.type === "espelho") { // plataforma-espelho sólida: vidro prateado com contorno pulsante
+      if (![s.x, s.y, s.w, s.h].every(Number.isFinite)) return;
+      const guiaWarn = G.guiaT > 0 && G.guiaT <= VEIL.GUIA_WARN;
+      const swapWarn = !!(G.reflexo && G.reflexo.state === "swapWarn" && s.swapSide);
+      const blink = (guiaWarn || swapWarn) ? (Math.sin(t * 16) > 0 ? 1 : 0.35) : 1;
+      ctx.save();
+      ctx.globalAlpha = blink;
+      drawGlow(s.x + s.w / 2, s.y + 6, s.w * 0.55, "rgba(216,232,255,.35)", 0.7 + Math.sin(t * 2.6 + s.x) * 0.15);
+      const grd = ctx.createLinearGradient(s.x, s.y, s.x, s.y + s.h);
+      grd.addColorStop(0, "#e8eefc"); grd.addColorStop(0.5, "#a8b8d8"); grd.addColorStop(1, "#6f83ab");
+      ctx.fillStyle = grd; roundRect(s.x, s.y, s.w, s.h, 6); ctx.fill();
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2.2; // contorno luminoso sempre legível
+      roundRect(s.x + 1, s.y + 1, s.w - 2, s.h - 2, 5); ctx.stroke();
+      ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = 1.6; // reflexo diagonal
+      ctx.beginPath(); ctx.moveTo(s.x + 14, s.y + s.h - 3); ctx.lineTo(s.x + 30, s.y + 3); ctx.stroke();
+      ctx.fillStyle = "#ffffff"; ctx.font = "bold 12px system-ui"; ctx.textAlign = "center";
+      ctx.fillText(guiaWarn || swapWarn ? "⚠" : "✦", s.x + s.w / 2, s.y + s.h / 2 + 4.5);
+      ctx.restore();
+      return;
+    }
     if (s.type === "tapete") { // tapete rolante: rolos + setas animadas na direção
       if (![s.x, s.y, s.w, s.h].every(Number.isFinite)) return;
       ctx.fillStyle = "rgba(15,10,8,.3)"; roundRect(s.x + 3, s.y + 9, s.w, s.h, 8); ctx.fill();
@@ -11273,6 +12712,7 @@ if (typeof document !== "undefined") {
     florescer: '<svg viewBox="0 0 24 24"><path d="M12 11c1.8-3.6 1.8-6.4 0-9-1.8 2.6-1.8 5.4 0 9zm0 0c3.9-1 6.3-2.8 7.4-5.6-3.1-.4-5.7 1.3-7.4 5.6zm0 0c2.6 3.1 5 4.5 8 4.4-.9-3-3.4-4.7-8-4.4zm0 0c-2.6 3.1-5 4.5-8 4.4.9-3 3.4-4.7 8-4.4zm0 0C8.1 10 5.7 8.2 4.6 5.4c3.1-.4 5.7 1.3 7.4 5.6z" fill="currentColor"/><path d="M12 15v7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
     ancora: '<svg viewBox="0 0 24 24"><circle cx="12" cy="4" r="2.2" stroke="currentColor" stroke-width="2.2" fill="none"/><path d="M12 6.5V21M5.5 10.5h13M4 14c0 4.4 3.6 7 8 7s8-2.6 8-7M4 14L2.2 17M20 14l1.8 3" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     luar: '<svg viewBox="0 0 24 24"><path d="M20 13.5A8.5 8.5 0 1 1 10.5 4a7 7 0 0 0 9.5 9.5z" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linejoin="round"/><path d="M17.5 3.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" fill="currentColor"/></svg>',
+    estrelaguia: '<svg viewBox="0 0 24 24"><path d="M15 3l1.9 4.4L21.5 8l-3.6 3 1 4.6L15 13.2l-3.9 2.4 1-4.6-3.6-3 4.6-.6z" fill="currentColor"/><path d="M9 14L3 20M12 15.5L7.5 21M6.5 11.5L2.5 16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
   };
 
   function renderHand() {
@@ -11353,7 +12793,7 @@ if (typeof document !== "undefined") {
       if (ph.bonus.length) order.splice(2, 0, ...ph.bonus); // bónus após o 2.º nível da fase
       for (const i of order) {
         const L = LEVELS[i];
-        if (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6 || L.boss7) {
+        if (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6 || L.boss7 || L.boss8 || L.boss9) {
           const hb = document.createElement("div");
           hb.className = "mundo-titulo mundo-chefe";
           hb.textContent = T("finalBoss");
@@ -11363,12 +12803,12 @@ if (typeof document !== "undefined") {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.dataset.level = i;
-        btn.className = "fase-btn" + (locked ? " trancada" : "") + ((L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6 || L.boss7) ? " chefe" : "") + (L.bonus ? " bonus" : "");
+        btn.className = "fase-btn" + (locked ? " trancada" : "") + ((L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6 || L.boss7 || L.boss8 || L.boss9) ? " chefe" : "") + (L.bonus ? " bonus" : "");
         btn.disabled = locked;
         const st = save.stars[i] || 0;
         btn.classList.add("tema-" + L.tema);
         const titulo = L.bonus ? T("bonusTitle", { name: levelName(LANG, i) }) : T("levelTitle", { n: localNumber(i), name: levelName(LANG, i) });
-        const selo = (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6 || L.boss7) ? `<span class="fase-selo">${T("bossSeal")}</span>` : L.bonus ? `<span class="fase-selo selo-bonus">${T("bonusSeal")}</span>` : "";
+        const selo = (L.boss || L.boss2 || L.boss3 || L.boss4 || L.boss5 || L.boss6 || L.boss7 || L.boss8 || L.boss9) ? `<span class="fase-selo">${T("bossSeal")}</span>` : L.bonus ? `<span class="fase-selo selo-bonus">${T("bonusSeal")}</span>` : "";
         const direita = locked ? (L.bonus ? T("lockedBonus") : T("lockedPrev")) : "★".repeat(st) + "☆".repeat(3 - st);
         btn.innerHTML = `<span class="fase-info"><span class="fase-mini" aria-hidden="true"></span><strong>${titulo}</strong>${selo}</span><span class="fase-estrelas">${direita}</span>`;
         btn.addEventListener("click", () => startLevel(i));
@@ -11466,7 +12906,7 @@ if (typeof document !== "undefined") {
   // se o servidor tiver uma versão mais nova, recarrega uma única vez
   // (guarda em sessionStorage contra ciclos), para nunca ficar preso numa
   // build antiga em cache no telemóvel
-  const BUILD_VERSION = "21";
+  const BUILD_VERSION = "22";
   function checkVersion() {
     try {
       if (typeof fetch !== "function") return;
