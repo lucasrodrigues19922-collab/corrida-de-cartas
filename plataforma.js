@@ -370,6 +370,13 @@ function updraftBridge(level, a, b) {
   }
   return false;
 }
+// A coluna de luz liga a plataforma a à b? (entrada na base, saída no topo)
+function luzBridge(level, a, b) {
+  for (const c of level.colunasLuz || []) {
+    if (luzEntryOk(c, a) && luzExitOk(c, b)) return true;
+  }
+  return false;
+}
 // Águia da Tempestade: mergulha telegrafada, pousa atrás de um escudo de
 // vento (quebra com o dash do Vendaval/Giro) e fica exposta para a pisada.
 const EAG = {
@@ -1227,6 +1234,152 @@ function esfingeCoreBox(open) {
 }
 function esfingeWaveCrossTime() { return (SPHINX.WAVE_W + PHYS.PLAYER_W) / SPHINX.WAVE_SPEED; }
 
+// ---------------- Fase 11: Coro dos Anjos (puro) ----------------
+// Plataformas-nota aparecem/desaparecem num ciclo melódico fechado de 8
+// batidas (1s cada) no relógio do mundo (G.time): cada nota toca um tom ao
+// surgir, brilha 1,0s antes de sumir e mostra o contorno fantasma 1 batida
+// antes de voltar — o ritmo nunca exige precisão de frame (janelas de 2–4s,
+// espera segura sempre provada pelo grafo). Sinos fazem surgir pontes de
+// notas (1,0s de brilho crescente + 6s sólidas, pulso de aviso no fim).
+// Colunas de luz elevam suavemente (entrada/saída com salto, nunca prendem).
+// Querubins patrulham em senoide lenta e, em coro, trocam de altura com
+// telegrafia de 1,0s. A carta Tempo abranda o relógio do mundo para 0,5×
+// (inimigos, perigos e ciclos) sem tocar na Faísca: todas as janelas do
+// validador são em tempo-mundo, por isso a carta só ajuda.
+const CHOIR = {
+  BEAT: 1.0, CYCLE_BEATS: 8,
+  NOTE_WARN: 1.0, NOTE_GHOST: 1.0,
+  NOTE_MIN_W: 90, NOTE_MAX_W: 210, NOTE_H: 18,
+  NOTE_MIN_BEATS: 2, NOTE_MAX_BEATS: 4,
+  BRIDGE_TELE: 1.0, BRIDGE_TIME: 6, BRIDGE_WARN: 1.2, BELL_CD: 1.0,
+  LUZ_LIFT: 210, LUZ_ACCEL: 4200, LUZ_MIN_W: 56, LUZ_MAX_W: 110, // LUZ_ACCEL vence a gravidade (como a térmica)
+  QUER_W: 30, QUER_H: 26, QUER_SPEED: 46, QUER_AMP: 26, QUER_PERIOD: 2.6,
+  QUER_VMAX: 90, QUER_SHIFT_PERIOD: 5.2, QUER_SHIFT_TELE: 1.0,
+  PAUTA_R: 22,
+  TEMPO_TIME: 4, TEMPO_FACTOR: 0.5, TEMPO_WARN: 1.0,
+  NOTE_FREQS: [523.25, 587.33, 659.25, 783.99, 880], // pentatónica C5 D5 E5 G5 A5
+  MIN_REACTION: 0.7,
+};
+function choirCycle() { return CHOIR.BEAT * CHOIR.CYCLE_BEATS; }
+function notaPhaseAt(t) { // fase melódica 0..7 (uma por batida) no relógio do mundo
+  const c = choirCycle();
+  return Math.floor((((t % c) + c) % c) / CHOIR.BEAT) % CHOIR.CYCLE_BEATS;
+}
+function notaStateAt(pl, t) { // "on" | "warn" (brilha, ainda sólida) | "ghost" (contorno) | "off"
+  const c = choirCycle();
+  const beatPos = (((t % c) + c) % c) / CHOIR.BEAT;
+  const rel = (((beatPos - (pl.beat || 0)) % CHOIR.CYCLE_BEATS) + CHOIR.CYCLE_BEATS) % CHOIR.CYCLE_BEATS;
+  const beats = pl.beats || 2;
+  if (rel < beats) return rel >= beats - CHOIR.NOTE_WARN / CHOIR.BEAT ? "warn" : "on";
+  return rel >= CHOIR.CYCLE_BEATS - CHOIR.NOTE_GHOST / CHOIR.BEAT ? "ghost" : "off";
+}
+function notaSolidAt(pl, t) { const s = notaStateAt(pl, t); return s === "on" || s === "warn"; }
+function notaOnTime(pl) { return (pl.beats || 2) * CHOIR.BEAT; }
+function notaCrossTime(w) { return (w + PHYS.PLAYER_W) / PHYS.SPEED; }
+function bridgeStateAt(bridgeT) { // bridgeT desce de BRIDGE_TELE+BRIDGE_TIME até 0
+  if (bridgeT > CHOIR.BRIDGE_TIME) return "tele";
+  if (bridgeT > CHOIR.BRIDGE_WARN) return "on";
+  return bridgeT > 0 ? "warn" : "off";
+}
+function bridgeSolidAt(bridgeT) { const s = bridgeStateAt(bridgeT); return s === "on" || s === "warn"; }
+function bellBox(b) { return { x: b.x - 20, y: b.y - 48, w: 40, h: 48 }; }
+function luzVy(vy, dt) { // a coluna de luz leva vy para -LUZ_LIFT sem solavancos
+  const target = -CHOIR.LUZ_LIFT;
+  return vy > target ? Math.max(target, vy - CHOIR.LUZ_ACCEL * dt) : vy;
+}
+function luzEntryOk(col, pl) { // a plataforma deixa os pés entrar na coluna
+  return pl.x + pl.w >= col.x - 20 && pl.x <= col.x + col.w + 20 && pl.y >= col.y - 10 && pl.y <= col.y + col.h + 40;
+}
+function luzExitOk(col, pl) { // saída no topo: deriva lateral + salto curto alcança a plataforma
+  const gap = Math.max(0, Math.max(col.x - (pl.x + pl.w), pl.x - (col.x + col.w)));
+  return gap <= 190 && pl.y >= col.y - 120 && pl.y <= col.y + 120;
+}
+function querSlots(n) { return n >= 3 ? [-26, 0, 26] : n === 2 ? [-20, 20] : [0]; }
+function querShiftIndex(t) { return Math.floor(t / CHOIR.QUER_SHIFT_PERIOD); }
+function querTeleAt(t) { // 0..1: progresso da telegrafia da próxima troca de altura (1,0s)
+  const frac = ((t % CHOIR.QUER_SHIFT_PERIOD) + CHOIR.QUER_SHIFT_PERIOD) % CHOIR.QUER_SHIFT_PERIOD;
+  const start = CHOIR.QUER_SHIFT_PERIOD - CHOIR.QUER_SHIFT_TELE;
+  return frac >= start ? (frac - start) / CHOIR.QUER_SHIFT_TELE : 0;
+}
+function querTargetY(e, t) { // altura-alvo do querubim (slot do coro + balanço suave)
+  const n = e.coroN || 1;
+  const slots = querSlots(n);
+  const slot = slots[((e.coroIdx || 0) + querShiftIndex(t)) % slots.length];
+  const bob = Math.sin((t * Math.PI * 2) / CHOIR.QUER_PERIOD + (e.phase || 0)) * (n > 1 ? 4 : CHOIR.QUER_AMP);
+  return e.y + slot + bob;
+}
+function querYRange(e, n) { // extremos de py (topo da caixa) ao longo do ciclo completo
+  const slots = querSlots(n || 1);
+  const bob = (n || 1) > 1 ? 4 : CHOIR.QUER_AMP;
+  return { min: e.y + Math.min(...slots) - bob, max: e.y + Math.max(...slots) + bob };
+}
+function tempoFactorAt(tempoT) { return tempoT > 0 ? CHOIR.TEMPO_FACTOR : 1; }
+// O Serafim do Coro (chefe da Fase 11): mostra uma melodia de sinos em loop;
+// tocar os 3 sinos na ordem faz descer o núcleo-halo por 3,6s (▼) para 1 de
+// 6 pisadas. Sino errado dispara uma rajada de notas telegrafada (colunas
+// marcadas, vão seguro) e a melodia recomeça com aviso — nunca dano
+// instantâneo. Rajadas e ondas do coro alternam a cada 7s, sempre
+// telegrafadas e esquiváveis. Uma só aceleração: à 2ª pisada a melodia
+// passa a 4 notas (rajadas e ondas nunca aceleram). A runa repete a
+// melodia sem castigo. Contacto corporal empurra/ricochete sem magoar.
+const SERAPHIM = {
+  HP: 6, FLOOR_Y: 460, BELL_Y: 372, CENTER_Y: 364, BELL_MIN_W: 110,
+  BELLS: [{ x: 175, sym: 0 }, { x: 480, sym: 1 }, { x: 785, sym: 2 }], // grave, médio, agudo
+  CORE: { x: 452, y: 296, w: 56, h: 52 }, CORE_CLOSED_Y: 196, CORE_CLOSED_H: 44,
+  OPEN_TIME: 3.6, DESCEND_TIME: 0.6,
+  SHOW_ON: 0.55, SHOW_GAP: 0.18, SHOW_PAUSE: 1.0,
+  VOLLEY_TELE: 0.95, VOLLEY_SPEED: 380, VOLLEY_W: 64, VOLLEY_TOP: 110, NOTE_W: 22, NOTE_H: 26,
+  VOLLEY_SLOTS: [120, 280, 440, 600, 760],
+  VOLLEY_PATTERNS: [[0, 2, 4], [1, 3], [0, 3], [1, 4]],
+  WAVE_TELE: 0.95, WAVE_SPEED: 220, WAVE_W: 76, WAVE_H: 34,
+  ATK_PERIOD: 7,
+  STOMP_PAD: 10, STOMP_MIN_VY: 40, BOUNCE: 560, INVULN_AFTER: 0.8,
+  ACCEL_HP: 4, MELODY_LEN: [3, 4], RECOVER: 0.9,
+  RUNE_X: 480, CYCLE_PACK_X: [180, 780], CYCLE_PACK_Y: 420,
+  MIN_REACTION: 0.7,
+};
+function seraphimPhase(hp) { return hp <= SERAPHIM.ACCEL_HP ? 1 : 0; } // uma só aceleração
+function seraphimMelodyLen(hp) { return SERAPHIM.MELODY_LEN[seraphimPhase(hp)]; }
+function seraphimVolleySpeed(hp) { return SERAPHIM.VOLLEY_SPEED; } // a rajada nunca acelera
+function seraphimWaveSpeed(hp) { return SERAPHIM.WAVE_SPEED; } // a onda nunca acelera
+function seraphimMelody(rng, len) { // sinos 0..2 sem repetições imediatas (legível)
+  const out = [Math.floor(rng() * 3) % 3];
+  while (out.length < len) out.push((out[out.length - 1] + 1 + (Math.floor(rng() * 2) % 2)) % 3);
+  return out;
+}
+function seraphimShowCycle(len) { return len * (SERAPHIM.SHOW_ON + SERAPHIM.SHOW_GAP) + SERAPHIM.SHOW_PAUSE; }
+function seraphimShowLit(len, showT) { // índice da nota acesa no ciclo (-1 = pausa)
+  const step = SERAPHIM.SHOW_ON + SERAPHIM.SHOW_GAP;
+  const cyc = seraphimShowCycle(len);
+  const t = (((showT % cyc) + cyc) % cyc);
+  const i = Math.floor(t / step);
+  return i < len && t - i * step < SERAPHIM.SHOW_ON ? i : -1;
+}
+function seraphimCoreBox(open) {
+  return open ? { ...SERAPHIM.CORE } : { x: SERAPHIM.CORE.x, y: SERAPHIM.CORE_CLOSED_Y, w: SERAPHIM.CORE.w, h: SERAPHIM.CORE_CLOSED_H };
+}
+function seraphimVolleyPattern(cycle) { return SERAPHIM.VOLLEY_PATTERNS[((cycle % SERAPHIM.VOLLEY_PATTERNS.length) + SERAPHIM.VOLLEY_PATTERNS.length) % SERAPHIM.VOLLEY_PATTERNS.length]; }
+function seraphimVolleySafeZones(pattern) { // trechos de chão fora das colunas marcadas
+  const cols = pattern.map((i) => [SERAPHIM.VOLLEY_SLOTS[i] - SERAPHIM.VOLLEY_W / 2, SERAPHIM.VOLLEY_SLOTS[i] + SERAPHIM.VOLLEY_W / 2]).sort((a, b) => a[0] - b[0]);
+  const zones = [];
+  let x0 = 0;
+  for (const [c0, c1] of cols) { if (c0 > x0) zones.push({ x0, x1: c0 }); x0 = Math.max(x0, c1); }
+  if (x0 < 960) zones.push({ x0, x1: 960 });
+  return zones;
+}
+function seraphimVolleyMaxDist(pattern) { // maior distância de qualquer ponto do chão ao vão seguro
+  const zones = seraphimVolleySafeZones(pattern);
+  let maxD = 0;
+  for (let x = 0; x <= 960; x += 8) {
+    let d = Infinity;
+    for (const z of zones) d = Math.min(d, x < z.x0 ? z.x0 - x : x > z.x1 ? x - z.x1 : 0);
+    maxD = Math.max(maxD, d);
+  }
+  return maxD;
+}
+function seraphimVolleyFallTime() { return (SERAPHIM.FLOOR_Y - SERAPHIM.VOLLEY_TOP) / SERAPHIM.VOLLEY_SPEED; }
+function seraphimWaveCrossTime() { return (SERAPHIM.WAVE_W + PHYS.PLAYER_W) / SERAPHIM.WAVE_SPEED; }
+
 // ---------------- Jornada ao Pleroma: fases, chaves e save (puro) ----------------
 // 12 fases (4 níveis + chefe = 1 Chave) + Fase Celestial (Selo da 13ª Fita).
 // A Fase 1 é o jogo original (9 níveis + bónus); as seguintes têm 5 níveis.
@@ -1241,7 +1394,7 @@ const PHASES = [
   { key: 8,  nome: "Forja das Estrelas", levels: [40, 41, 42, 43, 44], bonus: [], cor: "#f5b301" },
   { key: 9,  nome: "Espelhos do Véu",    levels: [45, 46, 47, 48, 49], bonus: [], cor: "#9b59d0" },
   { key: 10, nome: "Areias do Tempo",    levels: [50, 51, 52, 53, 54], bonus: [], cor: "#e2c53a" },
-  { key: 11, nome: "Coro dos Anjos",     levels: [], bonus: [], cor: "#ffd9ec" },
+  { key: 11, nome: "Coro dos Anjos",     levels: [55, 56, 57, 58, 59], bonus: [], cor: "#ffd9ec" },
   { key: 12, nome: "Limiar do Uno",      levels: [], bonus: [], cor: "#ffffff" },
   { key: 13, nome: "Fase Celestial",     levels: [], bonus: [], cor: "#fff3b0", celestial: true },
 ];
@@ -1381,11 +1534,12 @@ const CARDS = {
   luar:     { nome: "Luar",          desc: "Gravidade da lua por 4s: saltos gigantes e queda lenta", cor: "#c8d8f0" },
   estrelaguia: { nome: "Estrela Guia", desc: "Plataformas-espelho te seguram por 6s; portais certos brilham dourados", cor: "#f2c94c" },
   reflexo:  { nome: "Reflexo",        desc: "Invoca o seu reflexo por 6s: prime interruptores e pega anéis", cor: "#b06ae0" },
+  tempo:    { nome: "Tempo",          desc: "Abranda inimigos e perigos por 4s: você move-se normalmente", cor: "#5db9f2" },
 };
 // Baralho base (8 cartas originais) + cartas desbloqueadas por chaves.
 const DECK = ["mola", "giro", "anel", "brasa", "gota", "broto", "evolucao", "bandeira"];
-const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume", "florescer", "ancora", "luar", "estrelaguia", "reflexo"]);
-const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4, florescer: 5, ancora: 6, luar: 7, estrelaguia: 8, reflexo: 9 }; // nº de chaves necessário
+const ALL_CARDS = DECK.concat(["correnteza", "chuva", "vendaval", "lume", "florescer", "ancora", "luar", "estrelaguia", "reflexo", "tempo"]);
+const CARD_UNLOCK = { correnteza: 1, chuva: 2, vendaval: 3, lume: 4, florescer: 5, ancora: 6, luar: 7, estrelaguia: 8, reflexo: 9, tempo: 10 }; // nº de chaves necessário
 function availableDeck(keysCount) {
   return ALL_CARDS.filter((id) => (CARD_UNLOCK[id] || 0) <= (keysCount || 0));
 }
@@ -1470,8 +1624,15 @@ const I18N = {
       esfingeWrong: "Wrong statue — jump the sand wave!", esfingeWave: "Sand wave! Jump it or take refuge on the statues!",
       esfingeGood: "Correct! Keep going…", esfingeRepeat: "Watch again — no penalty!", esfingeFourSymbols: "Now the sequence has 4 symbols!",
       esfingeShow: "Watch the symbols above her head…",
+      serafimName: "🎵 SERAPHIM OF THE CHOIR", serafimHint: "Ring the bells in the melody order to bring him down!",
+      serafimDown: "The Seraphim bows to harmony!", serafimFive: "Yes! 5 stomps to go!", serafimFour: "4 stomps to go!", serafimThree: "3 stomps to go!", serafimTwo: "2 stomps to go!", serafimOne: "Almost! 1 stomp to go!",
+      serafimOpen: "The halo is open — stomp it now!", serafimClosed: "The halo closed — follow the melody again!",
+      serafimWrong: "Wrong bell — dodge the note volley!", serafimVolley: "Note volley! Stand outside the marked columns!",
+      serafimWave: "Choir wave! Jump it or take refuge on the bells!",
+      serafimGood: "Correct note! Keep going…", serafimRepeat: "Listen again — no penalty!", serafimFourNotes: "Now the melody has 4 notes!",
+      serafimShow: "Watch the melody above his head…",
       detailNextPhase: " · Next: Phase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>, Key 5 unlocks <strong>Bloom</strong>, Key 6 unlocks <strong>Anchor</strong>, Key 7 unlocks <strong>Moonlight</strong>, Key 8 unlocks <strong>Guiding Star</strong>, Key 9 unlocks <strong>Reflection</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
+      help8: "<strong>8.</strong> <strong>Journey to the Pleroma:</strong> beat each phase's boss to earn a <strong>Key of Return to the One</strong> (12 Keys = 12 DNA strands). Each Key unlocks a new card — Key 1 unlocks <strong>Surge</strong>, Key 2 unlocks <strong>Rain</strong>, Key 3 unlocks <strong>Gale</strong>, Key 4 unlocks <strong>Glow</strong>, Key 5 unlocks <strong>Bloom</strong>, Key 6 unlocks <strong>Anchor</strong>, Key 7 unlocks <strong>Moonlight</strong>, Key 8 unlocks <strong>Guiding Star</strong>, Key 9 unlocks <strong>Reflection</strong> and Key 10 unlocks <strong>Time</strong>. In <strong>Phase 2</strong>, tap jump repeatedly to <strong>swim</strong> up; near the surface you leap out of the water.",
       help10: "<strong>10.</strong> In <strong>Phase 4</strong>: <strong>wind gusts</strong> warn you before they blow — wait on a safe ledge or run against them. <strong>Updrafts</strong> lift you: jump inside one and float up. <strong>Cloud platforms</strong> hold you (temporary ones fade — keep moving, there is always ground below). The <strong>Gale</strong> card is an air dash: use it mid-jump, then <strong>hold jump to glide</strong> across long gaps. The <strong>Storm Eagle</strong> perches behind a wind shield: a <strong>Gale</strong> or <strong>Speed Spin</strong> pack appears by the perch every cycle — dash through the shield and stomp her 5 times!",
       help9: "<strong>9.</strong> In <strong>Phase 3</strong>: cross lava lakes on <strong>crusts</strong> (temporary ones <strong>sink</strong> — keep moving!), ride <strong>heat platforms</strong> up on thermal jets and cross <strong>flame curtains</strong> while they are out — or douse them with <strong>Rain</strong>, which also crusts the lava under you. The <strong>Lesser Phoenix</strong> perches behind a flame shield: a <strong>Droplet</strong> or <strong>Rain</strong> pack appears by the perch every cycle — douse the shield and stomp her 5 times!",
       help11: "<strong>11.</strong> In <strong>Phase 5</strong>: in the <strong>dark zones</strong> you only see a circle of light around you — follow the glowing <strong>rings and light crystals</strong> (there is always safe ground below). Touch <strong>crystal switches</strong> to swap crystal platforms in pairs and open crystal doors. Cross <strong>light beams</strong> while they are off; <strong>mirrors</strong> bend beams onto target crystals that open the way. Stomp <strong>crystal echoes</strong> and they split into slow fragments. The <strong>Glow</strong> card lights up the dark and switches on nearby crystals. The <strong>Crystal Guardian</strong> opens its core only while both side crystals are lit — a <strong>Glow</strong> pack appears by the core every cycle: light both crystals and stomp the core 5 times!",
@@ -1480,10 +1641,11 @@ const I18N = {
       help15: "<strong>15.</strong> In <strong>Phase 9</strong>: <strong>Veil portals</strong> come in same-colour pairs — step into one and out the other, keeping your speed (the <strong>arrow</strong> and the <strong>ghost preview</strong> show where you will come out, and exits are always safe). In <strong>mirror zones</strong> your <strong>reflection clone</strong> copies your moves in reverse on the other side: it presses <strong>prisms</strong> and grabs <strong>silver rings</strong> for you — it never hurts you and never blocks the way. <strong>Mirror platforms</strong> hold only the clone (their silver outline is always visible, with safe ground below); the <strong>Guiding Star</strong> card makes them hold you too for 6 seconds and lights the true portal gold (it blinks before it ends, and never drops you mid-step). Prisms swap mirror-platform sets and open crystal doors. Stomp a <strong>Veil Sentinel</strong> only while your clone distracts her — she glows first. <strong>The Reflection</strong> copies your every move and echoes your jumps and dashes: cross a portal to desync it, then stomp it 5 times — and watch for the mirror swapping sides!",
       help12: "<strong>12.</strong> In <strong>Phase 6</strong>: <strong>growing vines</strong> warn you before they grow — stand on one and ride it up, or wait for a vine bridge to stretch out (there is always safe ground below). Touch <strong>season totems</strong> to cycle spring → summer → autumn → winter: each season grows its own platforms (winter ones are <strong>icy</strong> — brake early!). Stomp <strong>seedlings</strong> as they hop. The <strong>Bloom</strong> card makes nearby vines grow at once and grows a leaf bridge under you. The <strong>Ancient Tree</strong> opens its heart only while both side buds are bloomed — a <strong>Bloom</strong> pack appears by the heart every cycle: bloom both buds and stomp the heart 5 times! Watch the seasons: jump the <strong>pollen waves</strong> and dodge the <strong>roots</strong> where the ground cracks.",
       help16: "<strong>16.</strong> In <strong>Phase 10</strong>: <strong>time zones</strong> change the flow — inside a <strong>golden hourglass</strong> band everything slows down (your jumps cover the same distance, with much more time to steer); inside a <strong>blue</strong> band everything speeds up. The flow never changes mid-jump: it waits until you land, and the glowing edge warns you first. Touch an <strong>hourglass switch</strong> to flip its zone between slow and fast. <strong>Sand platforms</strong> tremble, then crumble — keep moving (they regrow, and there is always safe ground below). Ride <strong>moving dunes</strong> up and down, and stomp <strong>time scarabs</strong> as they roll (they pause and flash before turning). The <strong>Reflection</strong> card summons your mirrored clone for 6 seconds: it presses switches and grabs rings for you, and never hurts or blocks you. The <strong>Sphinx of Time</strong> shows a symbol sequence — step on the <strong>sun, moon and star statues</strong> in order to open her crystal core and stomp it 6 times! A wrong statue sends a <strong>sand wave</strong>: jump it or take refuge on the statues. Touch the <strong>rune</strong> to see the sequence again — no penalty for forgetting!",
+      help17: "<strong>17.</strong> In <strong>Phase 11</strong>: <strong>note platforms</strong> appear and vanish to a melody — each note glows before it fades and shows its ghost outline before it returns, and there is always safe ground to wait on. Touch a <strong>choir bell</strong> and a <strong>bridge of notes</strong> shines into place for a few seconds (it pulses before it fades). <strong>Light columns</strong> lift you gently: walk in, float up and jump out at the top. Stomp <strong>cherub messengers</strong> from above — in a choir they swap heights, but they glow first. Cross the floating <strong>sky-staff notes</strong> to play them (optional). The <strong>Time</strong> card slows enemies, hazards and the melody itself for 4 seconds while you move normally — it blinks before it ends. The <strong>Seraphim of the Choir</strong> sings a melody — ring the <strong>three bells</strong> in order to bring him down and stomp his halo 6 times! A wrong bell calls a <strong>note volley</strong>: stand outside the marked columns. Jump the <strong>choir waves</strong> or take refuge on the bells, and touch the <strong>rune</strong> to hear the melody again — no penalty for forgetting!",
     },
-    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena", "Seed Valley", "Season Grove", "Root River", "Heart of the Forest", "Ancient Tree Arena", "Full Moon Beach", "Inverted Grotto", "Silver Sea", "Tide Temple", "Leviathan Arena", "Forge Gates", "Metal River", "Celestial Anvil", "Heart of the Star", "Colossus Arena", "Veil Gallery", "The Other Side", "Shattered Prisms", "Hall of a Thousand Reflections", "Reflection Arena", "Dawn Dunes", "Temple of Hourglasses", "Sand River", "Sphinx Chamber", "Sphinx Arena"],
+    levels: ["Block Bridge", "Ring Track", "Elemental Arena", "Mixed Fortress", "Slippery Snow", "Wild River", "Volcano", "Fast Night", "Golem Arena", "Speedy Hills", "Deep River", "High Falls", "Mist Lake", "Bright Estuary", "Serpent Arena", "Ash Fields", "Underground Furnace", "Magma River", "Burning Summit", "Phoenix Arena", "Windy Peak", "High Currents", "Sea of Clouds", "Storm Crest", "Eagle Arena", "Quartz Grotto", "Hall of Mirrors", "Silent Abyss", "Crystal Cathedral", "Guardian Arena", "Seed Valley", "Season Grove", "Root River", "Heart of the Forest", "Ancient Tree Arena", "Full Moon Beach", "Inverted Grotto", "Silver Sea", "Tide Temple", "Leviathan Arena", "Forge Gates", "Metal River", "Celestial Anvil", "Heart of the Star", "Colossus Arena", "Veil Gallery", "The Other Side", "Shattered Prisms", "Hall of a Thousand Reflections", "Reflection Arena", "Dawn Dunes", "Temple of Hourglasses", "Sand River", "Sphinx Chamber", "Sphinx Arena", "Celestial Staircase", "Bells of Dawn", "River of Light", "Choir Cathedral", "Seraphim Arena"],
     phases: ["The Awakening", "Primordial Waters", "Flames of the Ether", "Winds of the Heights", "Crystals of Silence", "Roots of the World", "Moon Tides", "Forge of Stars", "Mirrors of the Veil", "Sands of Time", "Choir of Angels", "Threshold of the One", "Celestial Phase"],
-    keyNames: ["Earth", "Water", "Fire", "Air", "Light", "Life", "Moon", "Star", "Veil", "Time", "Sound", "One"],
+    keyNames: ["Earth", "Water", "Fire", "Air", "Light", "Life", "Moon", "Star", "Veil", "Time", "Harmony", "One"],
     cards: {
       mola: { name: "Spring Jump", desc: "Huge jump right now" },
       giro: { name: "Speed Spin", desc: "Dash that defeats enemies" },
@@ -1502,6 +1664,7 @@ const I18N = {
       luar: { name: "Moonlight", desc: "Moon gravity for 4s: giant leaps, slow falls" },
       estrelaguia: { name: "Guiding Star", desc: "Mirror platforms hold you for 6s; true portals shine gold" },
       reflexo: { name: "Reflection", desc: "Summons your reflection for 6s: presses switches and grabs rings" },
+      tempo: { name: "Time", desc: "Slows enemies and hazards for 4s — you move normally" },
     },
     signs: {
       "Seta direita ou D anda": "Right arrow or D to move",
@@ -1631,7 +1794,21 @@ const I18N = {
       "Tudo junto: tempo, areia, dunas e escaravelhos!": "All together: time, sand, dunes and scarabs!",
       "Esfinge: pisa as estátuas na ordem dos símbolos!": "Sphinx: step on the statues in symbol order!",
       "Onda de areia: salta ou refugia-te nas estátuas!": "Sand wave: jump it or take refuge on the statues!",
-      "A runa repete os símbolos — sem castigo!": "The rune repeats the symbols — no penalty!"
+      "A runa repete os símbolos — sem castigo!": "The rune repeats the symbols — no penalty!",
+      "Notas brilham antes de sumir: espera a tua nota!": "Notes glow before fading: wait for your note!",
+      "A melodia repete-se: há sempre chão seguro para esperar": "The melody repeats: there is always safe ground to wait on",
+      "Sino do coro: toca para fazer surgir a ponte de notas!": "Choir bell: touch it to raise the note bridge!",
+      "A ponte dura pouco: atravessa sem parar!": "The bridge lasts a few seconds: cross without stopping!",
+      "Coluna de luz: entra e sobe — salta para sair no topo!": "Light column: step in and rise — jump out at the top!",
+      "Querubim mensageiro: pisa-o por cima!": "Cherub messenger: stomp it from above!",
+      "No coro, os querubins trocam de altura: olha o brilho!": "In a choir, cherubs swap heights: watch the glow!",
+      "Pauta do céu: atravessa as notas para as tocar (opcional)!": "Sky staff: cross the notes to play them (optional)!",
+      "Tempo: abranda inimigos e perigos por 4s!": "Time: slows enemies and hazards for 4s!",
+      "Tudo junto: notas, sinos, luz e querubins!": "All together: notes, bells, light and cherubs!",
+      "Serafim: toca os sinos na ordem da melodia!": "Seraphim: ring the bells in the melody order!",
+      "Rajada de notas: fica fora das colunas marcadas!": "Note volley: stay out of the marked columns!",
+      "Onda do coro: salta ou refugia-te nos sinos!": "Choir wave: jump it or take refuge on the bells!",
+      "A runa repete a melodia — sem castigo!": "The rune repeats the melody — no penalty!"
 },
   },
   pt: {
@@ -1711,8 +1888,15 @@ const I18N = {
       esfingeWrong: "Estátua errada — salte a onda de areia!", esfingeWave: "Onda de areia! Salte ou refugie-se nas estátuas!",
       esfingeGood: "Certo! Continue…", esfingeRepeat: "Veja outra vez — sem castigo!", esfingeFourSymbols: "Agora a sequência tem 4 símbolos!",
       esfingeShow: "Olhe os símbolos acima da cabeça dela…",
+      serafimName: "🎵 SERAFIM DO CORO", serafimHint: "Toque os sinos na ordem da melodia para ele descer!",
+      serafimDown: "O Serafim curva-se à harmonia!", serafimFive: "Isso! Faltam 5 pisadas!", serafimFour: "Faltam 4 pisadas!", serafimThree: "Faltam 3 pisadas!", serafimTwo: "Faltam 2 pisadas!", serafimOne: "Quase! Falta 1 pisada!",
+      serafimOpen: "O halo abriu — pise já!", serafimClosed: "O halo fechou — siga a melodia outra vez!",
+      serafimWrong: "Sino errado — desvie da rajada de notas!", serafimVolley: "Rajada de notas! Fique fora das colunas marcadas!",
+      serafimWave: "Onda do coro! Salte ou refugie-se nos sinos!",
+      serafimGood: "Nota certa! Continue…", serafimRepeat: "Ouça outra vez — sem castigo!", serafimFourNotes: "Agora a melodia tem 4 notas!",
+      serafimShow: "Olhe a melodia acima da cabeça dele…",
       detailNextPhase: " · A seguir: Fase {n} · {name}!",
-      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong>, a Chave 4 desbloqueia o <strong>Lume</strong>, a Chave 5 desbloqueia o <strong>Florescer</strong>, a Chave 6 desbloqueia a <strong>Âncora</strong>, a Chave 7 desbloqueia o <strong>Luar</strong>, a Chave 8 desbloqueia a <strong>Estrela Guia</strong> e a Chave 9 desbloqueia o <strong>Reflexo</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
+      help8: "<strong>8.</strong> <strong>Jornada ao Pleroma:</strong> vença o chefe de cada fase para ganhar uma <strong>Chave de Retorno ao Uno</strong> (12 Chaves = 12 fitas do DNA). Cada Chave desbloqueia uma carta nova — a Chave 1 desbloqueia a <strong>Correnteza</strong>, a Chave 2 desbloqueia a <strong>Chuva</strong>, a Chave 3 desbloqueia o <strong>Vendaval</strong>, a Chave 4 desbloqueia o <strong>Lume</strong>, a Chave 5 desbloqueia o <strong>Florescer</strong>, a Chave 6 desbloqueia a <strong>Âncora</strong>, a Chave 7 desbloqueia o <strong>Luar</strong>, a Chave 8 desbloqueia a <strong>Estrela Guia</strong>, a Chave 9 desbloqueia o <strong>Reflexo</strong> e a Chave 10 desbloqueia o <strong>Tempo</strong>. Na <strong>Fase 2</strong>, toque pulo repetidamente para <strong>nadares</strong> para cima; junto à superfície, você salta para fora da água.",
       help10: "<strong>10.</strong> Na <strong>Fase 4</strong>: as <strong>rajadas de vento</strong> avisam antes de soprar — espere numa borda segura ou corra contra elas. As <strong>térmicas</strong> sobem você: pule dentro de uma e flutue para cima. As <strong>plataformas de nuvem</strong> seguram você (as temporárias somem — não pare muito, há sempre chão por baixo). A carta <strong>Vendaval</strong> é um dash de ar: use no meio do pulo e <strong>segure o pulo para planar</strong> sobre vãos longos. A <strong>Águia da Tempestade</strong> pousa atrás de um escudo de vento: a cada ciclo aparece um pacote de <strong>Vendaval</strong> ou <strong>Giro Rápido</strong> junto ao poleiro — atravesse o escudo com o dash e pise nela 5 vezes!",
       help9: "<strong>9.</strong> Na <strong>Fase 3</strong>: atravesse os lagos de lava pelas <strong>crostas</strong> (as temporárias <strong>afundam</strong> — não pare!), suba nas <strong>plataformas de calor</strong> com o jato térmico e atravesse as <strong>cortinas de chamas</strong> enquanto estiverem apagadas — ou apague-as com a <strong>Chuva</strong>, que também cria crosta na lava sob você. A <strong>Fénix Menor</strong> pousa atrás de um escudo de chamas: a cada ciclo aparece um pacote de <strong>Gota</strong> ou <strong>Chuva</strong> junto ao poleiro — apague o escudo e pise nela 5 vezes!",
       help11: "<strong>11.</strong> Na <strong>Fase 5</strong>: nas <strong>zonas escuras</strong> você só vê um círculo de luz à sua volta — siga os <strong>anéis e cristais de luz</strong> brilhantes (há sempre chão seguro por baixo). Toque nos <strong>interruptores de cristal</strong> para trocar as plataformas de cristal em pares e abrir portas de cristal. Atravesse os <strong>feixes de luz</strong> enquanto estiverem apagados; os <strong>espelhos</strong> desviam os feixes para cristais-alvo que abrem caminho. Pise nos <strong>ecos de cristal</strong> e eles se partem em fragmentos lentos. A carta <strong>Lume</strong> ilumina o escuro e acende os cristais próximos. O <strong>Guardião de Cristal</strong> só abre o núcleo com os dois cristais laterais acesos — a cada ciclo aparece um pacote de <strong>Lume</strong> junto ao núcleo: acenda os dois cristais e pise no núcleo 5 vezes!",
@@ -1721,10 +1905,11 @@ const I18N = {
       help15: "<strong>15.</strong> Na <strong>Fase 9</strong>: os <strong>portais do Véu</strong> vêm em pares da mesma cor — entre num e saia no outro mantendo a velocidade (a <strong>seta</strong> e a <strong>prévia fantasma</strong> mostram onde você vai sair, e as saídas são sempre seguras). Nas <strong>zonas-espelho</strong>, o seu <strong>clone reflexo</strong> copia os seus movimentos ao contrário do outro lado: ele prime <strong>prismas</strong> e pega <strong>anéis prateados</strong> para você — nunca machuca nem bloqueia o caminho. As <strong>plataformas-espelho</strong> só seguram o clone (o contorno prateado está sempre visível, com chão seguro por baixo); a carta <strong>Estrela Guia</strong> faz elas segurarem você também por 6 segundos e acende o portal certo em dourado (ela pisca antes de acabar e nunca te larga a meio do passo). Os prismas trocam os conjuntos de plataformas-espelho e abrem portas de cristal. Pise na <strong>Sentinela do Véu</strong> só enquanto o clone a distrai — ela brilha antes. <strong>O Reflexo</strong> copia cada movimento seu e repete os seus pulos e dashes: atravesse um portal para desincronizá-lo e pise nele 5 vezes — e cuidado com a troca de lado do espelho!",
       help12: "<strong>12.</strong> Na <strong>Fase 6</strong>: as <strong>vinhas que crescem</strong> avisam antes de crescer — fique em pé numa e suba com ela, ou espere uma ponte de vinha estender-se (há sempre chão seguro por baixo). Toque nos <strong>totens de estação</strong> para ciclar primavera → verão → outono → inverno: cada estação faz crescer as suas plataformas (as de inverno são de <strong>gelo</strong> — freia cedo!). Pise nas <strong>sementes</strong> enquanto saltam. A carta <strong>Florescer</strong> faz as vinhas próximas crescerem já e cria uma ponte de folhas sob você. A <strong>Árvore Anciã</strong> só abre o coração com os dois botões laterais floridos — a cada ciclo aparece um pacote de <strong>Florescer</strong> junto ao coração: faça florir os dois botões e pise no coração 5 vezes! Olhe as estações: pule as <strong>ondas de pólen</strong> e desvie das <strong>raízes</strong> onde o chão racha.",
       help16: "<strong>16.</strong> Na <strong>Fase 10</strong>: as <strong>zonas de tempo</strong> mudam o fluxo — dentro de uma faixa de <strong>ampulheta dourada</strong> tudo abranda (os seus pulos cobrem a mesma distância, com muito mais tempo para guiar); dentro de uma faixa <strong>azul</strong> tudo acelera. O fluxo nunca muda a meio de um pulo: espera você pousar, e a borda brilhante avisa antes. Toque numa <strong>ampulheta-interruptor</strong> para inverter a zona entre lento e rápido. As <strong>plataformas de areia</strong> tremem e desmoronam — não pare (elas voltam a crescer e há sempre chão seguro por baixo). Suba e desça nas <strong>dunas móveis</strong> e pise nos <strong>escaravelhos do tempo</strong> enquanto rolam (eles param e piscam antes de virar). A carta <strong>Reflexo</strong> invoca o seu clone espelhado por 6 segundos: ele prime interruptores e pega anéis por você, e nunca machuca nem bloqueia o caminho. A <strong>Esfinge do Tempo</strong> mostra uma sequência de símbolos — pise nas estátuas do <strong>sol, da lua e da estrela</strong> na ordem certa para abrir o núcleo de cristal e pisá-lo 6 vezes! Uma estátua errada manda uma <strong>onda de areia</strong>: salte por cima ou refugie-se nas estátuas. Toque na <strong>runa</strong> para ver a sequência outra vez — sem castigo por esquecer!",
+      help17: "<strong>17.</strong> Na <strong>Fase 11</strong>: as <strong>plataformas-nota</strong> surgem e somem ao ritmo de uma melodia — cada nota brilha antes de sumir e mostra o contorno fantasma antes de voltar, e há sempre chão seguro para esperar. Toque num <strong>sino do coro</strong> e uma <strong>ponte de notas</strong> surge brilhando por alguns segundos (ela pulsa antes de sumir). As <strong>colunas de luz</strong> sobem você suavemente: entre, flutue e salte para sair no topo. Pise nos <strong>querubins mensageiros</strong> por cima — em coro eles trocam de altura, mas brilham antes. Atravesse as <strong>notas da pauta do céu</strong> para as tocar (opcional). A carta <strong>Tempo</strong> abranda inimigos, perigos e a própria melodia por 4 segundos enquanto você se move normalmente — ela pisca antes de acabar. O <strong>Serafim do Coro</strong> canta uma melodia — toque os <strong>3 sinos</strong> na ordem certa para ele descer e pise no halo dele 6 vezes! Um sino errado chama uma <strong>rajada de notas</strong>: fique fora das colunas marcadas. Salte as <strong>ondas do coro</strong> ou refugie-se nos sinos, e toque na <strong>runa</strong> para ouvir a melodia outra vez — sem castigo por esquecer!",
     },
-    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião", "Vale das Sementes", "Bosque das Estações", "Rio das Raízes", "Coração da Floresta", "Arena da Árvore Anciã", "Praia da Lua Cheia", "Gruta Invertida", "Mar de Prata", "Templo da Maré", "Arena do Leviatã", "Portas da Forja", "Rio de Metal", "Bigorna Celeste", "Coração da Estrela", "Arena do Colosso", "Galeria dos Véus", "O Outro Lado", "Prismas Partidos", "Salão dos Mil Reflexos", "Arena do Reflexo", "Dunas do Amanhecer", "Templo das Ampulhetas", "Rio de Areia", "Câmara da Esfinge", "Arena da Esfinge"],
+    levels: ["Ponte de Blocos", "Pista de Anéis", "Arena Elemental", "Fortaleza Mista", "Neve Escorregadia", "Rio Selvagem", "Vulcão", "Noite Veloz", "Arena do Golem", "Colinas Velozes", "Rio Profundo", "Cascata Alta", "Lago de Névoa", "Foz Luminosa", "Arena da Serpente", "Campos de Cinza", "Fornalha Subterrânea", "Rio de Magma", "Cume Ardente", "Arena da Fénix", "Pico Ventoso", "Correntes do Alto", "Mar de Nuvens", "Crista da Tempestade", "Arena da Águia", "Gruta de Quartzo", "Salão dos Espelhos", "Abismo Silencioso", "Catedral de Cristal", "Arena do Guardião", "Vale das Sementes", "Bosque das Estações", "Rio das Raízes", "Coração da Floresta", "Arena da Árvore Anciã", "Praia da Lua Cheia", "Gruta Invertida", "Mar de Prata", "Templo da Maré", "Arena do Leviatã", "Portas da Forja", "Rio de Metal", "Bigorna Celeste", "Coração da Estrela", "Arena do Colosso", "Galeria dos Véus", "O Outro Lado", "Prismas Partidos", "Salão dos Mil Reflexos", "Arena do Reflexo", "Dunas do Amanhecer", "Templo das Ampulhetas", "Rio de Areia", "Câmara da Esfinge", "Arena da Esfinge", "Escadaria Celeste", "Sinos do Amanhecer", "Rio de Luz", "Catedral do Coro", "Arena do Serafim"],
     phases: ["O Despertar", "Águas Primordiais", "Chamas do Éter", "Ventos do Alto", "Cristais do Silêncio", "Raízes do Mundo", "Marés da Lua", "Forja das Estrelas", "Espelhos do Véu", "Areias do Tempo", "Coro dos Anjos", "Limiar do Uno", "Fase Celestial"],
-    keyNames: ["Terra", "Água", "Fogo", "Ar", "Luz", "Vida", "Lua", "Estrela", "Véu", "Tempo", "Som", "Uno"],
+    keyNames: ["Terra", "Água", "Fogo", "Ar", "Luz", "Vida", "Lua", "Estrela", "Véu", "Tempo", "Harmonia", "Uno"],
     cards: {
       mola: { name: "Salto de Mola", desc: "Pulo gigante na hora" },
       giro: { name: "Giro Rápido", desc: "Dash que derrota inimigos" },
@@ -1743,6 +1928,7 @@ const I18N = {
       luar: { name: "Luar", desc: "Gravidade da lua por 4s: saltos gigantes e queda lenta" },
       estrelaguia: { name: "Estrela Guia", desc: "Plataformas-espelho te seguram por 6s; portais certos brilham dourados" },
       reflexo: { name: "Reflexo", desc: "Invoca o seu reflexo por 6s: prime interruptores e pega anéis" },
+      tempo: { name: "Tempo", desc: "Abranda inimigos e perigos por 4s — você move-se normalmente" },
     },
     signs: {
       "Seta direita ou D anda": "Seta direita ou D anda",
@@ -1872,7 +2058,21 @@ const I18N = {
       "Tudo junto: tempo, areia, dunas e escaravelhos!": "Tudo junto: tempo, areia, dunas e escaravelhos!",
       "Esfinge: pisa as estátuas na ordem dos símbolos!": "Esfinge: pisa as estátuas na ordem dos símbolos!",
       "Onda de areia: salta ou refugia-te nas estátuas!": "Onda de areia: salta ou refugia-te nas estátuas!",
-      "A runa repete os símbolos — sem castigo!": "A runa repete os símbolos — sem castigo!"
+      "A runa repete os símbolos — sem castigo!": "A runa repete os símbolos — sem castigo!",
+      "Notas brilham antes de sumir: espera a tua nota!": "Notas brilham antes de sumir: espera a tua nota!",
+      "A melodia repete-se: há sempre chão seguro para esperar": "A melodia repete-se: há sempre chão seguro para esperar",
+      "Sino do coro: toca para fazer surgir a ponte de notas!": "Sino do coro: toca para fazer surgir a ponte de notas!",
+      "A ponte dura pouco: atravessa sem parar!": "A ponte dura pouco: atravessa sem parar!",
+      "Coluna de luz: entra e sobe — salta para sair no topo!": "Coluna de luz: entra e sobe — salta para sair no topo!",
+      "Querubim mensageiro: pisa-o por cima!": "Querubim mensageiro: pisa-o por cima!",
+      "No coro, os querubins trocam de altura: olha o brilho!": "No coro, os querubins trocam de altura: olha o brilho!",
+      "Pauta do céu: atravessa as notas para as tocar (opcional)!": "Pauta do céu: atravessa as notas para as tocar (opcional)!",
+      "Tempo: abranda inimigos e perigos por 4s!": "Tempo: abranda inimigos e perigos por 4s!",
+      "Tudo junto: notas, sinos, luz e querubins!": "Tudo junto: notas, sinos, luz e querubins!",
+      "Serafim: toca os sinos na ordem da melodia!": "Serafim: toca os sinos na ordem da melodia!",
+      "Rajada de notas: fica fora das colunas marcadas!": "Rajada de notas: fica fora das colunas marcadas!",
+      "Onda do coro: salta ou refugia-te nos sinos!": "Onda do coro: salta ou refugia-te nos sinos!",
+      "A runa repete a melodia — sem castigo!": "A runa repete a melodia — sem castigo!"
 },
   },
 };
@@ -1900,7 +2100,7 @@ function P(x, y, w, h, type, surface) {
   if (!Number.isFinite(x)) x = 0;
   if (!Number.isFinite(y)) y = 0;
   if (!Number.isFinite(w) || w <= 0) w = 22;
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, concha: 1, tapete: 1, forja: 1, prensa: 1, espelho: 1, areia: 1, duna: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, concha: 1, tapete: 1, forja: 1, prensa: 1, espelho: 1, areia: 1, duna: 1, nota: 1 };
   if (!TIPOS[type]) type = "solid";
   if (surface !== "gelo") surface = null;
   return { x, y, w, h, type, surface };
@@ -1957,6 +2157,16 @@ function DUNA(x, y, w, rise, phase) { return { x, y, w, h: TIME.DUNE_H, type: "d
 function ZF(x, w, fluxo) { return { x, y: 0, w, h: PHYS.WORLD_H, fluxo: fluxo === "rapido" ? "rapido" : "lento" }; }
 function AMP(x, y, zone) { return { x, y, zone: zone || 0 }; }
 function ESTATUA(x, y, w, sym) { return { x, y, w, h: 20, type: "solid", surface: null, estatua: sym }; }
+// Fase 11: nota melódica (surge na batida `beat` por `beats` batidas do ciclo
+// de 8, no relógio do mundo), nota de ponte (surge com o sino `bell`), sino
+// do coro (x, y = topo da plataforma onde assenta), plataforma-sino da arena
+// (sino: 0 grave, 1 médio, 2 agudo), coluna de luz ascendente e pauta do céu.
+function NOTA(x, y, w, note, beat, beats) { return { x, y, w, h: 18, type: "nota", surface: null, note, beat, beats }; }
+function PONTE(x, y, w, note, bell) { return { x, y, w, h: 18, type: "nota", surface: null, note, bridge: true, bell }; }
+function SINO(x, y, note) { return { x, y, note: note || 0 }; }
+function SINO_PLAT(x, y, w, sym) { return { x, y, w, h: 20, type: "solid", surface: null, sino: sym }; }
+function LUZ(x, y, w, h) { return { x, y, w, h }; }
+function PAUTA(x, y, note) { return { x, y, note }; }
 function ringLine(x, y, n, dx) { const r = []; for (let i = 0; i < n; i++) r.push({ x: x + i * (dx || 34), y }); return r; }
 function ringArc(x, y, n, span, height) {
   const r = [];
@@ -3792,6 +4002,198 @@ const LEVELS = [
     boss10: { x: 480 },
     bandeira: { x: 905, y: 460 }, inicio: { x: 40, y: 420 },
   },
+  // ---------------- Fase 11 · Coro dos Anjos ----------------
+  {
+    nome: "Escadaria Celeste", tema: "escadariaCeleste", par: 635, largura: 3000, coro: true,
+    plataformas: [
+      P(0, 460, 700, 80), P(800, 460, 620, 80), P(1520, 460, 520, 80), P(2140, 460, 700, 80),
+      P(560, 545, 1600, 75), // chão de segurança sob a escadaria
+      NOTA(716, 392, 150, 2, 0, 3), NOTA(892, 324, 150, 3, 1, 3), NOTA(1068, 256, 150, 4, 2, 3),
+      NOTA(1244, 324, 150, 3, 3, 3), NOTA(1420, 392, 150, 2, 4, 3),
+      P(1600, 320, 180, 22),
+      NOTA(1806, 368, 150, 1, 6, 3), NOTA(1982, 392, 150, 0, 7, 3),
+      P(2680, 372, 180, 22),
+      NOTA(2320, 392, 150, 2, 1, 3), NOTA(2496, 324, 150, 3, 2, 3),
+    ],
+    rota: [0, 5, 6, 7, 8, 9, 2, 10, 11, 12, 3],
+    aneis: [
+      ...ringLine(120, 420, 5, 34), ...ringLine(360, 420, 4, 34),
+      ...ringArc(756, 348, 3, 80, 22), ...ringArc(932, 280, 3, 80, 22), ...ringArc(1108, 212, 3, 80, 22),
+      ...ringArc(1284, 280, 3, 80, 22), ...ringArc(1460, 348, 3, 80, 22),
+      ...ringLine(1660, 420, 4, 34), ...ringLine(2200, 420, 5, 34),
+      ...ringArc(2360, 348, 3, 80, 22), ...ringArc(2536, 280, 3, 80, 22), ...ringArc(2720, 328, 3, 80, 22),
+    ],
+    inimigos: [{ x: 430, alcance: 130, y: 434, vel: 52 }], espinhos: [],
+    checkpoints: [{ x: 60, y: 460 }, { x: 1560, y: 460 }, { x: 2200, y: 460 }],
+    pacotes: [{ x: 240, y: 420, give: "tempo" }, { x: 1620, y: 280, give: "mola" }],
+    placas: [
+      { x: 120, y: 460, texto: "Notas brilham antes de sumir: espera a tua nota!" },
+      { x: 820, y: 460, texto: "A melodia repete-se: há sempre chão seguro para esperar" },
+      { x: 1560, y: 460, texto: "Pauta do céu: atravessa as notas para as tocar (opcional)!" },
+    ],
+    dicas: [{ x: 791, y: 300 }, { x: 1143, y: 220 }, { x: 1690, y: 280 }],
+    pads: [], barreiras: [], coracoes: [{ x: 1690, y: 280 }],
+    perigos: [], molas: [{ x: 780, y: 545 }], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [], zonasEspelho: [], prismas: [], zonasTempo: [], ampulhetas: [],
+    sinos: [], colunasLuz: [],
+    pautas: [PAUTA(796, 326, 2), PAUTA(972, 258, 3), PAUTA(1148, 190, 4), PAUTA(1324, 258, 3), PAUTA(1500, 326, 2), PAUTA(2400, 326, 2), PAUTA(2576, 258, 3)],
+    bandeira: { x: 2800, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Sinos do Amanhecer", tema: "sinosAmanhecer", par: 650, largura: 3200, coro: true,
+    plataformas: [
+      P(0, 460, 760, 80), P(1200, 460, 600, 80), P(2240, 460, 760, 80),
+      P(640, 545, 1760, 75), // chão de segurança sob as pontes
+      PONTE(800, 392, 170, 2, 0), PONTE(1004, 392, 170, 3, 0),
+      P(1360, 340, 170, 22),
+      PONTE(1564, 300, 170, 4, 1), PONTE(1768, 260, 170, 3, 1),
+      P(1972, 320, 170, 22),
+    ],
+    rota: [0, 4, 5, 1, 6, 7, 8, 9, 2],
+    aneis: [
+      ...ringLine(120, 420, 5, 34),
+      ...ringArc(845, 348, 3, 80, 22), ...ringArc(1049, 348, 3, 80, 22),
+      ...ringLine(1260, 420, 4, 34), ...ringArc(1405, 296, 3, 80, 22),
+      ...ringArc(1609, 256, 3, 80, 22), ...ringArc(1813, 216, 3, 80, 22), ...ringArc(2017, 276, 3, 80, 22),
+      ...ringLine(2300, 420, 5, 34), ...ringLine(2660, 420, 4, 34),
+    ],
+    inimigos: [
+      { x: 460, alcance: 180, y: 434, vel: 54 },
+      { x: 2640, alcance: 260, y: 434, vel: 58 },
+    ], espinhos: [],
+    checkpoints: [{ x: 60, y: 460 }, { x: 1240, y: 460 }, { x: 2280, y: 460 }],
+    pacotes: [{ x: 240, y: 420, give: "tempo" }, { x: 1400, y: 300, give: "mola" }],
+    placas: [
+      { x: 120, y: 460, texto: "Sino do coro: toca para fazer surgir a ponte de notas!" },
+      { x: 700, y: 460, texto: "A ponte dura pouco: atravessa sem parar!" },
+      { x: 1240, y: 460, texto: "Tempo: abranda inimigos e perigos por 4s!" },
+    ],
+    dicas: [{ x: 885, y: 300 }, { x: 1649, y: 210 }, { x: 2057, y: 260 }],
+    pads: [], barreiras: [], coracoes: [{ x: 2057, y: 280 }],
+    perigos: [], molas: [{ x: 1180, y: 545 }], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [], zonasEspelho: [], prismas: [], zonasTempo: [], ampulhetas: [],
+    sinos: [SINO(700, 460, 0), SINO(1440, 340, 1)], colunasLuz: [],
+    pautas: [PAUTA(885, 326, 2), PAUTA(1649, 234, 4), PAUTA(2057, 254, 3)],
+    bandeira: { x: 2920, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Rio de Luz", tema: "rioLuz", par: 665, largura: 3400, coro: true,
+    plataformas: [
+      P(0, 460, 700, 80), P(900, 300, 190, 22), P(1300, 460, 520, 80),
+      P(1960, 460, 700, 80), P(2800, 460, 500, 80),
+      P(640, 545, 2260, 75), // chão de segurança sob colunas e notas
+      NOTA(1300, 380, 150, 2, 2, 3), NOTA(1484, 380, 150, 3, 3, 3),
+      P(1700, 330, 180, 22), P(2860, 300, 180, 22),
+    ],
+    rota: [0, 1, 2, 6, 7, 8, 3, 9, 4],
+    aneis: [
+      ...ringLine(120, 420, 5, 34), ...ringArc(945, 256, 3, 80, 22),
+      ...ringLine(1360, 420, 4, 34), ...ringArc(1335, 336, 3, 80, 22), ...ringArc(1519, 336, 3, 80, 22),
+      ...ringArc(1740, 286, 3, 80, 22), ...ringLine(2020, 420, 5, 34), ...ringLine(2380, 420, 4, 34),
+      ...ringArc(2900, 256, 3, 80, 22), ...ringLine(3060, 420, 3, 34),
+    ],
+    inimigos: [
+      { x: 360, alcance: 160, y: 434, vel: 56 },
+      { x: 1500, min: 1400, max: 1750, y: 340, vel: 46, tipo: "querubim" },
+      { x: 2100, min: 2050, max: 2200, y: 356, vel: 46, tipo: "querubim", coro: 1, coroIdx: 0 },
+      { x: 2280, min: 2220, max: 2370, y: 356, vel: 46, tipo: "querubim", coro: 1, coroIdx: 1 },
+      { x: 2460, min: 2390, max: 2540, y: 356, vel: 46, tipo: "querubim", coro: 1, coroIdx: 2 },
+    ], espinhos: [],
+    checkpoints: [{ x: 60, y: 460 }, { x: 1340, y: 460 }, { x: 2000, y: 460 }, { x: 2840, y: 460 }],
+    pacotes: [{ x: 240, y: 420, give: "tempo" }, { x: 1750, y: 290, give: "mola" }],
+    placas: [
+      { x: 120, y: 460, texto: "Coluna de luz: entra e sobe — salta para sair no topo!" },
+      { x: 1320, y: 460, texto: "Notas brilham antes de sumir: espera a tua nota!" },
+      { x: 2000, y: 460, texto: "No coro, os querubins trocam de altura: olha o brilho!" },
+    ],
+    dicas: [{ x: 995, y: 240 }, { x: 1790, y: 270 }, { x: 2950, y: 240 }],
+    pads: [], barreiras: [], coracoes: [{ x: 995, y: 260 }],
+    perigos: [], molas: [{ x: 900, y: 545 }], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [], zonasEspelho: [], prismas: [], zonasTempo: [], ampulhetas: [],
+    sinos: [], colunasLuz: [LUZ(680, 180, 80, 365), LUZ(2620, 190, 80, 355)],
+    pautas: [PAUTA(720, 300, 2), PAUTA(1375, 314, 2), PAUTA(2660, 300, 3), PAUTA(2940, 234, 4)],
+    bandeira: { x: 3240, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Catedral do Coro", tema: "catedralCoro", par: 680, largura: 3800, coro: true,
+    plataformas: [
+      P(0, 460, 640, 80), P(1240, 460, 560, 80), P(2380, 460, 620, 80), P(3160, 460, 640, 80),
+      P(560, 545, 3000, 75), // chão de segurança sob notas e pontes
+      NOTA(672, 392, 150, 2, 0, 3), NOTA(848, 324, 150, 3, 1, 3), NOTA(1024, 392, 150, 2, 2, 3),
+      P(1480, 340, 170, 22),
+      PONTE(1684, 300, 170, 4, 0), PONTE(1888, 260, 170, 3, 0),
+      P(2092, 320, 170, 22), P(2620, 290, 300, 22),
+      NOTA(3200, 380, 150, 1, 5, 3), NOTA(3376, 380, 150, 0, 6, 3),
+    ],
+    rota: [0, 5, 6, 7, 1, 8, 9, 10, 11, 2, 12, 3],
+    aneis: [
+      ...ringLine(100, 420, 5, 34),
+      ...ringArc(707, 348, 3, 80, 22), ...ringArc(883, 280, 3, 80, 22), ...ringArc(1059, 348, 3, 80, 22),
+      ...ringLine(1300, 420, 4, 34), ...ringArc(1525, 296, 3, 80, 22),
+      ...ringArc(1729, 256, 3, 80, 22), ...ringArc(1933, 216, 3, 80, 22), ...ringArc(2137, 276, 3, 80, 22),
+      ...ringLine(2420, 420, 4, 34), ...ringArc(2725, 246, 3, 80, 22),
+      ...ringLine(3220, 420, 4, 34), ...ringArc(3235, 336, 3, 80, 22), ...ringArc(3411, 336, 3, 80, 22),
+    ],
+    inimigos: [
+      { x: 1400, min: 1300, max: 1600, y: 340, vel: 46, tipo: "querubim" },
+      { x: 2500, min: 2460, max: 2620, y: 356, vel: 46, tipo: "querubim", coro: 1, coroIdx: 0 },
+      { x: 2750, min: 2700, max: 2900, y: 356, vel: 46, tipo: "querubim", coro: 1, coroIdx: 1 },
+      { x: 3410, alcance: 190, y: 434, vel: 60 },
+    ], espinhos: [],
+    checkpoints: [{ x: 60, y: 460 }, { x: 1280, y: 460 }, { x: 2420, y: 460 }, { x: 3200, y: 460 }],
+    pacotes: [{ x: 220, y: 420, give: "tempo" }, { x: 1520, y: 300, give: "mola" }],
+    placas: [
+      { x: 120, y: 460, texto: "Tudo junto: notas, sinos, luz e querubins!" },
+      { x: 600, y: 460, texto: "Notas brilham antes de sumir: espera a tua nota!" },
+      { x: 1280, y: 460, texto: "Sino do coro: toca para fazer surgir a ponte de notas!" },
+      { x: 2420, y: 460, texto: "Coluna de luz: entra e sobe — salta para sair no topo!" },
+    ],
+    dicas: [{ x: 923, y: 260 }, { x: 1769, y: 210 }, { x: 2765, y: 230 }],
+    pads: [], barreiras: [], coracoes: [{ x: 2765, y: 250 }],
+    perigos: [], molas: [{ x: 1200, y: 545 }], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [], zonasEspelho: [], prismas: [], zonasTempo: [], ampulhetas: [],
+    sinos: [SINO(1550, 340, 0)], colunasLuz: [LUZ(2440, 170, 80, 375)],
+    pautas: [PAUTA(747, 326, 2), PAUTA(1769, 234, 4), PAUTA(2480, 300, 3), PAUTA(3275, 314, 1)],
+    bandeira: { x: 3720, y: 460 }, inicio: { x: 60, y: 420 },
+  },
+  {
+    nome: "Arena do Serafim", tema: "arenaSerafim", par: 695, largura: 960, coro: true,
+    plataformas: [
+      P(0, 460, 960, 80),
+      SINO_PLAT(110, 372, 130, 0), SINO_PLAT(415, 364, 130, 1), SINO_PLAT(720, 372, 130, 2),
+    ],
+    rota: [0],
+    aneis: [
+      { x: 175, y: 332, respawn: 6 }, { x: 480, y: 324, respawn: 6 }, { x: 785, y: 332, respawn: 6 },
+      { x: 180, y: 420, respawn: 6 }, { x: 300, y: 420, respawn: 6 }, { x: 480, y: 420, respawn: 6 },
+      { x: 660, y: 420, respawn: 6 }, { x: 780, y: 420, respawn: 6 },
+    ],
+    inimigos: [], espinhos: [],
+    checkpoints: [{ x: 60, y: 460 }],
+    pacotes: [{ x: 200, y: 420, give: "tempo" }],
+    placas: [
+      { x: 150, y: 460, texto: "Serafim: toca os sinos na ordem da melodia!" },
+      { x: 720, y: 460, texto: "Rajada de notas: fica fora das colunas marcadas!" },
+      { x: 480, y: 460, texto: "Onda do coro: salta ou refugia-te nos sinos!" },
+    ],
+    dicas: [{ x: 480, y: 300 }, { x: 175, y: 330 }, { x: 785, y: 330 }],
+    pads: [], barreiras: [], coracoes: [{ x: 480, y: 324 }],
+    perigos: [], molas: [], correntes: [], cortinas: [],
+    escuridoes: [], interruptores: [], feixes: [], espelhos: [], alvos: [], cristaisLuz: [],
+    totens: [], gravZones: [], gravSwitches: [], tides: [], medusas: [], railes: [],
+    portais: [], zonasEspelho: [], prismas: [], zonasTempo: [], ampulhetas: [],
+    sinos: [], colunasLuz: [], pautas: [],
+    boss11: { x: 480 },
+    bandeira: { x: 905, y: 460 }, inicio: { x: 40, y: 420 },
+  },
 ];
 
 // ---------------- Validação de completabilidade (pura) ----------------
@@ -3881,7 +4283,7 @@ function validateLevel(level) {
   const problems = [];
   const plats = level.plataformas;
   // geometria sã: valores não-finitos quebram colisão e fazem o canvas lançar
-  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, vinhaG: 1, estacao: 1, concha: 1, tapete: 1, forja: 1, prensa: 1, espelho: 1, areia: 1, duna: 1 };
+  const TIPOS = { solid: 1, movel: 1, gelo: 1, fogo: 1, cortina: 1, rachado: 1, vinha: 1, crosta: 1, calor: 1, nuvem: 1, cristal: 1, porta: 1, vinhaG: 1, estacao: 1, concha: 1, tapete: 1, forja: 1, prensa: 1, espelho: 1, areia: 1, duna: 1, nota: 1 };
   for (const s of plats) {
     if (![s.x, s.y, s.w, s.h].every(Number.isFinite) || s.w <= 0 || s.h <= 0) {
       problems.push(`plataforma x=${s.x} com geometria não-finita (h=${JSON.stringify(s.h)})`);
@@ -3897,7 +4299,7 @@ function validateLevel(level) {
   const route = level.rota.map((i) => plats[i]);
   for (let i = 0; i < route.length - 1; i++) {
     const need = level.rotaNecessita && level.rotaNecessita[i];
-    if (!bestReach(route[i], route[i + 1], need) && !rampLink(level, route[i], route[i + 1]) && !rampLaunchReach(level, route[i], route[i + 1]) && !swimBridge(level, route[i], route[i + 1]) && !updraftBridge(level, route[i], route[i + 1]) && !(level.moon && moonRouteBridge(level, route[i], route[i + 1])) && !railBridge(level, route[i], route[i + 1]) && !portalBridge(level, route[i], route[i + 1])) {
+    if (!bestReach(route[i], route[i + 1], need) && !rampLink(level, route[i], route[i + 1]) && !rampLaunchReach(level, route[i], route[i + 1]) && !swimBridge(level, route[i], route[i + 1]) && !updraftBridge(level, route[i], route[i + 1]) && !(level.moon && moonRouteBridge(level, route[i], route[i + 1])) && !railBridge(level, route[i], route[i + 1]) && !portalBridge(level, route[i], route[i + 1]) && !luzBridge(level, route[i], route[i + 1])) {
       problems.push(`salto impossível entre rota ${i} e ${i + 1} (need=${need || "pulo"})`);
     }
     if (need && need !== "spring") {
@@ -4341,6 +4743,8 @@ function validateLevel(level) {
   if (level.boss9) problems.push(...validateReflexo(level));
   if (level.tempo) problems.push(...validateTime(level));
   if (level.boss10) problems.push(...validateSphinx(level));
+  if (level.coro) problems.push(...validateChoir(level));
+  if (level.boss11) problems.push(...validateSeraphim(level));
   if (level.veil) problems.push(...validateVeil(level));
   return problems;
 }
@@ -6253,6 +6657,323 @@ function validateTime(level) {
   if (!g.checkpointsOk) problems.push("tempo: checkpoint inalcançável no grafo de tempo");
   return problems;
 }
+// Grafo do coro: estados (segmento × fase melódica 0..7 × bits dos sinos).
+// Segmentos: plataformas estáticas + notas melódicas (sólidas nas fases
+// [beat, beat+beats)) + notas-ponte (sólidas com o bit do sino) + nós
+// virtuais de coluna de luz. Arestas: andar/saltar (destino sólido na fase
+// atual ou na seguinte — a viagem consome até 1 batida), esperar (fase+1,
+// ou queda se a plataforma sumir), queda voluntária, coluna (entrada/
+// saída/queda), sino (ligar o bit junto ao sino; expirar a qualquer
+// momento, com queda se estiver numa nota-ponte desse sino). Segurança por
+// alcançabilidade reversa desde bandeira/início/checkpoints em qualquer
+// fase/bits: prova que há sempre espera segura e que nenhum estado prende.
+function choirSegments(level) {
+  const segs = [];
+  for (const pl of level.plataformas || []) {
+    if (pl.type === "solid") segs.push({ x: pl.x, y: pl.y, w: pl.w, plat: pl, kind: "solid" });
+    else if (pl.type === "nota" && pl.bridge) segs.push({ x: pl.x, y: pl.y, w: pl.w, plat: pl, kind: "ponte", bell: pl.bell });
+    else if (pl.type === "nota") segs.push({ x: pl.x, y: pl.y, w: pl.w, plat: pl, kind: "nota", beat: pl.beat || 0, beats: pl.beats || 2 });
+  }
+  for (const c of level.colunasLuz || []) segs.push({ x: c.x, y: c.y, w: c.w, col: c, kind: "luz" });
+  return segs;
+}
+function choirSegSolidAt(seg, phase, bits) {
+  if (seg.kind === "solid" || seg.kind === "luz") return true;
+  if (seg.kind === "ponte") return (bits & (1 << seg.bell)) !== 0;
+  const rel = (((phase - seg.beat) % CHOIR.CYCLE_BEATS) + CHOIR.CYCLE_BEATS) % CHOIR.CYCLE_BEATS;
+  return rel < seg.beats;
+}
+function choirGraph(level) {
+  const segs = choirSegments(level);
+  const n = segs.length;
+  const nBells = (level.sinos || []).length;
+  const nBits = 1 << nBells;
+  const NP = CHOIR.CYCLE_BEATS;
+  const topRect = (s) => ({ x: s.x, y: s.y, w: s.w });
+  const move = segs.map(() => new Set());
+  const fall = segs.map(() => new Set());
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue;
+      const a = segs[i], b = segs[j];
+      if (a.kind !== "luz" && b.kind !== "luz") {
+        if (timeReach(a, b)) move[i].add(j);
+        if (timeFallEdge(a, b)) fall[i].add(j);
+      } else if (a.kind !== "luz" && b.kind === "luz") {
+        if (luzEntryOk(b.col, a) || timeFallEdge(a, topRect(b))) move[i].add(j);
+      } else if (a.kind === "luz" && b.kind !== "luz") {
+        if (luzExitOk(a.col, b) || timeFallEdge(topRect(a), b)) move[i].add(j);
+        if (timeFallEdge(topRect(a), b)) fall[i].add(j);
+      }
+    }
+  }
+  const bellTouch = segs.map(() => []);
+  (level.sinos || []).forEach((sino, bi) => {
+    segs.forEach((s, i) => {
+      if (s.kind === "luz") return;
+      const nearX = sino.x >= s.x - 24 && sino.x <= s.x + s.w + 24;
+      const nearY = s.y <= sino.y + 24 && s.y >= sino.y - (maxJumpHeight() + 40);
+      if (nearX && nearY) bellTouch[i].push(bi);
+    });
+  });
+  const key = (seg, phase, bits) => (seg * NP + phase) * nBits + bits;
+  const adj = new Map();
+  const edgesOf = (seg, phase, bits) => {
+    const out = [];
+    const s = segs[seg];
+    const p1 = (phase + 1) % NP;
+    for (const j of move[seg]) {
+      if (choirSegSolidAt(segs[j], phase, bits)) out.push([j, phase, bits]);
+      if (choirSegSolidAt(segs[j], p1, bits)) out.push([j, p1, bits]);
+    }
+    if (choirSegSolidAt(s, p1, bits)) out.push([seg, p1, bits]); // esperar
+    else for (const j of fall[seg]) if (choirSegSolidAt(segs[j], p1, bits)) out.push([j, p1, bits]); // a nota sumiu: queda
+    for (const j of fall[seg]) { // queda voluntária
+      if (choirSegSolidAt(segs[j], phase, bits)) out.push([j, phase, bits]);
+      if (choirSegSolidAt(segs[j], p1, bits)) out.push([j, p1, bits]);
+    }
+    for (const bi of bellTouch[seg]) if (!(bits & (1 << bi))) out.push([seg, phase, bits | (1 << bi)]); // tocar o sino
+    for (let bi = 0; bi < nBells; bi++) { // a ponte expira
+      if (!(bits & (1 << bi))) continue;
+      const nb = bits & ~(1 << bi);
+      if (s.kind === "ponte" && s.bell === bi) {
+        for (const j of fall[seg]) {
+          if (choirSegSolidAt(segs[j], phase, nb)) out.push([j, phase, nb]);
+          if (choirSegSolidAt(segs[j], p1, nb)) out.push([j, p1, nb]);
+        }
+      } else out.push([seg, phase, nb]);
+    }
+    return out;
+  };
+  for (let seg = 0; seg < n; seg++) for (let phase = 0; phase < NP; phase++) for (let bits = 0; bits < nBits; bits++) {
+    if (choirSegSolidAt(segs[seg], phase, bits)) adj.set(key(seg, phase, bits), edgesOf(seg, phase, bits));
+  }
+  const segAt = (x, feetY) => {
+    let best = -1, bestD = 1e9;
+    segs.forEach((s, i) => {
+      if (s.kind === "luz" || x < s.x - 2 || x > s.x + s.w + 2) return;
+      const d = Math.abs(s.y - feetY) + (s.kind === "solid" ? 0 : 5);
+      if (d < bestD) { bestD = d; best = i; }
+    });
+    return bestD <= 45 ? best : -1;
+  };
+  const startSeg = segAt(level.inicio.x, level.inicio.y + PHYS.PLAYER_H);
+  const flagSeg = segAt(level.bandeira.x, level.bandeira.y);
+  const visited = new Set();
+  const queue = [];
+  if (startSeg >= 0 && choirSegSolidAt(segs[startSeg], 0, 0)) { visited.add(key(startSeg, 0, 0)); queue.push([startSeg, 0, 0]); }
+  while (queue.length) {
+    const [seg, phase, bits] = queue.shift();
+    for (const [j, p, b] of adj.get(key(seg, phase, bits)) || []) {
+      const k = key(j, p, b);
+      if (!visited.has(k)) { visited.add(k); queue.push([j, p, b]); }
+    }
+  }
+  const flagReached = flagSeg >= 0 && [...visited].some((k) => Math.floor(k / (NP * nBits)) === flagSeg);
+  const radj = new Map();
+  for (const [k, outs] of adj) for (const [j, p, b] of outs) {
+    const tk = key(j, p, b);
+    if (!radj.has(tk)) radj.set(tk, []);
+    radj.get(tk).push(k);
+  }
+  const safe = new Set();
+  const rq = [];
+  const seed = (seg) => {
+    if (seg < 0) return;
+    for (let phase = 0; phase < NP; phase++) for (let bits = 0; bits < nBits; bits++) {
+      if (!choirSegSolidAt(segs[seg], phase, bits)) continue;
+      const k = key(seg, phase, bits);
+      if (!safe.has(k)) { safe.add(k); rq.push(k); }
+    }
+  };
+  seed(flagSeg); seed(startSeg);
+  for (const c of level.checkpoints || []) seed(segAt(c.x, c.y));
+  while (rq.length) {
+    const k = rq.shift();
+    for (const pre of radj.get(k) || []) if (!safe.has(pre)) { safe.add(pre); rq.push(pre); }
+  }
+  const traps = [];
+  for (const k of visited) if (!safe.has(k)) traps.push(k);
+  const visitedSegs = new Set([...visited].map((k) => Math.floor(k / (NP * nBits))));
+  let allBitsSafe = true;
+  for (const s of visitedSegs) for (let phase = 0; phase < NP; phase++) for (let bits = 0; bits < nBits; bits++) {
+    if (choirSegSolidAt(segs[s], phase, bits) && !safe.has(key(s, phase, bits))) allBitsSafe = false;
+  }
+  const checkpointsOk = (level.checkpoints || []).every((c) => {
+    const s = segAt(c.x, c.y);
+    return s >= 0 && visitedSegs.has(s);
+  });
+  return { segs, visited, visitedSegs, flagReached, traps, allBitsSafe, checkpointsOk, nBits };
+}
+function validateChoir(level) {
+  const problems = [];
+  const fin = (v) => typeof v === "number" && isFinite(v);
+  if (CHOIR.NOTE_WARN < 0.9) problems.push("coro: brilho de aviso da nota < 0,9s");
+  if (CHOIR.NOTE_GHOST < 0.9) problems.push("coro: contorno fantasma da nota < 0,9s");
+  if (CHOIR.BRIDGE_TELE < 0.9) problems.push("coro: telegrafia da ponte < 0,9s");
+  if (CHOIR.BRIDGE_TIME < 5.5) problems.push("coro: ponte dura < 5,5s");
+  if (CHOIR.BRIDGE_WARN < 1.0) problems.push("coro: aviso de fim da ponte < 1,0s");
+  if (!(CHOIR.LUZ_LIFT >= 150 && CHOIR.LUZ_LIFT <= 260)) problems.push("coro: subida da coluna de luz fora de [150, 260]px/s");
+  if (CHOIR.QUER_SHIFT_TELE < 0.9) problems.push("coro: telegrafia da troca de altura < 0,9s");
+  if (CHOIR.QUER_VMAX > 110) problems.push("coro: querubim troca de altura rápido demais");
+  if (CHOIR.QUER_SPEED > 60) problems.push("coro: patrulha do querubim rápida demais");
+  if (!(CHOIR.TEMPO_FACTOR >= 0.45 && CHOIR.TEMPO_FACTOR <= 0.55)) problems.push("coro: fator da carta Tempo fora de [0,45; 0,55]");
+  if (CHOIR.TEMPO_TIME < 3.5) problems.push("coro: carta Tempo dura < 3,5s");
+  if (CHOIR.TEMPO_WARN < 0.9) problems.push("coro: telégrafo da carta Tempo < 0,9s");
+  if (CHOIR.NOTE_FREQS.length !== 5 || !CHOIR.NOTE_FREQS.every((f) => fin(f) && f > 0)) problems.push("coro: frequências das notas inválidas");
+  const plats = level.plataformas || [];
+  const statics = plats.filter((pl) => pl.type === "solid");
+  const notas = plats.filter((pl) => pl.type === "nota");
+  const sinos = level.sinos || [];
+  const colunas = level.colunasLuz || [];
+  const querubins = (level.inimigos || []).filter((e) => e.tipo === "querubim");
+  const hasSign = (frag) => (level.placas || []).some((p) => p.texto.includes(frag));
+  if (sinos.length > 3) problems.push("coro: sinos demais para o grafo de estados");
+  for (const pl of notas) {
+    if (!fin(pl.x) || !fin(pl.y) || !fin(pl.w) || !fin(pl.h)) { problems.push("coro: nota com geometria não-finita"); continue; }
+    if (!Number.isInteger(pl.note) || pl.note < 0 || pl.note > 4) problems.push("coro: nota sem tom válido (x=" + pl.x + ")");
+    if (pl.w < CHOIR.NOTE_MIN_W || pl.w > CHOIR.NOTE_MAX_W) problems.push("coro: nota com largura fora de [90, 210] (x=" + pl.x + ")");
+    if (pl.h !== CHOIR.NOTE_H) problems.push("coro: nota com altura errada (x=" + pl.x + ")");
+    if (pl.bridge) {
+      if (!Number.isInteger(pl.bell) || pl.bell < 0 || pl.bell >= sinos.length) problems.push("coro: nota-ponte sem sino válido (x=" + pl.x + ")");
+    } else {
+      if (!Number.isInteger(pl.beat) || pl.beat < 0 || pl.beat >= CHOIR.CYCLE_BEATS) problems.push("coro: nota fora do ciclo melódico (x=" + pl.x + ")");
+      if (!Number.isInteger(pl.beats) || pl.beats < CHOIR.NOTE_MIN_BEATS || pl.beats > CHOIR.NOTE_MAX_BEATS) problems.push("coro: nota com duração fora de [2, 4] batidas (x=" + pl.x + ")");
+      else if (notaOnTime(pl) < notaCrossTime(pl.w) + CHOIR.MIN_REACTION + 0.6) problems.push("coro: janela da nota curta demais para atravessar (x=" + pl.x + ")");
+    }
+    const recovery = statics.some((st) => st.y > pl.y && st.y - pl.y <= 320 && Math.min(st.x + st.w, pl.x + pl.w) - Math.max(st.x, pl.x) >= 60);
+    if (!recovery) problems.push("coro: nota sem chão de recuperação por baixo (x=" + pl.x + ")");
+  }
+  sinos.forEach((sino, bi) => {
+    if (!fin(sino.x) || !fin(sino.y)) { problems.push("coro: sino com geometria não-finita"); return; }
+    const onPlat = plats.some((pl) => (pl.type === "solid" || pl.type === "nota") && sino.x >= pl.x && sino.x <= pl.x + pl.w && Math.abs(sino.y - pl.y) <= 2);
+    if (!onPlat) problems.push("coro: sino sem plataforma por baixo (x=" + sino.x + ")");
+    const bridge = notas.filter((pl) => pl.bridge && pl.bell === bi);
+    if (!bridge.length) { problems.push("coro: sino sem notas-ponte (x=" + sino.x + ")"); return; }
+    const far = Math.max(...bridge.map((pl) => pl.x + pl.w));
+    const near = Math.min(...bridge.map((pl) => pl.x));
+    const span = Math.max(far - sino.x, sino.x - near);
+    if (span / PHYS.SPEED + 1.5 > CHOIR.BRIDGE_TIME) problems.push("coro: ponte longa demais para a duração (sino x=" + sino.x + ")");
+  });
+  for (const col of colunas) {
+    if (!fin(col.x) || !fin(col.y) || !fin(col.w) || !fin(col.h)) { problems.push("coro: coluna de luz com geometria não-finita"); continue; }
+    if (col.w < CHOIR.LUZ_MIN_W || col.w > CHOIR.LUZ_MAX_W) problems.push("coro: coluna de luz com largura fora de [56, 110] (x=" + col.x + ")");
+    if (col.h < 200) problems.push("coro: coluna de luz baixa demais (x=" + col.x + ")");
+    const walkable = plats.filter((pl) => pl.type === "solid" || pl.type === "nota");
+    if (!walkable.some((pl) => luzEntryOk(col, pl))) problems.push("coro: coluna de luz sem entrada (x=" + col.x + ")");
+    if (!walkable.some((pl) => luzExitOk(col, pl))) problems.push("coro: coluna de luz sem saída segura (x=" + col.x + ")");
+  }
+  const coroGroups = {};
+  for (const e of querubins) if (e.coro != null) (coroGroups[e.coro] = coroGroups[e.coro] || []).push(e);
+  for (const [g, members] of Object.entries(coroGroups)) {
+    if (members.length < 2 || members.length > 3) problems.push("coro: coro de querubins com " + members.length + " membros (tem de ser 2–3)");
+    const idxs = members.map((e) => e.coroIdx).sort().join(",");
+    if (idxs !== members.map((_, i) => i).join(",")) problems.push("coro: índices do coro " + g + " inválidos");
+  }
+  for (const e of querubins) {
+    if (!fin(e.x) || !fin(e.y) || !fin(e.min) || !fin(e.max)) { problems.push("coro: querubim com geometria não-finita"); continue; }
+    if ((e.vel || CHOIR.QUER_SPEED) > 60) problems.push("coro: querubim rápido demais (x=" + e.x + ")");
+    if (e.max - e.min < 60) problems.push("coro: patrulha do querubim curta demais (x=" + e.x + ")");
+    const n = e.coro != null ? (coroGroups[e.coro] || []).length : 1;
+    const range = querYRange(e, n);
+    const ground = statics.find((st) => st.y > e.y && Math.min(st.x + st.w, e.max) - Math.max(st.x, e.min) >= (e.max - e.min) * 0.8);
+    if (!ground) { problems.push("coro: querubim sem chão sob a patrulha (x=" + e.x + ")"); continue; }
+    if (ground.y - (range.min + CHOIR.QUER_H) < PHYS.PLAYER_H + 24) problems.push("coro: querubim sem passagem por baixo (x=" + e.x + ")");
+    if (ground.y - (range.max + CHOIR.QUER_H) < PHYS.PLAYER_H) problems.push("coro: querubim toca na cabeça de quem espera (x=" + e.x + ")");
+  }
+  for (const p of level.pautas || []) {
+    if (!fin(p.x) || !fin(p.y) || !Number.isInteger(p.note) || p.note < 0 || p.note > 4) { problems.push("coro: pauta inválida"); continue; }
+    const nearPlat = plats.some((pl) => (pl.type === "solid" || pl.type === "nota") && p.x >= pl.x - 40 && p.x <= pl.x + pl.w + 40 && p.y >= pl.y - 130 && p.y <= pl.y + 40);
+    const inLuz = colunas.some((c) => p.x >= c.x - 10 && p.x <= c.x + c.w + 10 && p.y >= c.y - 20 && p.y <= c.y + c.h);
+    if (!nearPlat && !inLuz) problems.push("coro: pauta inalcançável (x=" + p.x + ")");
+  }
+  if (!level.boss11) {
+    if ((level.aneis || []).length < 30) problems.push("coro: anéis insuficientes (<30)");
+    for (const r of level.aneis || []) {
+      const nearPlat = plats.some((pl) => (pl.type === "solid" || pl.type === "nota") && r.x >= pl.x - 60 && r.x <= pl.x + pl.w + 60 && r.y >= pl.y - 130 && r.y <= pl.y + 40);
+      const inLuz = colunas.some((c) => r.x >= c.x - 10 && r.x <= c.x + c.w + 10 && r.y >= c.y - 20 && r.y <= c.y + c.h);
+      if (!nearPlat && !inLuz) problems.push("coro: anel inalcançável (x=" + r.x + ")");
+    }
+    if (!(level.pacotes || []).some((p) => p.give === "tempo")) problems.push("coro: pacote Tempo em falta");
+    if ((level.checkpoints || []).length < 2) problems.push("coro: checkpoints insuficientes");
+  }
+  for (const c of level.checkpoints || []) {
+    if (!statics.some((st) => c.x >= st.x && c.x <= st.x + st.w && Math.abs(c.y - st.y) <= 2)) problems.push("coro: checkpoint fora de plataforma estática (x=" + c.x + ")");
+  }
+  if (notas.some((pl) => !pl.bridge) && !hasSign("Notas brilham") && !hasSign("melodia")) problems.push("coro: placa de ensino das notas em falta");
+  if (sinos.length && !hasSign("Sino do coro")) problems.push("coro: placa de ensino dos sinos em falta");
+  if (colunas.length && !hasSign("Coluna de luz")) problems.push("coro: placa de ensino das colunas em falta");
+  if (querubins.length && !hasSign("Querubim") && !hasSign("querubins")) problems.push("coro: placa de ensino dos querubins em falta");
+  const g = choirGraph(level);
+  if (!g.flagReached) problems.push("coro: bandeira inalcançável no grafo melódico");
+  if (g.traps.length) problems.push("coro: " + g.traps.length + " estados-armadilha no grafo melódico");
+  if (!g.allBitsSafe) problems.push("coro: há plataformas sem saída segura em alguma fase/bits");
+  if (!g.checkpointsOk) problems.push("coro: checkpoint inalcançável no grafo melódico");
+  return problems;
+}
+function validateSeraphim(level) {
+  const problems = [];
+  if (!level.boss11) { problems.push("serafim: boss11 em falta"); return problems; }
+  const plats = level.plataformas || [];
+  const floor = plats.find((pl) => pl.type === "solid" && pl.y === SERAPHIM.FLOOR_Y && pl.x <= 0 && pl.x + pl.w >= level.largura);
+  if (!floor) problems.push("serafim: chão da arena incompleto");
+  const bells = plats.filter((pl) => pl.sino !== undefined);
+  if (bells.length !== 3) problems.push("serafim: têm de existir exatamente 3 plataformas-sino");
+  const syms = bells.map((pl) => pl.sino).sort();
+  if (syms.join(",") !== "0,1,2") problems.push("serafim: sinos têm de ser grave, médio e agudo");
+  for (const st of bells) {
+    if (st.w < SERAPHIM.BELL_MIN_W) problems.push("serafim: plataforma-sino estreita demais (sino " + st.sino + ")");
+    if (SERAPHIM.FLOOR_Y - st.y > maxJumpHeight() - 30) problems.push("serafim: sino inalcançável do chão (sino " + st.sino + ")");
+    if (st.y > SERAPHIM.FLOOR_Y - SERAPHIM.WAVE_H - 4) problems.push("serafim: sino não é refúgio da onda (sino " + st.sino + ")");
+    const want = SERAPHIM.BELLS.find((b) => b.sym === st.sino);
+    if (want && Math.abs(st.x + st.w / 2 - want.x) > 30) problems.push("serafim: sino fora da posição da melodia (sino " + st.sino + ")");
+  }
+  const center = bells.find((pl) => pl.sino === 1);
+  if (center) {
+    if (center.y - SERAPHIM.CORE.y > maxJumpHeight() - 30) problems.push("serafim: núcleo-halo inalcançável do estrado central");
+    const coreCx = SERAPHIM.CORE.x + SERAPHIM.CORE.w / 2;
+    if (coreCx < center.x - 40 || coreCx > center.x + center.w + 40) problems.push("serafim: núcleo-halo fora do alcance horizontal do estrado");
+  }
+  if (SERAPHIM.STOMP_PAD < 8) problems.push("serafim: margem de pisada < 8px");
+  if ((SERAPHIM.BOUNCE * SERAPHIM.BOUNCE) / (2 * PHYS.GRAV) < 50) problems.push("serafim: ressalto da pisada baixo demais");
+  if (SERAPHIM.OPEN_TIME < 3.2) problems.push("serafim: janela do núcleo-halo < 3,2s");
+  if (SERAPHIM.SHOW_ON < 0.45) problems.push("serafim: nota da melodia rápida demais para ler");
+  if (SERAPHIM.HP !== 6) problems.push("serafim: HP tem de ser 6");
+  if (seraphimPhase(6) !== 0 || seraphimPhase(5) !== 0 || seraphimPhase(4) !== 1 || seraphimPhase(1) !== 1) problems.push("serafim: aceleração única mal colocada");
+  if (SERAPHIM.MELODY_LEN[0] !== 3 || SERAPHIM.MELODY_LEN[1] !== 4) problems.push("serafim: melodia tem de passar de 3 para 4 notas");
+  if (seraphimVolleySpeed(6) !== seraphimVolleySpeed(1)) problems.push("serafim: a rajada acelera (dupla aceleração)");
+  if (seraphimWaveSpeed(6) !== seraphimWaveSpeed(1)) problems.push("serafim: a onda acelera (dupla aceleração)");
+  if (SERAPHIM.VOLLEY_TELE < 0.9) problems.push("serafim: telegrafia da rajada < 0,9s");
+  if (SERAPHIM.WAVE_TELE < 0.9) problems.push("serafim: telegrafia da onda < 0,9s");
+  for (let i = 0; i < SERAPHIM.VOLLEY_PATTERNS.length; i++) {
+    const pattern = seraphimVolleyPattern(i);
+    const zones = seraphimVolleySafeZones(pattern);
+    const widest = Math.max(0, ...zones.map((z) => z.x1 - z.x0));
+    const wideEnough = zones.filter((z) => z.x1 - z.x0 >= 56).length;
+    if (widest < 110 && wideEnough < 2) problems.push("serafim: rajada " + i + " sem vão seguro suficiente");
+    if (seraphimVolleyMaxDist(pattern) > 260) problems.push("serafim: rajada " + i + " com vão seguro longe demais");
+  }
+  if (SERAPHIM.VOLLEY_TELE + seraphimVolleyFallTime() < 1.6) problems.push("serafim: rajada rápida demais para reagir");
+  if (SERAPHIM.WAVE_H + 60 >= maxJumpHeight()) problems.push("serafim: onda alta demais para saltar");
+  if (seraphimWaveCrossTime() >= airtimeToRise(SERAPHIM.WAVE_H) * 0.95) problems.push("serafim: onda larga demais para saltar");
+  if (!floor || SERAPHIM.RUNE_X - 18 < floor.x || SERAPHIM.RUNE_X + 18 > floor.x + floor.w) problems.push("serafim: runa de repetição fora do chão");
+  if (!(level.pacotes || []).some((p) => p.give === "tempo")) problems.push("serafim: pacote Tempo garantido em falta");
+  for (const x of SERAPHIM.CYCLE_PACK_X) {
+    if (!floor || x < floor.x || x > floor.x + floor.w) problems.push("serafim: pacote de ciclo fora do chão");
+  }
+  const respawnRings = (level.aneis || []).filter((r) => r.respawn);
+  if (respawnRings.length < 6) problems.push("serafim: anéis com respawn insuficientes");
+  for (const st of bells) {
+    const cx = st.x + st.w / 2;
+    if (!respawnRings.some((r) => Math.abs(r.x - cx) <= 120)) problems.push("serafim: sem anéis junto ao sino " + st.sino);
+  }
+  const coreCx = SERAPHIM.CORE.x + SERAPHIM.CORE.w / 2;
+  if (respawnRings.filter((r) => Math.abs(r.x - coreCx) <= 130).length < 2) problems.push("serafim: anéis insuficientes junto ao núcleo-halo");
+  if (!(level.checkpoints || []).some((c) => c.y === SERAPHIM.FLOOR_Y)) problems.push("serafim: checkpoint fora do chão da arena");
+  const sign = (level.placas || []).some((p) => Math.abs(p.x - 480) <= 460 && (p.texto.includes("Serafim") || p.texto.includes("sinos") || p.texto.includes("melodia")));
+  if (!sign) problems.push("serafim: placa de ensino em falta na arena");
+  return problems;
+}
 function validateSphinx(level) {
   const problems = [];
   if (!level.boss10) { problems.push("esfinge: boss10 em falta"); return problems; }
@@ -6305,7 +7026,7 @@ function validateSphinx(level) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments, NATURE, TREE, vinePeriod, vineStateAt, vineGrow01, vineRectAt, vineSpeed, vineHoldStart, vineCrossTime, nextSeason, seedHop, treePhase, treeSeasonAttack, validateTree, LEVI, leviPhase, leviJetFlightTime, leviJetVelocity, leviJetTargetX, leviHeadBox, validateLeviathan, VG, VO, EST, MOON, gravZoneAt, zoneSwitched, zoneSign, resolveGravSign, gravStepVy, jumpVelocity, jumpCutVy, glideClampVy, coyoteStarts, bounceVy, landingY, headBumpY, sideExempt, stompHit, surfacePlatY, resizedY, outOfWorld, tideSurfaceAt, tideStateAt, tidePeriodOf, tideRiseSpeed, tideZoneAt, tideCurrentAt, medusaTopAt, medusaVMax, medusaXAt, medusaBoxAt, zoneBaseSign, gravZoneOnlySign, gravApplyDecision, gravSwitchBox, canReachGrav, bestReachGrav, validateMoon, CON, FORGE, COLOSSUS, validateForge, validateColossus, forgeGraph, forgeSegments, railBridge, railEntryOk, railExitOk, beltSpeedOf, beltPushOf, pressPeriod, pressStateAt, pressDropAt, pressHeadRectAt, pressRestRect, pressSafeWindow, pressCrossTime, platePeriod, plateStateAt, plateHeat01, plateCrossTime, plateBucketAt, plateHotInBucket, railLen, railPointAt, railClosestS, railDistTo, railSpeedOf, lunarScale, lunarStepVy, lunarJumpHeight, colossusPhase, colossusFistTargetX, colossusSparkTargetX, colossusCoreBox, colossusBellowsBox, colossusSparkFallTime, TAP, FORJA, PRESS, P, VEIL, REFLEXO, portalPairOf, portalCenterX, portalExitFeet, portalStandsOn, portalCorrect, portalBridge, zoneAt, cloneMirrorCx, espelhoGroupActive, espelhoSolidForPlayer, espelhoSolidForClone, prismBox, sentinelDistracted, reflexoPhase, reflexoMirrorCx, reflexoStompBox, reflexoDashCrossTime, veilGraph, validateVeil, validateReflexo, veilSegments, veilCloneReach, veilGroupsAt, ESP, ESPX, POR, ZE, PRI, TIME, SPHINX, flowZoneAt, zoneFlowOf, flowFactorOf, flowFactorAt, flowApplyDecision, jumpRangeFlow, canReachFlow, areiaCrossTime, areiaStateOf, dunePeriod, duneOffsetAt, duneRectAt, duneSpeedOf, scarabSpeedAt, hourglassBox, esfingePhase, esfingeSeqLen, esfingeWaveSpeed, esfingeSequence, esfingeShowCycle, esfingeShowLit, esfingeCoreBox, esfingeWaveCrossTime, AREIA, DUNA, ZF, AMP, ESTATUA, timeGraph, validateTime, validateSphinx, timeRectsOf, timeFallEdge, airtimeToRise };
+  module.exports = { PHYS, MECH, BOSS, SONIC, SWIM, SERP, FIRE, PHX, WIND, EAG, CARDS, DECK, ALL_CARDS, CARD_UNLOCK, availableDeck, PHASES, chainLevels, chainPos, phaseOf, localNumber, keyForLevel, keysCount, auraParams, normalizeSave, LEVELS, I18N, normalizeLang, tr, levelName, cardName, cardDesc, signText, phaseName, keyName, maxJumpHeight, jumpRange, canReach, bestReach, validateLevel, validateBoss, validateSerpent, validatePhoenix, validateEagle, validateGuardian, validateSonic, emberFlightTime, emberVelocity, jetFlightTime, jetVelocity, swimBridge, swimLeapHeight, swimStrokeRise, springCanReach, iceStopDistance, springHeight, pingpong, moverRectAt, moverSpeed, hazardOutcome, rampAngle, rampSurfaceY, slopeAccel, slopeExitSpeed, launchBoost, spindashSpeed, loopMinEntry, loopSimulate, rampLink, rampLaunchReach, curtainPeriod, curtainState, curtainOffLeft, curtainRect, heatPeriod, heatYAt, heatRectAt, crustCrossTime, emberlingHop, phxPhase, phxEmberFlightTime, phxEmberVelocity, phxEmberTargetX, gustPeriod, gustStateAt, gustBlowLeft, gustPush, updraftVy, cloudCrossTime, glideRange, updraftBridge, eagPhase, featherFlightTime, featherVelocity, featherTargetX, LIGHT, GUARD, lightRadius, beamPeriod, beamStateAt, beamOffLeft, beamSegments, beamSegRect, beamHitsTarget, guardPhase, guardBeamSegments, NATURE, TREE, vinePeriod, vineStateAt, vineGrow01, vineRectAt, vineSpeed, vineHoldStart, vineCrossTime, nextSeason, seedHop, treePhase, treeSeasonAttack, validateTree, LEVI, leviPhase, leviJetFlightTime, leviJetVelocity, leviJetTargetX, leviHeadBox, validateLeviathan, VG, VO, EST, MOON, gravZoneAt, zoneSwitched, zoneSign, resolveGravSign, gravStepVy, jumpVelocity, jumpCutVy, glideClampVy, coyoteStarts, bounceVy, landingY, headBumpY, sideExempt, stompHit, surfacePlatY, resizedY, outOfWorld, tideSurfaceAt, tideStateAt, tidePeriodOf, tideRiseSpeed, tideZoneAt, tideCurrentAt, medusaTopAt, medusaVMax, medusaXAt, medusaBoxAt, zoneBaseSign, gravZoneOnlySign, gravApplyDecision, gravSwitchBox, canReachGrav, bestReachGrav, validateMoon, CON, FORGE, COLOSSUS, validateForge, validateColossus, forgeGraph, forgeSegments, railBridge, railEntryOk, railExitOk, beltSpeedOf, beltPushOf, pressPeriod, pressStateAt, pressDropAt, pressHeadRectAt, pressRestRect, pressSafeWindow, pressCrossTime, platePeriod, plateStateAt, plateHeat01, plateCrossTime, plateBucketAt, plateHotInBucket, railLen, railPointAt, railClosestS, railDistTo, railSpeedOf, lunarScale, lunarStepVy, lunarJumpHeight, colossusPhase, colossusFistTargetX, colossusSparkTargetX, colossusCoreBox, colossusBellowsBox, colossusSparkFallTime, TAP, FORJA, PRESS, P, VEIL, REFLEXO, portalPairOf, portalCenterX, portalExitFeet, portalStandsOn, portalCorrect, portalBridge, zoneAt, cloneMirrorCx, espelhoGroupActive, espelhoSolidForPlayer, espelhoSolidForClone, prismBox, sentinelDistracted, reflexoPhase, reflexoMirrorCx, reflexoStompBox, reflexoDashCrossTime, veilGraph, validateVeil, validateReflexo, veilSegments, veilCloneReach, veilGroupsAt, ESP, ESPX, POR, ZE, PRI, TIME, SPHINX, flowZoneAt, zoneFlowOf, flowFactorOf, flowFactorAt, flowApplyDecision, jumpRangeFlow, canReachFlow, areiaCrossTime, areiaStateOf, dunePeriod, duneOffsetAt, duneRectAt, duneSpeedOf, scarabSpeedAt, hourglassBox, esfingePhase, esfingeSeqLen, esfingeWaveSpeed, esfingeSequence, esfingeShowCycle, esfingeShowLit, esfingeCoreBox, esfingeWaveCrossTime, AREIA, DUNA, ZF, AMP, ESTATUA, timeGraph, validateTime, validateSphinx, timeRectsOf, timeFallEdge, airtimeToRise, CHOIR, SERAPHIM, choirCycle, notaPhaseAt, notaStateAt, notaSolidAt, notaOnTime, notaCrossTime, bridgeStateAt, bridgeSolidAt, bellBox, luzVy, luzEntryOk, luzExitOk, luzBridge, querSlots, querShiftIndex, querTeleAt, querTargetY, querYRange, tempoFactorAt, seraphimPhase, seraphimMelodyLen, seraphimVolleySpeed, seraphimWaveSpeed, seraphimMelody, seraphimShowCycle, seraphimShowLit, seraphimCoreBox, seraphimVolleyPattern, seraphimVolleySafeZones, seraphimVolleyMaxDist, seraphimVolleyFallTime, seraphimWaveCrossTime, NOTA, PONTE, SINO, SINO_PLAT, LUZ, PAUTA, choirSegments, choirSegSolidAt, choirGraph, validateChoir, validateSeraphim };
 }
 
 /* ============================================================
@@ -6442,6 +7163,14 @@ if (typeof document !== "undefined") {
     onda: () => beep(150, 0.3, "sawtooth", 0.06, 70),
     reflexoCard: () => { beep(1046, 0.12, "sine", 0.05, 1318); setTimeout(() => beep(1318, 0.2, "sine", 0.045, 1568), 90); },
     reflexoWarn: () => { beep(880, 0.09, "sine", 0.035, 880); setTimeout(() => beep(880, 0.09, "sine", 0.035, 880), 140); },
+    nota: (n) => beep(CHOIR.NOTE_FREQS[n || 0], 0.28, "sine", 0.035),
+    sino: (n) => { const f = CHOIR.NOTE_FREQS[n || 0]; beep(f, 0.5, "sine", 0.06); beep(f * 1.5, 0.4, "sine", 0.035); beep(f * 2, 0.3, "sine", 0.025); },
+    tempoCard: () => { beep(880, 0.3, "sine", 0.05, 440); setTimeout(() => beep(659, 0.3, "sine", 0.045, 330), 100); },
+    tempoWarn: () => { beep(740, 0.1, "sine", 0.035, 660); setTimeout(() => beep(740, 0.1, "sine", 0.035, 660), 150); },
+    volleyWarn: () => { beep(659, 0.12, "triangle", 0.055, 587); setTimeout(() => beep(587, 0.18, "triangle", 0.055, 523), 130); },
+    volley: () => { beep(1046, 0.18, "sine", 0.05, 523); beep(784, 0.2, "sine", 0.04, 392); },
+    corowaveWarn: () => { beep(523, 0.14, "triangle", 0.06, 466); setTimeout(() => beep(466, 0.2, "triangle", 0.06, 392), 120); },
+    corowave: () => beep(392, 0.3, "sine", 0.06, 262),
   };
 
   // ---------- estado ----------
@@ -6449,7 +7178,7 @@ if (typeof document !== "undefined") {
     screen: "menu", levelIdx: 0, level: null,
     player: null, cam: { x: 0, y: 0 }, time: 0, ringsGot: 0,
     hand: [], cardCd: 0, tempPlats: [], particles: [], keys: {}, paused: false,
-    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, tree: null, leviathan: null, colossus: null, reflexo: null, esfinge: null, rainT: 0, lumeT: 0, bloomT: 0, anchorT: 0, lunarT: 0, guiaT: 0, clone: null, portalCd: 0, reflexoCardT: 0, _cloneCardAxis: 0, _reflexoWarned: false, finished: false, shake: 0, shakeMag: 0,
+    boss: null, serpent: null, phoenix: null, eagle: null, guardian: null, tree: null, leviathan: null, colossus: null, reflexo: null, esfinge: null, serafim: null, rainT: 0, lumeT: 0, bloomT: 0, anchorT: 0, lunarT: 0, guiaT: 0, clone: null, portalCd: 0, reflexoCardT: 0, _cloneCardAxis: 0, _reflexoWarned: false, tempoT: 0, _tempoWarned: false, realTime: 0, finished: false, shake: 0, shakeMag: 0,
   };
   window.__cc = G; // gancho de testes (harness lê o estado do jogo)
   G.startLevel = startLevel; // gancho de testes: entrar em níveis ainda fora da cadeia (Fase 7, etapa 5)
@@ -6466,6 +7195,7 @@ if (typeof document !== "undefined") {
       if (e.tipo === "semente") { e.state = "pausa"; e.t = (e.x % 47) / 47 * NATURE.SEED_PAUSE; e.py = e.y; e.vx = 0; e.vy = 0; e.hopT = 0; e.hopGrav = 0; }
       if (e.tipo === "sentinela") { e.w = VEIL.SENTINEL_W; e.h = VEIL.SENTINEL_H; e.py = e.y; e.t = (e.x % 41) / 41 * 6.28; e.vuln = false; e.teleT = 0; e.graceT = 0; e.lungeT = 0; }
       if (e.tipo === "escaravelho") { e.w = TIME.SCARAB_W; e.h = TIME.SCARAB_H; e.py = e.y; e.teleT = 0; e.rollA = 0; }
+      if (e.tipo === "querubim") { e.w = CHOIR.QUER_W; e.h = CHOIR.QUER_H; e.py = e.y; e.phase = (e.x % 83) / 83 * 6.28; e.coroN = 1; }
     });
     L.pacotes.forEach((p) => (p.cd = 0));
     L.coracoes.forEach((c) => (c.got = false));
@@ -6566,6 +7296,22 @@ if (typeof document !== "undefined") {
     L._estatuas = L.plataformas.filter((p) => p.estatua !== undefined).sort((a, b) => a.x - b.x);
     for (const st of L._estatuas) { st._on = false; st._flashT = 0; }
     if (L._areias.length) L._hasGone = true;
+    // Fase 11: notas melódicas/ponte, sinos do coro, colunas de luz, pautas e
+    // querubins (defaults seguros nos níveis antigos). O estado das notas é
+    // função pura do relógio do mundo (G.time); as pontes vivem do bridgeT
+    // de cada sino. `gone` inicial = estado em t=0.
+    L.sinos = L.sinos || []; L.colunasLuz = L.colunasLuz || []; L.pautas = L.pautas || [];
+    L._notas = L.plataformas.filter((p) => p.type === "nota");
+    for (const nt of L._notas) { nt.gone = nt.bridge ? true : !notaSolidAt(nt, 0); nt._state = nt.bridge ? "off" : notaStateAt(nt, 0); }
+    L._sinos = L.sinos.map((s) => ({ ...s, bridgeT: 0, cd: 0, touching: false, flashT: 0 }));
+    L._colunasLuz = L.colunasLuz;
+    L._pautas = L.pautas.map((p) => ({ ...p, got: false }));
+    L._sinosArena = L.plataformas.filter((p) => p.sino !== undefined).sort((a, b) => a.x - b.x);
+    for (const st of L._sinosArena) { st._on = false; st._flashT = 0; }
+    const coroCount = {};
+    for (const e of L.inimigos) if (e.tipo === "querubim" && e.coro != null) coroCount[e.coro] = (coroCount[e.coro] || 0) + 1;
+    for (const e of L.inimigos) if (e.tipo === "querubim" && e.coro != null) e.coroN = coroCount[e.coro];
+    if (L._notas.length) L._hasGone = true;
     return L;
   }
 
@@ -6617,6 +7363,9 @@ if (typeof document !== "undefined") {
     if (G.reflexo) reflexoCyclePack();
     G.esfinge = G.level.boss10 ? makeEsfinge() : null;
     if (G.esfinge) esfingeCyclePack();
+    G.serafim = G.level.boss11 ? makeSerafim() : null;
+    if (G.serafim) serafimCyclePack();
+    G.tempoT = 0; G._tempoWarned = false; G.realTime = 0;
     if (G.level.boss) {
       G.boss = makeBoss(G.level.boss);
       const fl = G.level.plataformas.find((pl) => pl.x === 0 && pl.x + pl.w >= G.level.largura);
@@ -6723,6 +7472,11 @@ if (typeof document !== "undefined") {
       G._reflexoWarned = false;
       sfx.reflexoCard();
       burst(p.x + p.w / 2, p.y + p.h / 2, "#b06ae0", 14, "spark");
+    } else if (id === "tempo") {
+      G.tempoT = CHOIR.TEMPO_TIME; // tempo lento pessoal 4s: o mundo abranda, a Faísca não
+      G._tempoWarned = false;
+      sfx.tempoCard();
+      burst(p.x + p.w / 2, p.y + p.h / 2, "#5db9f2", 14, "spark");
     } else if (id === "bandeira") { p.shield = true; }
     G.hand.splice(i, 1);
     G.hand.push(drawCard());
@@ -6799,6 +7553,14 @@ if (typeof document !== "undefined") {
       G.esfinge.showT = 0; G.esfinge.t = 0; G.esfinge.invulnT = 0;
       for (const st of G.level._estatuas || []) st._on = false;
     }
+    // arena do Serafim: respawn limpo (melodia nova a mostrar, sem rajadas)
+    if (G.serafim && !G.serafim.dead) {
+      G.serafim.state = "mostra"; G.serafim.progress = 0; G.serafim.notes = []; G.serafim.waves = [];
+      G.serafim.melody = seraphimMelody(Math.random, seraphimMelodyLen(G.serafim.hp));
+      G.serafim.showT = 0; G.serafim.t = 0; G.serafim.invulnT = 0; G.serafim.atkT = SERAPHIM.ATK_PERIOD;
+      G.serafim.coreY = SERAPHIM.CORE_CLOSED_Y;
+      for (const st of G.level._sinosArena || []) st._on = false;
+    }
     G.clone = null; G.portalCd = 0; // o clone reforma na zona; portais livres
     p.grav = resolveGravSign(G.level, p, G); // sinal resolvido no ponto de spawn
     p._prevZoneSign = gravZoneOnlySign(G.level, p); p._gravPending = false; p._pendingSign = null;
@@ -6818,8 +7580,8 @@ if (typeof document !== "undefined") {
     const total = L.aneis.length;
     const pct = total ? G.ringsGot / total : 1;
     let stars = 1;
-    if (pct >= 0.7 && G.time <= L.par) stars = 3;
-    else if (pct >= 0.4 || G.time <= L.par * 1.5) stars = 2;
+    if (pct >= 0.7 && G.realTime <= L.par) stars = 3;
+    else if (pct >= 0.4 || G.realTime <= L.par * 1.5) stars = 2;
     save.stars[G.levelIdx] = Math.max(save.stars[G.levelIdx] || 0, stars);
     const chain = chainLevels(), pos = chainPos(G.levelIdx);
     if (pos >= 0) save.unlocked = Math.max(save.unlocked, Math.min(chain.length, pos + 2));
@@ -6830,7 +7592,7 @@ if (typeof document !== "undefined") {
     sfx.flag();
     if (newKey !== null) sfx.bossDie();
     const last = save.seal && pos === chain.length - 1; // Selo da 13ª Fita (Fase Celestial)
-    G.lastFinish = { last, bonus: !!L.bonus, newKey, key, time: G.time, rings: G.ringsGot, total, starsTotal: Object.values(save.stars).reduce((a, b) => a + b, 0) };
+    G.lastFinish = { last, bonus: !!L.bonus, newKey, key, time: G.realTime, rings: G.ringsGot, total, starsTotal: Object.values(save.stars).reduce((a, b) => a + b, 0) };
     // estrelas a aparecer uma a uma (animação CSS)
     const starsHtml = [0, 1, 2].map((i) =>
       i < stars ? `<span class="estrela-pop" style="animation-delay:${(i * 0.22).toFixed(2)}s">★</span>` : '<span class="estrela-vazia">☆</span>'
@@ -6871,7 +7633,13 @@ if (typeof document !== "undefined") {
   function update(dt) {
     if (G.screen !== "game" || G.paused) return;
     const p = G.player, L = G.level;
-    G.time += dt;
+    // Fase 11: G.time é o relógio do MUNDO (inimigos, perigos, ciclos e
+    // chefes); G.realTime é o relógio real (par/estrelas honestos). A carta
+    // Tempo abranda o mundo para 0,5× sem tocar na Faísca (pdt). Sem Tempo
+    // ativo, wdt === dt e G.time === G.realTime: trajetórias antigas intactas.
+    G.realTime += dt;
+    const wdt = dt * tempoFactorAt(G.tempoT);
+    G.time += wdt;
     p._jumpedNow = false;
     // Fase 10: fluxo temporal — dentro de uma zona, a Faísca integra com
     // dt × fator (a trajetória do pulo é idêntica; só muda o tempo real de
@@ -6947,6 +7715,11 @@ if (typeof document !== "undefined") {
       if (G.reflexoCardT <= TIME.CLONE_CARD_WARN && G.reflexoCardT > 0 && !G._reflexoWarned) { G._reflexoWarned = true; sfx.reflexoWarn(); }
       if (G.reflexoCardT < 0) G.reflexoCardT = 0;
     }
+    if (G.tempoT > 0) { // Tempo (Fase 11): mundo a 0,5×; telégrafo no último 1,0s
+      G.tempoT -= dt;
+      if (G.tempoT <= CHOIR.TEMPO_WARN && G.tempoT > 0 && !G._tempoWarned) { G._tempoWarned = true; sfx.tempoWarn(); }
+      if (G.tempoT < 0) G.tempoT = 0;
+    }
     // chuva (carta): apaga cortinas/escudo da fénix e arrefece a lava em crosta
     if (G.rainT > 0) {
       G.rainT -= dt;
@@ -6998,7 +7771,7 @@ if (typeof document !== "undefined") {
     // Fase 10: dunas móveis sobem/descem em ciclo lento no fluxo local e
     // transportam quem está em cima (como calor/prensas)
     for (const d of L._dunas || []) {
-      d.u += dt * flowFactorAt(L, d.x + d.w / 2, L._fluxoInv);
+      d.u += wdt * flowFactorAt(L, d.x + d.w / 2, L._fluxoInv);
       const ny = d.y0 + duneOffsetAt(d, d.u);
       d.dyStep = ny - d.y; d.y = ny;
       if (d.dyStep < -0.2 && Math.random() < 0.3) { // grãos de areia a escorrer na subida
@@ -7009,14 +7782,14 @@ if (typeof document !== "undefined") {
     // crostas temporárias: afundam com o peso e regeneram
     for (const c of L._crusts) {
       if (c.gone) {
-        c.regenT -= dt;
+        c.regenT -= wdt;
         if (c.regenT <= 0) { c.gone = false; c.sinking = false; c.sinkY = 0; c.standT = 0; c.y = c.y0; c.dyStep = 0; burst(c.x + c.w / 2, c.y0 + 8, "#ff8a3d", 6); }
         continue;
       }
       if (!c.temp) continue;
-      if (p.standing === c && p.onGround) c.standT += dt; else c.standT = Math.max(0, c.standT - dt * 2);
+      if (p.standing === c && p.onGround) c.standT += wdt; else c.standT = Math.max(0, c.standT - wdt * 2);
       if (c.sinking) {
-        c.sinkY += 95 * dt;
+        c.sinkY += 95 * wdt;
         if (c.sinkY > FIRE.CRUST_SINK_DEPTH) {
           c.gone = true; c.regenT = FIRE.CRUST_REGEN;
           if (p.standing === c) p.standing = null;
@@ -7030,14 +7803,14 @@ if (typeof document !== "undefined") {
     // nuvens temporárias: dissipam devagar sob os pés e regeneram
     for (const c of L._clouds) {
       if (c.gone) {
-        c.regenT -= dt;
+        c.regenT -= wdt;
         if (c.regenT <= 0) { c.gone = false; c.sinking = false; c.sinkY = 0; c.standT = 0; c.y = c.y0; c.dyStep = 0; burst(c.x + c.w / 2, c.y0 + 8, "#eaf7ff", 6); }
         continue;
       }
       if (!c.temp) continue;
-      if (p.standing === c && p.onGround) c.standT += dt; else c.standT = Math.max(0, c.standT - dt * 2);
+      if (p.standing === c && p.onGround) c.standT += wdt; else c.standT = Math.max(0, c.standT - wdt * 2);
       if (c.sinking) {
-        c.sinkY += 70 * dt;
+        c.sinkY += 70 * wdt;
         if (c.sinkY > WIND.CLOUD_SINK_DEPTH) {
           c.gone = true; c.regenT = WIND.CLOUD_REGEN;
           if (p.standing === c) p.standing = null;
@@ -7053,7 +7826,7 @@ if (typeof document !== "undefined") {
     // local (em tempo lento há mais tempo real para atravessar; só o peso da
     // Faísca conta: o clone é um reflexo sem peso)
     for (const a of L._areias || []) {
-      const adt = dt * flowFactorAt(L, a.x + a.w / 2, L._fluxoInv);
+      const adt = wdt * flowFactorAt(L, a.x + a.w / 2, L._fluxoInv);
       if (a.gone) {
         a.regenT -= adt;
         if (a.regenT <= 0) { a.gone = false; a.standT = 0; burst(a.x + a.w / 2, a.y + 6, "#e8cf8f", 6); }
@@ -7164,6 +7937,15 @@ if (typeof document !== "undefined") {
           break;
         }
       }
+      // colunas de luz (Fase 11): elevam suavemente; entrada/saída com salto,
+      // nunca prendem (a deriva lateral sai sempre; no topo, cai-se de volta)
+      if (p.grav > 0 && !p.swimming) for (const c of L._colunasLuz || []) {
+        if (p.x + p.w > c.x && p.x < c.x + c.w && p.y + p.h > c.y && p.y < c.y + c.h) {
+          p.vy = p.onGround ? Math.min(p.vy, -140) : luzVy(p.vy, pdt);
+          if (Math.random() < 0.45) G.particles.push({ x: c.x + Math.random() * c.w, y: p.y + p.h + 2, vx: 0, vy: -90 - Math.random() * 60, ttl: 0.4, cor: "#ffe9a8", kind: "spark" });
+          break;
+        }
+      }
     }
     if (p.squash) p.squash *= Math.pow(0.0001, pdt); // decai depressa para 0
     if (Math.abs(p.squash || 0) < 0.01) p.squash = 0;
@@ -7218,14 +8000,14 @@ if (typeof document !== "undefined") {
       g.state = gustStateAt(g, G.time);
       if (g.state !== "blow" || p.glideDashT > 0 || p.dashT > 0) continue;
       if (overlap(p, g)) {
-        p.x += gustPush(g, p.onGround) * pdt;
+        p.x += gustPush(g, p.onGround) * wdt;
         if (p.x < 0) p.x = 0;
         if (p.x > L.largura - p.w) p.x = L.largura - p.w;
       }
     }
     // Fase 8: tapete rolante empurra quem está em pé sobre ele
     if (p.onGround && p.standing && p.standing.type === "tapete") {
-      p.x += beltPushOf(p.standing) * pdt;
+      p.x += beltPushOf(p.standing) * wdt;
       if (p.x < 0) p.x = 0;
       if (p.x > L.largura - p.w) p.x = L.largura - p.w;
     }
@@ -7336,6 +8118,7 @@ if (typeof document !== "undefined") {
           if (G.colossus && G.colossus.cyclePack === pk) G.colossus.cyclePack = null;
           if (G.reflexo && G.reflexo.cyclePack === pk) G.reflexo.cyclePack = null;
           if (G.esfinge && G.esfinge.cyclePack === pk) G.esfinge.cyclePack = null;
+          if (G.serafim && G.serafim.cyclePack === pk) G.serafim.cyclePack = null;
         }
       }
     }
@@ -7348,7 +8131,9 @@ if (typeof document !== "undefined") {
     }
     // inimigos
     const ecoSpawn = []; // fragmentos de eco entram depois do ciclo (sem mutar a meio)
+    const rdt = dt; // tempo real (telegrafias garantidas mesmo com a carta Tempo)
     for (const e of L.inimigos) {
+      const dt = wdt; // relógio do mundo: inimigos abrandam com a carta Tempo
       if (e.dying > 0) e.dying -= dt; // animação de «pisado» (só visual)
       if (e.dead) continue;
       if (e.tipo === "peixe") { // salta em arco da água; submerso é seguro
@@ -7485,10 +8270,27 @@ if (typeof document !== "undefined") {
         }
         continue;
       }
+      if (e.tipo === "querubim") { // mensageiro do coro: patrulha senoidal lenta; pisável no topo
+        e.x += e.dir * (e.vel || CHOIR.QUER_SPEED) * dt;
+        if (e.x >= e.max) { e.x = e.max; e.dir = -1; }
+        if (e.x <= e.min) { e.x = e.min; e.dir = 1; }
+        const targetY = querTargetY(e, G.time);
+        const dy = targetY - e.py;
+        const maxStep = CHOIR.QUER_VMAX * dt;
+        e.py += Math.max(-maxStep, Math.min(maxStep, dy)); // troca de altura suave (≤90px/s)
+        if (overlap(p, { x: e.x, y: e.py, w: e.w, h: e.h })) {
+          const stomp = stompHit(p, { y: e.py, h: e.h }, p.grav, 40, 22);
+          if (stomp || p.dashT > 0 || p.surgeT > 0 || p.glideDashT > 0 || p.form === "fogo" || p.form === "grande") {
+            e.dead = true; e.dying = 0.45; sfx.stomp(); sfx.nota(3); burst(e.x + e.w / 2, e.py + 10, "#ffe9a8", 8, "star");
+            if (stomp) p.vy = bounceVy(560, p.grav);
+          } else hurt(e.x + e.w / 2);
+        }
+        continue;
+      }
       if (e.tipo === "escaravelho") { // rola em patrulha no fluxo local; pausa e pisca antes de virar
-        const edt = dt * flowFactorAt(L, e.x + e.w / 2, L._fluxoInv);
+        const edt = wdt * flowFactorAt(L, e.x + e.w / 2, L._fluxoInv);
         if (e.teleT > 0) {
-          e.teleT -= dt; // telegrafia em tempo real: reação garantida em qualquer fluxo
+          e.teleT -= rdt; // telegrafia em tempo real: reação garantida em qualquer fluxo e com a carta Tempo
           if (e.teleT <= 0) { e.dir = -e.dir; e.teleT = 0; }
         } else {
           e.x += e.dir * TIME.SCARAB_SPEED * edt;
@@ -7519,17 +8321,18 @@ if (typeof document !== "undefined") {
     }
     if (ecoSpawn.length) L.inimigos.push(...ecoSpawn);
     // cristais e luz (Fase 5): interruptores, feixes e alvos
-    updateCrystals(dt);
+    updateCrystals(wdt);
     // natureza (Fase 6): vinhas que crescem e totens de estação
     if (G.bloomT > 0) G.bloomT -= dt;
-    updateNature(dt);
+    updateNature(wdt);
     // lua (Fase 7): cristais de gravidade, medusas e correntes de maré
-    updateMoon(dt);
-    updateForge(dt);
+    updateMoon(wdt);
+    updateForge(wdt);
     // véu (Fase 9): portais, clone espelhado, prismas e sentinelas
-    updateVeil(dt);
+    updateVeil(wdt);
     // tempo (Fase 10): ampulhetas-interruptor invertem o fluxo das zonas
-    updateTime(dt);
+    updateTime(wdt);
+    updateChoir(wdt);
     // espinhos
     for (const s of L.espinhos) {
       if (overlap(p, { x: s.x + 4, y: s.y + 6, w: s.w - 8, h: 12 })) hurt(s.x + s.w / 2);
@@ -7537,7 +8340,7 @@ if (typeof document !== "undefined") {
     // correntes de água: empurram de leve; forma de água, Correnteza e Âncora ignoram
     for (const c of L.correntes) {
       if (p.form !== "agua" && p.surgeT <= 0 && G.anchorT <= 0 && overlap(p, c)) {
-        p.x += c.forca * dt;
+        p.x += c.forca * wdt;
         if (p.x < 0) p.x = 0;
         if (p.x > L.largura - p.w) p.x = L.largura - p.w;
       }
@@ -7569,19 +8372,20 @@ if (typeof document !== "undefined") {
       if (c.state === "on" && p.form !== "fogo" && overlap(p, rect)) hurt(rect.x + rect.w / 2);
     }
     // chefe final (se a fase tiver)
-    updateBoss(dt);
-    updateSerpent(dt);
-    updatePhoenix(dt);
-    updateEagle(dt);
-    updateGuardian(dt);
-    updateTree(dt);
-    updateLeviathan(dt);
-    updateColossus(dt);
-    updateReflexo(dt);
-    updateEsfinge(dt);
+    updateBoss(wdt);
+    updateSerpent(wdt);
+    updatePhoenix(wdt);
+    updateEagle(wdt);
+    updateGuardian(wdt);
+    updateTree(wdt);
+    updateLeviathan(wdt);
+    updateColossus(wdt);
+    updateReflexo(wdt);
+    updateEsfinge(wdt);
+    updateSerafim(wdt);
     // bandeira final (nas arenas, só depois de o chefe cair)
     if (Math.abs(p.x + p.w / 2 - L.bandeira.x) < 30 && Math.abs(p.y + p.h - L.bandeira.y) < 170) {
-      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead)) && (!L.boss9 || (G.reflexo && G.reflexo.dead)) && (!L.boss10 || (G.esfinge && G.esfinge.dead))) { finishLevel(); return; }
+      if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead)) && (!L.boss9 || (G.reflexo && G.reflexo.dead)) && (!L.boss10 || (G.esfinge && G.esfinge.dead)) && (!L.boss11 || (G.serafim && G.serafim.dead))) { finishLevel(); return; }
     }
     // caiu
     if (outOfWorld(p)) respawn(true); // caiu para baixo ou para cima (WORLD_TOP)
@@ -9642,6 +10446,231 @@ if (typeof document !== "undefined") {
     }
   }
 
+  // ---------- Fase 11: coro (notas melódicas, sinos, pautas) ----------
+  function updateChoir(dt) {
+    const L = G.level, p = G.player;
+    if (!L.coro) return;
+    // notas: estado puro do relógio do mundo (ou do bridgeT do sino); o tom
+    // toca quando a nota surge, o brilho avisa 1,0s antes de sumir
+    for (const nt of L._notas || []) {
+      if (nt.bridge) {
+        const sino = L._sinos[nt.bell];
+        const st = bridgeStateAt(sino ? sino.bridgeT : 0);
+        nt._state = st;
+        nt.gone = !(st === "on" || st === "warn");
+        if (nt.gone && p.standing === nt) { p.standing = null; p.onGround = false; }
+        continue;
+      }
+      const st = notaStateAt(nt, G.time);
+      if (st !== nt._state) {
+        if (st === "on" && (nt._state === "ghost" || nt._state === "off")) {
+          if (Math.abs(nt.x + nt.w / 2 - (p.x + p.w / 2)) < 640) sfx.nota(nt.note);
+          burst(nt.x + nt.w / 2, nt.y + 4, "#ffe9a8", 4, "spark");
+        }
+        nt._state = st;
+      }
+      nt.gone = !(st === "on" || st === "warn");
+      if (nt.gone && p.standing === nt) { p.standing = null; p.onGround = false; }
+    }
+    // sinos: toque (jogador ou clone) faz surgir a ponte; re-toque renova
+    for (const sino of L._sinos || []) {
+      if (sino.cd > 0) sino.cd -= dt;
+      if (sino.bridgeT > 0) sino.bridgeT = Math.max(0, sino.bridgeT - dt);
+      if (sino.flashT > 0) sino.flashT -= dt;
+      const box = bellBox(sino);
+      const touched = overlap(p, box) || !!(G.clone && G.clone.active && overlap(G.clone, box));
+      if (touched && !sino.touching && sino.cd <= 0) {
+        sino.bridgeT = CHOIR.BRIDGE_TELE + CHOIR.BRIDGE_TIME;
+        sino.cd = CHOIR.BELL_CD; sino.flashT = 0.4;
+        sfx.sino(sino.note);
+        burst(sino.x, sino.y - 30, "#ffe9a8", 10, "star");
+      }
+      sino.touching = touched;
+    }
+    // pautas do céu: atravessar toca a nota (opcional, nunca bloqueia)
+    for (const pt of L._pautas || []) {
+      if (pt.got) continue;
+      const box = { x: pt.x - CHOIR.PAUTA_R, y: pt.y - CHOIR.PAUTA_R, w: CHOIR.PAUTA_R * 2, h: CHOIR.PAUTA_R * 2 };
+      if (overlap(p, box)) {
+        pt.got = true; sfx.nota(pt.note);
+        burst(pt.x, pt.y, "#ffe9a8", 6, "star");
+      }
+    }
+  }
+
+  // ---------- Serafim do Coro (chefe da Fase 11) ----------
+  function makeSerafim() {
+    return {
+      hp: SERAPHIM.HP, stomps: 0, dead: false, state: "mostra", t: 0, showT: 0,
+      melody: seraphimMelody(Math.random, seraphimMelodyLen(SERAPHIM.HP)), progress: 0,
+      notes: [], waves: [], volleyCycle: 0, volleyPattern: [], atkT: SERAPHIM.ATK_PERIOD, atkKind: 0,
+      coreY: SERAPHIM.CORE_CLOSED_Y, flashT: 0, invulnT: 0, msgKey: "serafimShow", msgT: 2.4,
+      barW: 0, cyclePack: null, runeCd: 0,
+    };
+  }
+  function serafimCyclePack() {
+    const sf = G.serafim, p = G.player, L = G.level;
+    if (sf.cyclePack) { const i = L.pacotes.indexOf(sf.cyclePack); if (i >= 0) L.pacotes.splice(i, 1); sf.cyclePack = null; }
+    const x = p && p.x + p.w / 2 > 480 ? SERAPHIM.CYCLE_PACK_X[1] : SERAPHIM.CYCLE_PACK_X[0];
+    const pk = { x, y: SERAPHIM.CYCLE_PACK_Y, give: "tempo", cd: 0, cycle: true };
+    L.pacotes.push(pk); sf.cyclePack = pk;
+    for (const r of L.aneis) if (r.respawn) { r.got = false; r.respawnT = 0; }
+  }
+  function stompSerafim() {
+    const sf = G.serafim, p = G.player;
+    const wasPhase = seraphimPhase(sf.hp);
+    sf.hp -= 1; sf.stomps += 1;
+    sf.flashT = 0.3; sf.invulnT = SERAPHIM.INVULN_AFTER;
+    p.vy = bounceVy(SERAPHIM.BOUNCE, p.grav || 1); p.onGround = false; p.standing = null;
+    G.shake = 0.25; G.shakeMag = 6;
+    sfx.bossHit(); sfx.bossThud(); sfx.sino(2);
+    burst(SERAPHIM.CORE.x + SERAPHIM.CORE.w / 2, SERAPHIM.CORE.y + SERAPHIM.CORE.h / 2, "#ffe9a8", 22, "star");
+    if (sf.hp <= 0) {
+      sf.state = "morto"; sf.t = 1.8; sf.dead = true; sf.notes = []; sf.waves = [];
+      sf.msgKey = "serafimDown"; sf.msgT = 2.4;
+      sfx.bossDie();
+      burst(480, 260, "#ffe9a8", 26); burst(480, 260, "#ffd9ec", 18);
+      G.shake = 0.5; G.shakeMag = 8;
+    } else {
+      sf.msgKey = ["serafimFive", "serafimFour", "serafimThree", "serafimTwo", "serafimOne"][SERAPHIM.HP - sf.hp - 1] || "serafimOne";
+      sf.msgT = 2.2;
+      if (seraphimPhase(sf.hp) > wasPhase) { sf.msgKey = "serafimFourNotes"; sf.msgT = 2.4; } // a única aceleração
+      sf.state = "recupera"; sf.t = SERAPHIM.RECOVER;
+    }
+  }
+  function updateSerafim(dt) {
+    const sf = G.serafim;
+    if (!sf) return;
+    const p = G.player, L = G.level;
+    if (sf.flashT > 0) sf.flashT -= dt;
+    if (sf.invulnT > 0) sf.invulnT -= dt;
+    if (sf.msgT > 0) sf.msgT -= dt;
+    if (sf.runeCd > 0) sf.runeCd -= dt;
+    const targetBar = sf.dead ? 0 : sf.hp / SERAPHIM.HP;
+    sf.barW += (targetBar - sf.barW) * Math.min(1, dt * 6);
+    if (sf.state === "morto") { if (sf.t > 0) sf.t -= dt; return; }
+    // projéteis em voo: notas da rajada (colunas) e ondas do coro (chão)
+    for (const n of sf.notes) n.y += SERAPHIM.VOLLEY_SPEED * dt;
+    sf.notes = sf.notes.filter((n) => n.y < SERAPHIM.FLOOR_Y);
+    for (const w of sf.waves) w.x += w.dir * SERAPHIM.WAVE_SPEED * dt;
+    sf.waves = sf.waves.filter((w) => w.x > -120 && w.x < 1080);
+    for (const n of sf.notes) {
+      const box = { x: n.x - SERAPHIM.NOTE_W / 2, y: n.y, w: SERAPHIM.NOTE_W, h: SERAPHIM.NOTE_H };
+      if (overlap(p, box)) { hurt(n.x); n.y = SERAPHIM.FLOOR_Y + 10; }
+    }
+    for (const w of sf.waves) {
+      const box = { x: w.x, y: SERAPHIM.FLOOR_Y - SERAPHIM.WAVE_H, w: SERAPHIM.WAVE_W, h: SERAPHIM.WAVE_H };
+      if (overlap(p, box)) hurt(w.x + SERAPHIM.WAVE_W / 2);
+    }
+    const startVolley = () => {
+      sf.volleyPattern = seraphimVolleyPattern(sf.volleyCycle);
+      sf.volleyCycle += 1;
+      sf.state = "rajadaAviso"; sf.t = SERAPHIM.VOLLEY_TELE;
+      sf.msgKey = "serafimVolley"; sf.msgT = SERAPHIM.VOLLEY_TELE + 0.6;
+      sfx.volleyWarn();
+    };
+    const startWave = () => {
+      sf.state = "ondaAviso"; sf.t = SERAPHIM.WAVE_TELE;
+      sf.msgKey = "serafimWave"; sf.msgT = SERAPHIM.WAVE_TELE + 0.6;
+      sfx.corowaveWarn();
+    };
+    if (sf.state === "mostra") {
+      sf.showT += dt;
+      // runa: repete a melodia sem apagar o progresso (sem castigo)
+      const runeBox = { x: SERAPHIM.RUNE_X - 18, y: SERAPHIM.FLOOR_Y - 20, w: 36, h: 20 };
+      if (sf.runeCd <= 0 && (overlap(p, runeBox) || !!(G.clone && G.clone.active && overlap(G.clone, runeBox)))) {
+        sf.showT = 0; sf.runeCd = 1.2;
+        sf.msgKey = "serafimRepeat"; sf.msgT = 1.8; sfx.sino(1);
+        burst(SERAPHIM.RUNE_X, SERAPHIM.FLOOR_Y - 24, "#ffe9a8", 6, "spark");
+      }
+      // sinos: pisar a plataforma-sino conta (jogador ou clone; só ao entrar)
+      for (const st of L._sinosArena || []) {
+        if (st._flashT > 0) st._flashT -= dt;
+        const on = p.standing === st || !!(G.clone && G.clone.active && G.clone.standing === st);
+        if (on && !st._on) {
+          st._on = true; st._flashT = 0.4;
+          const bell = SERAPHIM.BELLS.find((b) => b.sym === st.sino);
+          sfx.sino(st.sino);
+          burst(bell.x, st.y - 30, "#ffe9a8", 8, "star");
+          if (st.sino === sf.melody[sf.progress]) {
+            sf.progress += 1;
+            if (sf.progress >= sf.melody.length) {
+              sf.state = "desce"; sf.t = SERAPHIM.DESCEND_TIME;
+              sf.msgKey = "serafimOpen"; sf.msgT = SERAPHIM.DESCEND_TIME + 1.2;
+            } else { sf.msgKey = "serafimGood"; sf.msgT = 1.6; }
+          } else {
+            sf.progress = 0; // ordem errada: rajada esquivável, nunca dano instantâneo
+            sf.msgKey = "serafimWrong"; sf.msgT = 2.0;
+            startVolley();
+          }
+        } else if (!on) st._on = false;
+      }
+      // ataques periódicos alternam rajada/onda sem apagar o progresso
+      if (sf.state === "mostra") {
+        sf.atkT -= dt;
+        if (sf.atkT <= 0) {
+          sf.atkT = SERAPHIM.ATK_PERIOD;
+          if (sf.atkKind % 2 === 0) startVolley(); else startWave();
+          sf.atkKind += 1;
+        }
+      }
+    } else if (sf.state === "rajadaAviso") {
+      sf.t -= dt;
+      if (sf.t <= 0) {
+        for (const i of sf.volleyPattern) sf.notes.push({ x: SERAPHIM.VOLLEY_SLOTS[i], y: SERAPHIM.VOLLEY_TOP });
+        sfx.volley();
+        sf.state = "rajada";
+      }
+    } else if (sf.state === "rajada") { // notas a cair: sinos não contam até pousarem
+      if (sf.notes.length === 0) { sf.state = "mostra"; sf.showT = 0; }
+    } else if (sf.state === "ondaAviso") {
+      sf.t -= dt;
+      if (sf.t <= 0) {
+        sf.waves.push({ x: -SERAPHIM.WAVE_W, dir: 1 }, { x: 960, dir: -1 });
+        sfx.corowave();
+        sf.state = "onda";
+      }
+    } else if (sf.state === "onda") { // ondas a cruzar a arena: sinos não contam
+      if (sf.waves.length === 0) { sf.state = "mostra"; sf.showT = 0; }
+    } else if (sf.state === "desce") { // desce sem magoar; o núcleo abre no fim
+      sf.t -= dt;
+      const u = 1 - Math.max(0, sf.t) / SERAPHIM.DESCEND_TIME;
+      sf.coreY = SERAPHIM.CORE_CLOSED_Y + (SERAPHIM.CORE.y - SERAPHIM.CORE_CLOSED_Y) * u;
+      if (sf.t <= 0) { sf.state = "aberto"; sf.t = SERAPHIM.OPEN_TIME; sf.coreY = SERAPHIM.CORE.y; }
+    } else if (sf.state === "aberto") {
+      sf.t -= dt;
+      if (sf.t <= 0) {
+        sf.state = "recupera"; sf.t = SERAPHIM.RECOVER;
+        sf.msgKey = "serafimClosed"; sf.msgT = 2.0;
+      }
+    } else if (sf.state === "recupera") {
+      sf.t -= dt;
+      const u = Math.max(0, sf.t) / SERAPHIM.RECOVER;
+      sf.coreY = SERAPHIM.CORE_CLOSED_Y + (SERAPHIM.CORE.y - SERAPHIM.CORE_CLOSED_Y) * u;
+      if (sf.t <= 0) {
+        sf.state = "mostra"; sf.progress = 0; sf.showT = 0; sf.atkT = SERAPHIM.ATK_PERIOD;
+        sf.melody = seraphimMelody(Math.random, seraphimMelodyLen(sf.hp));
+        sf.coreY = SERAPHIM.CORE_CLOSED_Y;
+        sf.msgKey = "serafimShow"; sf.msgT = 2.0;
+        serafimCyclePack(); // pacote Tempo garantido + anéis repostos a cada ciclo
+        for (const st of L._sinosArena || []) st._on = false;
+      }
+    }
+    // contacto com o núcleo-halo: aberto = pisada conta; fechado = ricochete
+    const open = sf.state === "aberto";
+    const core = open ? SERAPHIM.CORE : { x: SERAPHIM.CORE.x, y: sf.coreY, w: SERAPHIM.CORE.w, h: SERAPHIM.CORE_CLOSED_H };
+    if (overlap(p, core)) {
+      const stomp = stompHit(p, core, p.grav || 1, SERAPHIM.STOMP_MIN_VY, 30);
+      if (open && stomp && sf.invulnT <= 0) { stompSerafim(); return; }
+      if (stomp) { p.vy = bounceVy(380, p.grav || 1); p.onGround = false; } // ricochete sem dano
+      else { // aterrar ao lado: empurrão lateral sem dano
+        const pcx = p.x + p.w / 2, ccx = core.x + core.w / 2;
+        p.x = pcx < ccx ? core.x - p.w : core.x + core.w;
+        p.vx = 0;
+      }
+    }
+  }
+
   function interactBarrier(s) {
     const p = G.player;
     if (s.type === "cortina") return p.form === "fogo"; // forma de fogo atravessa as chamas
@@ -9713,6 +10742,11 @@ if (typeof document !== "undefined") {
     rioAreia:   { sky: ["#e88a5c", "#ffd9a8"], far: "#c4703e", mid: "#9e5630", plat: "#bd9052", platDark: "#8f6a38", platTop: "#f0d294", platTopDark: "#cda65c", sun: "#fff0c0", glow: "rgba(255,200,120,.6)" },
     camaraEsfinge:{ sky: ["#3a2a5e", "#b8703a"], far: "#5c3a4a", mid: "#42283a", plat: "#a87f4e", platDark: "#7a5a33", platTop: "#e8cf8f", platTopDark: "#b8934e", sun: "#ffd98a", glow: "rgba(255,195,110,.6)" },
     arenaEsfinge:{ sky: ["#2c1e4a", "#a85c33"], far: "#4a2c3d", mid: "#331e2c", plat: "#9a7444", platDark: "#6e5028", platTop: "#e8cf8f", platTopDark: "#b8934e", sun: "#ffe27a", glow: "rgba(255,205,110,.65)" },
+    escadariaCeleste:{ sky: ["#7ec8f7", "#ffeef8"], far: "#a8d8f0", mid: "#7fb8e8", plat: "#c9a86a", platDark: "#9a7a44", platTop: "#fff3d6", platTopDark: "#e8cf9a", sun: "#fff7d6", glow: "rgba(255,240,190,.6)" },
+    sinosAmanhecer:{ sky: ["#f7a8c8", "#fff0d6"], far: "#e8a8c0", mid: "#c98aa8", plat: "#c49a6a", platDark: "#96703e", platTop: "#ffeecf", platTopDark: "#e8cfa0", sun: "#fff0c0", glow: "rgba(255,220,170,.6)" },
+    rioLuz:     { sky: ["#5db9f2", "#d8f7ff"], far: "#8fd0f0", mid: "#5aa8dd", plat: "#b89a6a", platDark: "#8a6f3e", platTop: "#fff6da", platTopDark: "#e8d8a8", sun: "#fffbe0", glow: "rgba(255,245,200,.65)" },
+    catedralCoro:{ sky: ["#8a7ae0", "#ffd9ec"], far: "#a898e8", mid: "#7a68c8", plat: "#b08a5e", platDark: "#82643a", platTop: "#ffeecf", platTopDark: "#dfc290", sun: "#fff3d6", glow: "rgba(255,230,180,.6)" },
+    arenaSerafim:{ sky: ["#4a3a8c", "#f7c8e8"], far: "#6a55b8", mid: "#4c3d8f", plat: "#a88a5e", platDark: "#7a6038", platTop: "#fff0cf", platTopDark: "#dfc290", sun: "#fff7d6", glow: "rgba(255,240,190,.65)" },
   };
   const CRYSTAL_THEMES = { quartzo: 1, espelhos: 1, abismo: 1, catedral: 1, guardiao: 1 };
   const NATURE_THEMES = { sementes: 1, estacoes: 1, raizes: 1, coracao: 1, arvore: 1 };
@@ -9720,6 +10754,7 @@ if (typeof document !== "undefined") {
   const FORGE_THEMES = { portasForja: 1, rioMetal: 1, bigorna: 1, coracaoEstrela: 1, arenaColosso: 1 };
   const VEIL_THEMES = { galeriaVeus: 1, outroLado: 1, prismas: 1, salaoReflexos: 1, arenaReflexo: 1 };
   const TIME_THEMES = { dunasAmanhecer: 1, temploAmpulhetas: 1, rioAreia: 1, camaraEsfinge: 1, arenaEsfinge: 1 };
+  const CHOIR_THEMES = { escadariaCeleste: 1, sinosAmanhecer: 1, rioLuz: 1, catedralCoro: 1, arenaSerafim: 1 };
 
   // caches de desenho: tudo o que é estático é pré-renderizado uma vez
   const _cache = {};
@@ -9852,6 +10887,37 @@ if (typeof document !== "undefined") {
         }
         g.fillStyle = "rgba(255,226,150,.5)"; // grãos de areia a brilhar
         for (let i = 0; i < 16; i++) { g.beginPath(); g.arc(rnd(i * 17) * 512, 80 + rnd(i * 23) * 340, 1.7, 0, 7); g.fill(); }
+        g.fillStyle = th.far;
+      } else if (CHOIR_THEMES[tema]) { // Coro dos Anjos: torres com sinos, aurora e notas ao longe
+        for (let i = 0; i < 3; i++) { // torres celestes com sino no topo
+          const x = 60 + i * 170 + rnd(i * 7) * 26, h = 250 + rnd(i * 5) * 130, w = 44;
+          g.fillRect(x, VH - h, w, h);
+          g.beginPath(); g.moveTo(x - 8, VH - h); g.lineTo(x + w / 2, VH - h - 44); g.lineTo(x + w + 8, VH - h); g.closePath(); g.fill(); // telhado
+          g.fillStyle = "rgba(255,240,190,.8)"; // sino dourado
+          g.beginPath(); g.arc(x + w / 2, VH - h + 30, 11, Math.PI, 0); g.fill();
+          g.fillRect(x + w / 2 - 13, VH - h + 30, 26, 5);
+          g.beginPath(); g.arc(x + w / 2, VH - h + 40, 3.4, 0, 7); g.fill();
+          g.fillStyle = "rgba(255,255,255,.55)"; // janelas acesas
+          g.fillRect(x + 10, VH - h + 64, 7, 12); g.fillRect(x + w - 17, VH - h + 96, 7, 12); g.fillRect(x + 10, VH - h + 132, 7, 12);
+          g.fillStyle = th.far;
+        }
+        for (const [y0, cor] of [[70, "rgba(140,255,200,.35)"], [104, "rgba(255,180,230,.3)"], [140, "rgba(160,210,255,.3)"]]) { // faixas de aurora
+          g.fillStyle = cor;
+          g.beginPath(); g.moveTo(0, y0 + 26);
+          for (let x = 0; x <= 512; x += 32) g.lineTo(x, y0 + Math.sin(x * 0.02 + y0) * 14);
+          g.lineTo(512, y0 + 40); g.lineTo(0, y0 + 52); g.closePath(); g.fill();
+        }
+        g.fillStyle = "rgba(255,240,200,.75)"; // notas musicais ao longe
+        for (let i = 0; i < 6; i++) {
+          const x = 30 + rnd(i * 13) * 452, y = 180 + rnd(i * 7) * 200;
+          g.beginPath(); g.ellipse(x, y, 6, 4.4, -0.4, 0, 7); g.fill();
+          g.fillRect(x + 5, y - 20, 2.4, 20);
+          g.beginPath(); g.moveTo(x + 7.4, y - 20); g.quadraticCurveTo(x + 15, y - 16, x + 13, y - 8); g.quadraticCurveTo(x + 10, y - 13, x + 7.4, y - 12); g.closePath(); g.fill();
+        }
+        g.fillStyle = "rgba(255,255,255,.5)"; // bancos de nuvem
+        for (const [cx, cy, r] of [[90, 470, 70], [300, 495, 90], [470, 465, 64]]) {
+          g.beginPath(); g.arc(cx, cy, r, Math.PI, 0); g.fill();
+        }
         g.fillStyle = th.far;
       } else if (VEIL_THEMES[tema]) { // Espelhos do Véu: pilares de espelho e estilhaços ao longe
         for (let i = 0; i < 4; i++) { // pilares altos de espelho
@@ -10176,6 +11242,30 @@ if (typeof document !== "undefined") {
         g.fillStyle = "rgba(255,226,150,.85)"; // grãos brilhantes
         for (let i = 0; i < 9; i++) { g.beginPath(); g.arc(16 + rnd(i * 31) * 350, VH - 10 - rnd(i * 7) * 12, 2, 0, 7); g.fill(); }
         g.fillStyle = th.mid;
+      } else if (CHOIR_THEMES[tema]) { // nuvens próximas, sinos pequenos e pauta no céu
+        for (const [cx, cy, r] of [[50, 528, 74], [190, 542, 92], [330, 524, 70], [-30, 524, 70], [420, 528, 74]]) {
+          g.beginPath(); g.arc(cx, cy, r, Math.PI, 0); g.fill();
+        }
+        g.strokeStyle = "rgba(255,255,255,.55)"; g.lineWidth = 2.2; // linhas da pauta
+        for (let i = 0; i < 5; i++) { g.beginPath(); g.moveTo(0, 150 + i * 11); g.lineTo(384, 150 + i * 11); g.stroke(); }
+        g.fillStyle = "rgba(255,240,200,.85)"; // notas na pauta
+        for (let i = 0; i < 5; i++) {
+          const x = 40 + i * 76 + rnd(i * 7) * 18, y = 150 + (i % 5) * 11;
+          g.beginPath(); g.ellipse(x, y, 6, 4.4, -0.4, 0, 7); g.fill();
+          g.fillRect(x + 5, y - 22, 2.4, 22);
+        }
+        g.fillStyle = th.mid;
+        for (let i = 0; i < 3; i++) { // sininhos sobre postes
+          const x = 56 + i * 130 + rnd(i * 11) * 16, h = 44 + rnd(i * 5) * 26;
+          g.fillRect(x + 6, VH - 24 - h, 4, h);
+          g.fillStyle = "rgba(255,240,190,.9)";
+          g.beginPath(); g.arc(x + 8, VH - 30 - h, 9, Math.PI, 0); g.fill();
+          g.fillRect(x - 3, VH - 30 - h, 22, 4);
+          g.fillStyle = th.mid;
+        }
+        g.fillStyle = "rgba(255,255,255,.85)"; // plumas brilhantes
+        for (let i = 0; i < 8; i++) { g.beginPath(); g.ellipse(16 + rnd(i * 31) * 350, VH - 12 - rnd(i * 7) * 12, 4.6, 2.4, 0.5, 0, 7); g.fill(); }
+        g.fillStyle = th.mid;
       } else if (VEIL_THEMES[tema]) { // estilhaços de espelho cravados no chão
         g.fillRect(0, VH - 22, 384, 22);
         for (let i = 0; i < 6; i++) {
@@ -10432,6 +11522,21 @@ if (typeof document !== "undefined") {
         const gx = mx - 30 + i * 15, gy = my + 26 + mod(t * 22 + i * 17, 46);
         ctx.beginPath(); ctx.arc(gx, gy, 1.8, 0, 7); ctx.fill();
       }
+    } else if (CHOIR_THEMES[tema]) { // sol do coro com halo de notas a orbitar
+      const mx = 780 - mod(G.cam.x * 0.03, 80), my = 100;
+      drawGlow(mx, my, 160, th.glow, 0.95);
+      ctx.fillStyle = th.sun; ctx.beginPath(); ctx.arc(mx, my, 36, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.6)";
+      ctx.beginPath(); ctx.arc(mx - 11, my - 12, 9, 0, 7); ctx.fill();
+      ctx.strokeStyle = "rgba(255,240,190,.55)"; ctx.lineWidth = 2.6; // halo a respirar
+      ctx.beginPath(); ctx.arc(mx, my, 50 + Math.sin(t * 0.8) * 2.4, 0, 7); ctx.stroke();
+      ctx.fillStyle = "rgba(255,240,200,.9)"; // notas em órbita lenta
+      for (let i = 0; i < 5; i++) {
+        const a = t * 0.35 + (i * Math.PI * 2) / 5;
+        const nx = mx + Math.cos(a) * 66, ny = my + Math.sin(a) * 26;
+        ctx.beginPath(); ctx.ellipse(nx, ny, 5.4, 4, -0.4, 0, 7); ctx.fill();
+        ctx.fillRect(nx + 4.6, ny - 17, 2.2, 17);
+      }
     } else if (FORGE_THEMES[tema]) { // estrela-mãe da forja a pulsar sobre as chaminés
       drawLayer(starTile(), 0.12, 0);
       const mx = 792 - mod(G.cam.x * 0.03, 80), my = 88;
@@ -10518,6 +11623,18 @@ if (typeof document !== "undefined") {
         ctx.globalAlpha = 0.3 + 0.5 * Math.abs(Math.sin(t * 1.3 + seed));
         ctx.fillStyle = cols[i % 4];
         ctx.beginPath(); ctx.arc(x, y, 1.8, 0, 7); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    } else if (CHOIR_THEMES[tema]) { // plumas e motas douradas a subir no céu do coro
+      const cols = ["#fff6da", "#ffe9a8", "#ffd9ec", "#ffffff"];
+      for (let i = 0; i < 24; i++) {
+        const seed = i * 43.7;
+        const x = mod(rnd(seed) * VW + Math.sin(t * 0.8 + seed) * 24, VW);
+        const y = mod(rnd(seed + 1) * VH - t * (9 + rnd(seed + 2) * 11), VH);
+        ctx.globalAlpha = 0.3 + 0.5 * Math.abs(Math.sin(t * 1.2 + seed));
+        ctx.fillStyle = cols[i % 4];
+        if (i % 6 === 0) { ctx.beginPath(); ctx.ellipse(x, y, 4.6, 2.4, 0.5 + Math.sin(t + seed) * 0.3, 0, 7); ctx.fill(); }
+        else { ctx.beginPath(); ctx.arc(x, y, 1.8, 0, 7); ctx.fill(); }
       }
       ctx.globalAlpha = 1;
     } else if (FORGE_THEMES[tema]) { // faíscas e brasas a subir da forja
@@ -10696,6 +11813,7 @@ if (typeof document !== "undefined") {
     else if (id === "luar") { ctx.beginPath(); ctx.arc(0, 0, 9, Math.PI * 0.35, Math.PI * 1.65); ctx.arc(4.4, -1, 7.2, Math.PI * 1.55, Math.PI * 0.45, true); ctx.closePath(); ctx.fill(); starGlyph(7.6, -7.4, 3.6, 0.4); ctx.fill(); }
     else if (id === "estrelaguia") { starGlyph(3, -4, 8.4, 0.3); ctx.fill(); ctx.beginPath(); ctx.moveTo(-3, 1); ctx.lineTo(-10, 8); ctx.moveTo(-1, 4); ctx.lineTo(-6, 10); ctx.moveTo(-6, -1); ctx.lineTo(-11, 3); ctx.stroke(); }
     else if (id === "reflexo") { ctx.beginPath(); ctx.moveTo(-4, -10); ctx.quadraticCurveTo(1, -3, 0, 2); ctx.quadraticCurveTo(-1, 8, -4, 9); ctx.quadraticCurveTo(-9, 7, -8, 1); ctx.quadraticCurveTo(-8, -4, -6, -6); ctx.quadraticCurveTo(-5, -3, -4, -10); ctx.fill(); ctx.beginPath(); ctx.moveTo(4, -10); ctx.quadraticCurveTo(-1, -3, 0, 2); ctx.quadraticCurveTo(1, 8, 4, 9); ctx.quadraticCurveTo(9, 7, 8, 1); ctx.quadraticCurveTo(8, -4, 6, -6); ctx.quadraticCurveTo(5, -3, 4, -10); ctx.fill(); ctx.setLineDash([2.6, 2.2]); ctx.beginPath(); ctx.moveTo(0, -12); ctx.lineTo(0, 12); ctx.stroke(); ctx.setLineDash([]); }
+    else if (id === "tempo") { ctx.lineWidth = 2.2; ctx.beginPath(); ctx.arc(0, 0, 8.6, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0, -5); ctx.lineTo(0, 0.4); ctx.lineTo(3.6, 2.4); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0, -11.4); ctx.lineTo(0, -9.6); ctx.moveTo(0, 9.6); ctx.lineTo(0, 11.4); ctx.moveTo(-11.4, 0); ctx.lineTo(-9.6, 0); ctx.moveTo(9.6, 0); ctx.lineTo(11.4, 0); ctx.stroke(); }
     else { ctx.font = "bold 15px system-ui"; ctx.textAlign = "center"; ctx.fillText("?", 0, 5); }
     ctx.restore();
   }
@@ -10943,6 +12061,7 @@ if (typeof document !== "undefined") {
     seg(() => drawForgeWorld(t, vis)); // carris de íman (Fase 8)
     seg(() => drawVeilWorld(t, vis)); // portais, zonas-espelho, prismas e clone (Fase 9)
     seg(() => drawTimeWorld(t, vis)); // zonas de fluxo, ampulhetas e areias a regenerar (Fase 10)
+    seg(() => drawChoirWorld(t, vis)); // fantasmas das notas, sinos, colunas de luz e pautas (Fase 11)
     // plataformas
     for (const s of solids()) { if (vis(s.x, s.w)) seg(() => drawPlat(s, th, t, L.tema)); }
     // rampas e loops (peças de pista do pacote velocidade)
@@ -11006,7 +12125,7 @@ if (typeof document !== "undefined") {
     // bandeira final a ondular (na arena, só aparece quando o golem cai)
     seg(() => {
     const b = L.bandeira;
-    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead)) && (!L.boss9 || (G.reflexo && G.reflexo.dead)) && (!L.boss10 || (G.esfinge && G.esfinge.dead))) {
+    if ((!L.boss || (G.boss && G.boss.dead)) && (!L.boss2 || (G.serpent && G.serpent.dead)) && (!L.boss3 || (G.phoenix && G.phoenix.dead)) && (!L.boss4 || (G.eagle && G.eagle.dead)) && (!L.boss5 || (G.guardian && G.guardian.dead)) && (!L.boss6 || (G.tree && G.tree.dead)) && (!L.boss7 || (G.leviathan && G.leviathan.dead)) && (!L.boss8 || (G.colossus && G.colossus.dead)) && (!L.boss9 || (G.reflexo && G.reflexo.dead)) && (!L.boss10 || (G.esfinge && G.esfinge.dead)) && (!L.boss11 || (G.serafim && G.serafim.dead))) {
       drawGlow(b.x + 16, b.y - 92, 52, "rgba(255,220,120,.45)", 0.7);
       ctx.strokeStyle = "#37474f"; ctx.lineWidth = 4.4; ctx.lineCap = "round";
       ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - 112); ctx.stroke();
@@ -11198,6 +12317,55 @@ if (typeof document !== "undefined") {
         ctx.restore();
         continue;
       }
+      if (e.tipo === "querubim") { // querubim mensageiro: anjinho com asas e halo; brilha antes de trocar de altura
+        const dyingQ = e.dying > 0;
+        const cxQ = e.x + e.w / 2, cyQ = (dyingQ ? e.y : e.py) + e.h / 2;
+        const teleQ = (e.coroN || 1) > 1 ? querTeleAt(G.time) : 0;
+        ctx.save();
+        if (dyingQ) ctx.globalAlpha = Math.min(1, e.dying * 2.4);
+        if (teleQ > 0 && !dyingQ) drawGlow(cxQ, cyQ, 30 + teleQ * 10, "rgba(255,240,190,.55)", 0.5 + teleQ * 0.4);
+        ctx.translate(cxQ, cyQ);
+        const flap = Math.sin(t * 9 + (e.phase || 0)) * 0.35;
+        ctx.fillStyle = "rgba(255,255,255,.92)"; // asas
+        for (const sgn of [-1, 1]) {
+          ctx.save(); ctx.rotate(sgn * (0.5 + flap * 0.4));
+          ctx.beginPath();
+          ctx.moveTo(sgn * 6, -2);
+          ctx.quadraticCurveTo(sgn * 20, -12, sgn * 24, -3);
+          ctx.quadraticCurveTo(sgn * 16, 3, sgn * 6, 3);
+          ctx.closePath(); ctx.fill();
+          ctx.restore();
+        }
+        const qg = ctx.createRadialGradient(-3, -6, 2, 0, 0, 16);
+        qg.addColorStop(0, "#fffbe8"); qg.addColorStop(1, "#f2d8a8");
+        ctx.fillStyle = qg; // corpinho
+        ctx.beginPath(); ctx.ellipse(0, 3, 9.5, 8.5, 0, 0, 7); ctx.fill();
+        ctx.fillStyle = "#ffe9d6"; // cabeça
+        ctx.beginPath(); ctx.arc(e.dir * 2, -6, 7, 0, 7); ctx.fill();
+        ctx.strokeStyle = "#f2c94c"; ctx.lineWidth = 2; // halo
+        ctx.beginPath(); ctx.ellipse(e.dir * 2, -14.5, 5.4, 2, 0, 0, 7); ctx.stroke();
+        if (dyingQ) {
+          ctx.strokeStyle = "#5a3a12"; ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.moveTo(e.dir * 2 - 4, -8); ctx.lineTo(e.dir * 2 - 1, -5); ctx.moveTo(e.dir * 2 - 1, -8); ctx.lineTo(e.dir * 2 - 4, -5); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(e.dir * 2 + 3, -8); ctx.lineTo(e.dir * 2 + 6, -5); ctx.moveTo(e.dir * 2 + 6, -8); ctx.lineTo(e.dir * 2 + 3, -5); ctx.stroke();
+        } else {
+          ctx.fillStyle = "#2b1b08";
+          ctx.beginPath(); ctx.arc(e.dir * 2 - 2.6, -6.4, 1.25, 0, 7); ctx.arc(e.dir * 2 + 3.4, -6.4, 1.25, 0, 7); ctx.fill();
+          ctx.fillStyle = "rgba(255,170,170,.75)"; // bochechas
+          ctx.beginPath(); ctx.arc(e.dir * 2 - 4.6, -3.6, 1.9, 0, 7); ctx.arc(e.dir * 2 + 5.4, -3.6, 1.9, 0, 7); ctx.fill();
+        }
+        ctx.restore();
+        if (teleQ > 0 && !dyingQ) { // seta da troca de altura (telegrafia)
+          const slots = querSlots(e.coroN || 1);
+          const cur = slots[((e.coroIdx || 0) + querShiftIndex(G.time)) % slots.length];
+          const nxt = slots[((e.coroIdx || 0) + querShiftIndex(G.time) + 1) % slots.length];
+          if (nxt !== cur) {
+            ctx.fillStyle = "#fff3c8"; ctx.font = "bold 15px system-ui"; ctx.textAlign = "center";
+            ctx.fillText(nxt < cur ? "▲" : "▼", cxQ, cyQ - 24 + Math.sin(t * 10) * 2);
+          }
+        }
+        continue;
+      }
       if (e.tipo === "escaravelho") { // escaravelho do tempo: carapaça-domo dourada que rola; pisca antes de virar
         const dyingSc = e.dying > 0;
         const cxSc = e.x + e.w / 2, cySc = (dyingSc ? e.y : e.py) + e.h / 2;
@@ -11350,6 +12518,7 @@ if (typeof document !== "undefined") {
     seg(() => drawColossus(t));
     seg(() => drawReflexo(t));
     seg(() => drawEsfinge(t));
+    seg(() => drawSerafim(t));
     seg(() => drawBeams(t)); // feixes por cima do chefe, atrás do jogador
     // fantasmas do dash (atrás do jogador)
     seg(() => {
@@ -11391,6 +12560,7 @@ if (typeof document !== "undefined") {
     seg(() => drawPhoenixEmbers(t));
     seg(() => drawEagleFeathers(t));
     seg(() => drawEsfingeWave(t)); // cristas da onda de areia por cima, bem visíveis
+    seg(() => drawSerafimNotes(t)); // notas da rajada e ondas do coro por cima, bem visíveis
     // chuva da carta Chuva: riscos a cair na zona à volta do jogador
     seg(() => {
       if (!(G.rainT > 0) || !G.player) return;
@@ -12341,6 +13511,92 @@ if (typeof document !== "undefined") {
       drawHourglassGlyph(p.x + p.w / 2, p.y - 14 + Math.sin(t * 6) * 2, 8, "#ffffff");
     }
   }
+  function drawNoteGlyph(x, y, s, cor) { // nota musical (cabeça + haste + bandeira)
+    ctx.fillStyle = cor;
+    ctx.beginPath(); ctx.ellipse(x, y, s * 0.62, s * 0.46, -0.4, 0, 7); ctx.fill();
+    ctx.fillRect(x + s * 0.5, y - s * 1.9, s * 0.24, s * 1.9);
+    ctx.beginPath(); ctx.moveTo(x + s * 0.74, y - s * 1.9);
+    ctx.quadraticCurveTo(x + s * 1.5, y - s * 1.5, x + s * 1.3, y - s * 0.8);
+    ctx.quadraticCurveTo(x + s * 1.05, y - s * 1.25, x + s * 0.74, y - s * 1.25);
+    ctx.closePath(); ctx.fill();
+  }
+  function drawChoirWorld(t, vis) { // Fase 11: fantasmas das notas, sinos, colunas de luz e pautas
+    const L = G.level;
+    if (!L || !L.coro) return;
+    const cols = ["#f2c94c", "#f2994a", "#eb5757", "#bb6bd9", "#56ccf2"];
+    // notas ausentes: contorno fantasma (a espera segura vê-se); na batida
+    // anterior a surgir, o contorno acende-se (telegrafia da melodia)
+    for (const nt of L._notas || []) {
+      if (!nt.gone || !vis(nt.x, nt.w)) continue;
+      const st = nt._state;
+      let alpha = 0.22;
+      if (st === "ghost") alpha = 0.45 + 0.3 * Math.sin(t * 6);
+      if (st === "tele") { const sino = L._sinos[nt.bell]; alpha = 0.3 + 0.45 * (1 - Math.max(0, (sino ? sino.bridgeT : 0) - CHOIR.BRIDGE_TIME) / CHOIR.BRIDGE_TELE); }
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = cols[nt.note || 0]; ctx.lineWidth = 2.2; ctx.setLineDash([7, 5]);
+      roundRect(nt.x, nt.y, nt.w, nt.h, 8); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = alpha * 0.5;
+      ctx.fillStyle = cols[nt.note || 0];
+      roundRect(nt.x, nt.y, nt.w, nt.h, 8); ctx.fill();
+      ctx.restore();
+      drawNoteGlyph(nt.x + nt.w - 18, nt.y + nt.h / 2 + 1, 9, cols[nt.note || 0]);
+    }
+    // colunas de luz: feixe dourado com setas a subir (velocidade legível)
+    for (const c of L._colunasLuz || []) {
+      if (!vis(c.x, c.w)) continue;
+      const grd = ctx.createLinearGradient(c.x, c.y, c.x, c.y + c.h);
+      grd.addColorStop(0, "rgba(255,240,190,.34)"); grd.addColorStop(1, "rgba(255,240,190,.1)");
+      ctx.fillStyle = grd; roundRect(c.x, c.y, c.w, c.h, 10); ctx.fill();
+      ctx.strokeStyle = "rgba(255,240,190,.5)"; ctx.lineWidth = 2; ctx.setLineDash([8, 7]);
+      ctx.beginPath(); ctx.moveTo(c.x, c.y + c.h); ctx.lineTo(c.x, c.y); ctx.moveTo(c.x + c.w, c.y + c.h); ctx.lineTo(c.x + c.w, c.y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(255,248,220,.85)"; ctx.lineWidth = 2.6; ctx.lineCap = "round"; // setas ascendentes
+      for (let i = 0; i < 3; i++) {
+        const ay = c.y + c.h - 24 - mod(t * CHOIR.LUZ_LIFT * 0.55 + i * (c.h / 3), c.h - 30);
+        const ax = c.x + c.w / 2;
+        ctx.beginPath(); ctx.moveTo(ax - 9, ay + 7); ctx.lineTo(ax, ay - 5); ctx.lineTo(ax + 9, ay + 7); ctx.stroke();
+      }
+      drawGlow(c.x + c.w / 2, c.y + 6, 34, "rgba(255,240,190,.5)", 0.7);
+    }
+    // sinos do coro: pedestal + sino dourado; anel pulsante quando prontos
+    for (const sino of L._sinos || []) {
+      if (!vis(sino.x - 30, 60)) continue;
+      const cor = cols[sino.note || 0];
+      const active = sino.bridgeT > 0;
+      drawGlow(sino.x, sino.y - 28, sino.flashT > 0 ? 58 : 36, "rgba(255,240,190,.5)", active ? 0.85 : 0.6);
+      ctx.fillStyle = "#6e5028"; roundRect(sino.x - 15, sino.y - 7, 30, 7, 2); ctx.fill();
+      ctx.fillStyle = "#8a6a3b"; roundRect(sino.x - 11, sino.y - 11, 22, 5, 2); ctx.fill();
+      ctx.save(); ctx.translate(sino.x, sino.y - 30);
+      if (sino.flashT > 0) ctx.rotate(Math.sin(t * 30) * 0.14 * sino.flashT);
+      ctx.fillStyle = cor;
+      ctx.beginPath(); ctx.arc(0, 0, 13, Math.PI, 0); ctx.fill();
+      ctx.fillRect(-15, 0, 30, 5);
+      ctx.beginPath(); ctx.arc(0, 8, 3.6, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.5)";
+      ctx.beginPath(); ctx.arc(-4.5, -6, 3.4, 0, 7); ctx.fill();
+      ctx.restore();
+      if (sino.cd <= 0) {
+        ctx.strokeStyle = cor; ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.arc(sino.x, sino.y - 28, 23 + Math.sin(t * 4 + sino.x) * 2.4, 0, 7); ctx.stroke();
+      }
+      if (active) { // arco do tempo da ponte
+        const u = Math.min(1, sino.bridgeT / (CHOIR.BRIDGE_TELE + CHOIR.BRIDGE_TIME));
+        ctx.strokeStyle = "#fff3d6"; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(sino.x, sino.y - 28, 29, -Math.PI / 2, -Math.PI / 2 + u * Math.PI * 2); ctx.stroke();
+      }
+    }
+    // pautas do céu: notas flutuantes sobre 5 linhas (colecionável opcional)
+    for (const pt of L._pautas || []) {
+      if (pt.got || !vis(pt.x - 40, 80)) continue;
+      ctx.strokeStyle = "rgba(255,255,255,.4)"; ctx.lineWidth = 1.6;
+      for (let i = -2; i <= 2; i++) { ctx.beginPath(); ctx.moveTo(pt.x - 26, pt.y + i * 6); ctx.lineTo(pt.x + 26, pt.y + i * 6); ctx.stroke(); }
+      const bob = Math.sin(t * 2.2 + pt.x) * 2.4;
+      drawGlow(pt.x, pt.y + bob, 26, "rgba(255,240,190,.45)", 0.7);
+      drawNoteGlyph(pt.x - 4, pt.y + bob, 11, cols[pt.note || 0]);
+    }
+  }
   function drawReflexo(t) {
     const rf = G.reflexo;
     if (!rf) return;
@@ -12615,9 +13871,203 @@ if (typeof document !== "undefined") {
       }
     }
   }
+  function drawSerafim(t) {
+    const sf = G.serafim;
+    if (!sf) return;
+    const S = SERAPHIM, L = G.level;
+    const morto = sf.state === "morto";
+    const aberto = sf.state === "aberto";
+    const core = aberto ? S.CORE : { x: S.CORE.x, y: sf.coreY, w: S.CORE.w, h: S.CORE_CLOSED_H };
+    const coreCx = 480, coreCy = core.y + core.h / 2;
+    const fade = morto ? Math.max(0.2, sf.t / 1.8) : 1;
+    const flash = sf.flashT > 0;
+    const cols = ["#f2c94c", "#eb5757", "#56ccf2"]; // grave, médio, agudo
+    // sombra no chão
+    ctx.fillStyle = "rgba(20,12,30,.35)";
+    ctx.beginPath(); ctx.ellipse(480, S.FLOOR_Y + 4, 130, 8, 0, 0, 7); ctx.fill();
+    // plataformas-sino: sino dourado a flutuar (acende com a melodia)
+    const litIdx = sf.state === "mostra" ? seraphimShowLit(sf.melody.length, sf.showT) : -1;
+    const litSym = litIdx >= 0 ? sf.melody[litIdx] : -1;
+    for (const st of L._sinosArena || []) {
+      const bell = S.BELLS.find((b) => b.sym === st.sino);
+      const cx = bell.x;
+      const lit = st.sino === litSym;
+      const fl = st._flashT > 0;
+      ctx.fillStyle = "#6e5028";
+      ctx.beginPath(); ctx.ellipse(cx, st.y + 3, 30, 6.6, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = lit || fl ? "#ffe9a8" : "#a87f4e";
+      ctx.beginPath(); ctx.ellipse(cx, st.y + 1, 26, 5.2, 0, 0, 7); ctx.fill();
+      if (lit || fl) drawGlow(cx, st.y - 26, 46, "rgba(255,240,190,.55)", 0.9);
+      ctx.save(); ctx.translate(cx, st.y - 26 + Math.sin(t * 3 + st.x) * 2.2);
+      if (fl) ctx.rotate(Math.sin(t * 26) * 0.16);
+      ctx.fillStyle = lit || fl ? "#fff3c8" : cols[st.sino];
+      ctx.beginPath(); ctx.arc(0, 0, 12, Math.PI, 0); ctx.fill();
+      ctx.fillRect(-14, 0, 28, 5);
+      ctx.beginPath(); ctx.arc(0, 8, 3.4, 0, 7); ctx.fill();
+      ctx.restore();
+      if (fl) {
+        ctx.strokeStyle = "rgba(255,240,180,.9)"; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.arc(cx, st.y - 26, 22 + (0.4 - st._flashT) * 34, 0, 7); ctx.stroke();
+      }
+      // progresso: sinos já tocados ganham uma nota acesa por cima
+      const done = sf.state === "mostra" && sf.melody.slice(0, sf.progress).includes(st.sino);
+      if (done) drawNoteGlyph(cx - 4, st.y - 52, 9, "#fff3c8");
+    }
+    // runa de repetição no chão (↻ pulsante: repete a melodia sem castigo)
+    const runePulse = 0.6 + Math.abs(Math.sin(t * 3.4)) * 0.4;
+    drawGlow(S.RUNE_X, S.FLOOR_Y - 16, 36, "rgba(255,240,190,.45)", runePulse);
+    ctx.strokeStyle = `rgba(255,240,190,${runePulse})`; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.ellipse(S.RUNE_X, S.FLOOR_Y - 3, 26, 6, 0, 0, 7); ctx.stroke();
+    ctx.fillStyle = "#ffe9a8"; ctx.font = "bold 19px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("↻", S.RUNE_X, S.FLOOR_Y - 18 + Math.sin(t * 3.4) * 2);
+    // telegrafia da rajada: colunas marcadas no chão + ⚠ (o vão seguro vê-se)
+    if (sf.state === "rajadaAviso") {
+      const u = 1 - Math.max(0, sf.t) / S.VOLLEY_TELE;
+      ctx.fillStyle = `rgba(235,87,87,${0.16 + u * 0.22})`;
+      for (const i of sf.volleyPattern) ctx.fillRect(S.VOLLEY_SLOTS[i] - S.VOLLEY_W / 2, S.VOLLEY_TOP, S.VOLLEY_W, S.FLOOR_Y - S.VOLLEY_TOP);
+      ctx.strokeStyle = `rgba(255,120,60,${0.5 + Math.sin(t * 12) * 0.3})`; ctx.lineWidth = 2.2; ctx.setLineDash([7, 6]);
+      for (const i of sf.volleyPattern) {
+        ctx.beginPath(); ctx.moveTo(S.VOLLEY_SLOTS[i] - S.VOLLEY_W / 2, S.FLOOR_Y - 2); ctx.lineTo(S.VOLLEY_SLOTS[i] + S.VOLLEY_W / 2, S.FLOOR_Y - 2); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#ffd54d"; ctx.font = "bold 22px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("⚠", 480, S.VOLLEY_TOP - 16 + Math.sin(t * 10) * 2);
+    }
+    // telegrafia da onda: luz a crescer nas bordas + ⚠
+    if (sf.state === "ondaAviso") {
+      const u = 1 - Math.max(0, sf.t) / S.WAVE_TELE;
+      ctx.fillStyle = `rgba(255,240,190,${0.2 + u * 0.35})`;
+      ctx.beginPath(); ctx.ellipse(6, S.FLOOR_Y - 4, 16 + u * 44, 8 + u * 22, 0, Math.PI * 1.5, Math.PI * 0.5); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(954, S.FLOOR_Y - 4, 16 + u * 44, 8 + u * 22, 0, Math.PI * 0.5, Math.PI * 1.5); ctx.fill();
+      ctx.strokeStyle = `rgba(255,180,80,${0.5 + Math.sin(t * 12) * 0.3})`; ctx.lineWidth = 2.2; ctx.setLineDash([7, 6]);
+      ctx.beginPath(); ctx.moveTo(20, S.FLOOR_Y - 2); ctx.lineTo(940, S.FLOOR_Y - 2); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = "#ffd54d"; ctx.font = "bold 22px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("⚠", 480, S.FLOOR_Y - 44 + Math.sin(t * 10) * 2);
+    }
+    ctx.save();
+    ctx.globalAlpha = fade;
+    // corpo do serafim: túnica luminosa a flutuar sobre o estrado
+    const bobY = Math.sin(t * 1.8) * 5;
+    const bodyY = sf.coreY + 30 + bobY;
+    // seis asas (três pares) a bater devagar
+    for (const sgn of [-1, 1]) {
+      for (let i = 0; i < 3; i++) {
+        const flap = Math.sin(t * 3.2 + i * 0.7) * 0.12;
+        ctx.save();
+        ctx.translate(480 + sgn * 26, bodyY - 30 + i * 16);
+        ctx.rotate(sgn * (0.5 + i * 0.3 + flap));
+        const wg = ctx.createLinearGradient(0, 0, sgn * 110, 0);
+        wg.addColorStop(0, flash ? "#ffffff" : "#fff6da"); wg.addColorStop(1, "rgba(255,220,180,.25)");
+        ctx.fillStyle = wg;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(sgn * 70, -26 - i * 6, sgn * (118 - i * 14), -6 + i * 10);
+        ctx.quadraticCurveTo(sgn * 70, 12 + i * 4, 0, 14);
+        ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
+    }
+    // túnica
+    const bg = ctx.createLinearGradient(440, bodyY - 60, 440, bodyY + 110);
+    bg.addColorStop(0, flash ? "#ffffff" : "#fff3d6"); bg.addColorStop(0.55, flash ? "#ffe9f4" : "#ffd9ec"); bg.addColorStop(1, flash ? "#f7e3f0" : "#e8a8d0");
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.moveTo(480, bodyY - 64);
+    ctx.quadraticCurveTo(430, bodyY - 30, 434, bodyY + 30);
+    ctx.quadraticCurveTo(436, bodyY + 84, 452, bodyY + 108);
+    ctx.quadraticCurveTo(466, bodyY + 92, 480, bodyY + 110);
+    ctx.quadraticCurveTo(494, bodyY + 92, 508, bodyY + 108);
+    ctx.quadraticCurveTo(524, bodyY + 84, 526, bodyY + 30);
+    ctx.quadraticCurveTo(530, bodyY - 30, 480, bodyY - 64);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "rgba(120,70,110,.4)"; ctx.lineWidth = 2.2; ctx.stroke();
+    // rosto sereno
+    ctx.fillStyle = "#fff6da";
+    ctx.beginPath(); ctx.arc(480, bodyY - 62, 17, 0, 7); ctx.fill();
+    ctx.fillStyle = "#5a3a6e";
+    ctx.beginPath(); ctx.arc(474, bodyY - 64, 1.9, 0, 7); ctx.arc(486, bodyY - 64, 1.9, 0, 7); ctx.fill();
+    ctx.strokeStyle = "#5a3a6e"; ctx.lineWidth = 1.8; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.arc(480, bodyY - 56, 5, 0.3, Math.PI - 0.3); ctx.stroke();
+    // núcleo-halo: anel dourado; aberto brilha com ▼ pulsante e anel de tempo
+    drawGlow(coreCx, coreCy, aberto ? 120 : 48, aberto ? "rgba(255,240,160,.75)" : "rgba(255,220,150,.3)", aberto ? 0.95 : 0.5);
+    ctx.strokeStyle = aberto ? "#ffe27a" : "#a88a5e"; ctx.lineWidth = aberto ? 6 : 4.4;
+    ctx.beginPath(); ctx.ellipse(coreCx, coreCy, core.w / 2, core.h / 2, 0, 0, 7); ctx.stroke();
+    ctx.strokeStyle = aberto ? "#fff3c8" : "#8a6a4a"; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.ellipse(coreCx, coreCy, core.w / 2 - 7, core.h / 2 - 7, 0, 0, 7); ctx.stroke();
+    ctx.fillStyle = aberto ? "#fffbe8" : "#6e5638";
+    ctx.beginPath(); ctx.arc(coreCx, coreCy, 8, 0, 7); ctx.fill();
+    if (aberto) {
+      const u = Math.max(0, sf.t) / S.OPEN_TIME;
+      ctx.strokeStyle = "#fff3c8"; ctx.lineWidth = 3.4;
+      ctx.beginPath(); ctx.arc(coreCx, coreCy, 40, -Math.PI / 2, -Math.PI / 2 + u * Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = "#fff3c8"; ctx.font = "bold 24px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("▼", coreCx, core.y - 14 + Math.sin(t * 6) * 3);
+    }
+    // melodia acima da cabeça: notas acendem em ordem (repetível sem castigo)
+    if (sf.state === "mostra") {
+      const n = sf.melody.length;
+      const x0 = 480 - ((n - 1) * 34) / 2;
+      for (let i = 0; i < n; i++) {
+        const nx = x0 + i * 34, ny = bodyY - 104 + Math.sin(t * 2.4 + i) * 2;
+        const lit = i === litIdx;
+        const done = i < sf.progress;
+        if (lit) drawGlow(nx, ny, 26, "rgba(255,240,190,.6)", 0.9);
+        drawNoteGlyph(nx - 4, ny, lit ? 13 : 10.5, done ? "#a8e063" : lit ? "#fff3c8" : cols[sf.melody[i]]);
+      }
+    }
+    ctx.restore();
+  }
+  function drawSerafimNotes(t) { // notas da rajada e ondas do coro (por cima, bem visíveis)
+    const sf = G.serafim;
+    if (!sf) return;
+    const S = SERAPHIM;
+    for (const n of sf.notes) {
+      drawGlow(n.x, n.y + S.NOTE_H / 2, 30, "rgba(255,200,160,.5)", 0.8);
+      drawNoteGlyph(n.x - 5, n.y + S.NOTE_H - 4, 12, "#eb5757");
+    }
+    for (const w of sf.waves) {
+      const x0 = w.x, x1 = w.x + S.WAVE_W;
+      ctx.fillStyle = "rgba(255,240,190,.85)";
+      ctx.beginPath();
+      ctx.moveTo(x0, S.FLOOR_Y);
+      ctx.quadraticCurveTo(x0 + S.WAVE_W * 0.25, S.FLOOR_Y - S.WAVE_H - Math.sin(t * 9 + w.x * 0.05) * 3, x0 + S.WAVE_W / 2, S.FLOOR_Y - S.WAVE_H * 0.72);
+      ctx.quadraticCurveTo(x0 + S.WAVE_W * 0.75, S.FLOOR_Y - S.WAVE_H - Math.cos(t * 9 + w.x * 0.05) * 3, x1, S.FLOOR_Y);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "#fff3c8"; ctx.lineWidth = 2.4; ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(x0 + 8, S.FLOOR_Y - 8);
+      ctx.quadraticCurveTo(x0 + S.WAVE_W / 2, S.FLOOR_Y - S.WAVE_H + 4, x1 - 8, S.FLOOR_Y - 8);
+      ctx.stroke();
+      drawNoteGlyph(x0 + S.WAVE_W / 2 - 4, S.FLOOR_Y - S.WAVE_H * 0.55, 8, "#b8862e");
+    }
+  }
+  function drawSerafimBar() {
+    const sf = G.serafim;
+    if (!sf || G.screen !== "game") return;
+    const w = 430, x = (VW - w) / 2, y = 12;
+    ctx.fillStyle = "rgba(38,24,52,.6)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(T("serafimName"), VW / 2, y + 13);
+    ctx.fillStyle = "rgba(255,255,255,.2)"; roundRect(x, y + 19, w, 13, 6); ctx.fill();
+    const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+    grad.addColorStop(0, "#ffe9a8"); grad.addColorStop(1, "#e8a8d0");
+    ctx.fillStyle = grad;
+    if (sf.barW > 0.01) { roundRect(x, y + 19, Math.max(12, w * sf.barW), 13, 6); ctx.fill(); }
+    ctx.strokeStyle = "rgba(38,24,52,.6)"; ctx.lineWidth = 1.6;
+    for (let i = 1; i < 6; i++) { ctx.beginPath(); ctx.moveTo(x + (w / 6) * i, y + 19); ctx.lineTo(x + (w / 6) * i, y + 32); ctx.stroke(); }
+    const msg = sf.msgT > 0 ? T(sf.msgKey) : (sf.stomps === 0 && !sf.dead ? T("serafimHint") : "");
+    if (msg) {
+      ctx.font = "bold 15px system-ui";
+      const mw = ctx.measureText(msg).width + 28;
+      ctx.fillStyle = "rgba(255,246,222,.94)"; roundRect((VW - mw) / 2, y + 48, mw, 30, 9); ctx.fill();
+      ctx.strokeStyle = "#c9a35f"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = "#5a3a12"; ctx.fillText(msg, VW / 2, y + 68);
+    }
+  }
   function drawEsfingeBar() {
     const es = G.esfinge;
-    if (!es || G.screen !== "game") return;
+    if (!es) { drawSerafimBar(); return; }
+    if (G.screen !== "game") return;
     const w = 430, x = (VW - w) / 2, y = 12;
     ctx.fillStyle = "rgba(32,20,10,.6)"; roundRect(x - 10, y - 4, w + 20, 44, 12); ctx.fill();
     ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
@@ -13656,6 +15106,33 @@ if (typeof document !== "undefined") {
       }
       return;
     }
+    if (s.type === "nota") { // plataforma-nota: barra com cabeça de nota; brilha no aviso
+      if (![s.x, s.y, s.w, s.h].every(Number.isFinite)) return;
+      const cols = ["#f2c94c", "#f2994a", "#eb5757", "#bb6bd9", "#56ccf2"];
+      const cor = cols[s.note || 0];
+      const warn = s._state === "warn";
+      const pulse = warn ? 0.5 + 0.5 * Math.sin(t * 10) : 0;
+      drawGlow(s.x + s.w / 2, s.y + s.h / 2, s.w * 0.42, warn ? "rgba(255,240,190,.55)" : "rgba(255,240,190,.3)", warn ? 0.9 : 0.6);
+      ctx.fillStyle = "rgba(60,40,80,.22)"; roundRect(s.x + 3, s.y + 6, s.w, s.h, 8); ctx.fill();
+      const grd = ctx.createLinearGradient(s.x, s.y, s.x, s.y + s.h);
+      grd.addColorStop(0, warn ? "#fffbe8" : "#fff3d6"); grd.addColorStop(0.45, cor); grd.addColorStop(1, cor);
+      ctx.fillStyle = grd; roundRect(s.x, s.y, s.w, s.h, 8); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.85)"; roundRect(s.x + 4, s.y + 2, s.w - 8, 3, 2); ctx.fill();
+      // cabeça de nota + haste no extremo direito (a altura lê-se na cor)
+      ctx.fillStyle = "#5a3a6e";
+      ctx.beginPath(); ctx.ellipse(s.x + s.w - 18, s.y + s.h / 2 + 1, 7, 5, -0.4, 0, 7); ctx.fill();
+      ctx.fillRect(s.x + s.w - 12.4, s.y - 9, 2.6, 16);
+      ctx.beginPath(); ctx.moveTo(s.x + s.w - 9.8, s.y - 9); ctx.quadraticCurveTo(s.x + s.w - 1, s.y - 5, s.x + s.w - 3, s.y + 2); ctx.quadraticCurveTo(s.x + s.w - 6, s.y - 3, s.x + s.w - 9.8, s.y - 3); ctx.closePath(); ctx.fill();
+      if (warn) { // barra do tempo que resta (a espera segura vê-se)
+        const cyc = choirCycle();
+        const rel = (((G.time % cyc) / CHOIR.BEAT - (s.beat || 0)) % CHOIR.CYCLE_BEATS + CHOIR.CYCLE_BEATS) % CHOIR.CYCLE_BEATS;
+        const left = s.bridge ? Math.max(0, (G.level._sinos[s.bell] || {}).bridgeT || 0) / CHOIR.BRIDGE_WARN : Math.max(0, ((s.beats || 2) - rel)) / CHOIR.NOTE_WARN;
+        ctx.fillStyle = "rgba(60,40,80,.35)"; roundRect(s.x + s.w / 2 - 16, s.y - 13, 32, 5, 2); ctx.fill();
+        ctx.fillStyle = pulse > 0.5 ? "#ff8a3d" : "#f2c94c";
+        roundRect(s.x + s.w / 2 - 15, s.y - 12, 30 * Math.min(1, left), 3, 2); ctx.fill();
+      }
+      return;
+    }
     if (s.type === "duna") { // duna móvel: monte de areia com seta da fase do ciclo
       if (![s.x, s.y, s.w, s.h].every(Number.isFinite)) return;
       const u = s.u || 0;
@@ -14097,6 +15574,19 @@ if (typeof document !== "undefined") {
         roundRect(cx - 17, p.grav < 0 ? p.y + p.h + 27 : p.y - 31, 34 * Math.max(0, Math.min(1, G.lunarT / FORGE.LUNAR_TIME)), 3, 2); ctx.fill();
       }
     }
+    // Tempo ativo: anel azul + glifo do relógio; pisca no último segundo
+    if (G.tempoT > 0) {
+      const warn = G.tempoT <= CHOIR.TEMPO_WARN;
+      const blink = !warn || Math.floor(t * 6) % 2 === 0;
+      if (blink) {
+        ctx.strokeStyle = warn ? "rgba(255,210,90,.95)" : "rgba(93,185,242,.9)"; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.arc(cx, cy, R * 1.34, 0, Math.PI * 2); ctx.stroke();
+        drawCardGlyph("tempo", cx, p.grav < 0 ? p.y + p.h + 16 : p.y - 16, 0.95, warn ? "#ffd54d" : "#5db9f2");
+        ctx.fillStyle = "rgba(10,20,50,.4)"; roundRect(cx - 18, p.grav < 0 ? p.y + p.h + 26 : p.y - 32, 36, 5, 2); ctx.fill();
+        ctx.fillStyle = warn ? "#ffd54d" : "#5db9f2";
+        roundRect(cx - 17, p.grav < 0 ? p.y + p.h + 27 : p.y - 31, 34 * Math.max(0, Math.min(1, G.tempoT / CHOIR.TEMPO_TIME)), 3, 2); ctx.fill();
+      }
+    }
     // inversão pendente: anel de aviso âmbar a pulsar até pousar
     if (p._gravPending) {
       const pul = 1 + Math.sin(t * 10) * 0.08;
@@ -14129,6 +15619,7 @@ if (typeof document !== "undefined") {
     luar: '<svg viewBox="0 0 24 24"><path d="M20 13.5A8.5 8.5 0 1 1 10.5 4a7 7 0 0 0 9.5 9.5z" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linejoin="round"/><path d="M17.5 3.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" fill="currentColor"/></svg>',
     estrelaguia: '<svg viewBox="0 0 24 24"><path d="M15 3l1.9 4.4L21.5 8l-3.6 3 1 4.6L15 13.2l-3.9 2.4 1-4.6-3.6-3 4.6-.6z" fill="currentColor"/><path d="M9 14L3 20M12 15.5L7.5 21M6.5 11.5L2.5 16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
     reflexo: '<svg viewBox="0 0 24 24"><path d="M8.2 3.2c1.6 2.6 2.2 4.6 1.7 6.8-.4 1.9-1.7 3-3 2.7-1.4-.3-2-2-1.2-3.9.5-1.1.3-2.2-.2-3.4.7 1.2 1.1.2 1.6-1.1.3-.7.7-1 1.1-1.1z" fill="currentColor"/><path d="M15.8 3.2c-1.6 2.6-2.2 4.6-1.7 6.8.4 1.9 1.7 3 3 2.7 1.4-.3 2-2 1.2-3.9-.5-1.1-.3-2.2.2-3.4-.7 1.2-1.1.2-1.6-1.1-.3-.7-.7-1-1.1-1.1z" fill="currentColor"/><path d="M12 2.5v19" stroke="currentColor" stroke-width="1.6" stroke-dasharray="3 2.4" stroke-linecap="round"/></svg>',
+    tempo: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6" stroke="currentColor" stroke-width="2.3" fill="none"/><path d="M12 7v5.2l3.4 2" stroke="currentColor" stroke-width="2.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 2.2v2.4M12 19.4v2.4M2.2 12h2.4M19.4 12h2.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   };
 
   function renderHand() {
@@ -14322,7 +15813,7 @@ if (typeof document !== "undefined") {
   // se o servidor tiver uma versão mais nova, recarrega uma única vez
   // (guarda em sessionStorage contra ciclos), para nunca ficar preso numa
   // build antiga em cache no telemóvel
-  const BUILD_VERSION = "23";
+  const BUILD_VERSION = "24";
   function checkVersion() {
     try {
       if (typeof fetch !== "function") return;
